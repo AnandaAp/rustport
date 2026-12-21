@@ -6,7 +6,20 @@ use std::path::{Component, Path, PathBuf};
 /// System directories that must never be used as an output target.
 #[cfg(unix)]
 const BLOCKED_OUTPUT_PREFIXES: &[&str] = &[
-    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/run", "/sbin", "/sys", "/usr",
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/lib",
+    "/lib64",
+    "/private/etc",
+    "/private/var",
+    "/proc",
+    "/run",
+    "/sbin",
+    "/sys",
+    "/System",
+    "/usr",
     "/var",
 ];
 
