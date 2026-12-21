@@ -1,0 +1,21 @@
+{
+  "name": "rustport",
+  "interface": {
+    "displayName": "rustport"
+  },
+  "plugins": [
+    {
+      "name": "rustport",
+      "source": {
+        "source": "url",
+        "url": "https://github.com/AnandaAp/rustport.git",
+        "ref": "main"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

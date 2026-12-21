@@ -1,0 +1,7 @@
+---
+description: rustport repo and CLI rules. Read AGENTS.md first.
+globs:
+alwaysApply: true
+---
+
+Read [AGENTS.md](../../AGENTS.md) first. It routes to everything else.

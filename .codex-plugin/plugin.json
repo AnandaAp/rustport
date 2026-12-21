@@ -1,0 +1,29 @@
+{
+  "name": "rustport",
+  "version": "0.1.0",
+  "description": "Agent-safe porting of Web and Desktop projects into Rust frameworks using the std-only rustport CLI.",
+  "author": {
+    "name": "AnandaAp",
+    "url": "https://github.com/AnandaAp"
+  },
+  "homepage": "https://github.com/AnandaAp/rustport",
+  "repository": "https://github.com/AnandaAp/rustport",
+  "license": "MIT",
+  "keywords": ["rust", "porting", "migration", "dioxus", "leptos", "yew"],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "rustport",
+    "shortDescription": "Port Web and Desktop apps to Rust",
+    "longDescription": "Scan a project read-only, then scaffold it into dioxus, leptos, yew, egui, iced, slint, tauri, or axum with dry-run-first guardrails.",
+    "developerName": "AnandaAp",
+    "category": "Developer Tools",
+    "capabilities": ["Instructions"],
+    "websiteURL": "https://github.com/AnandaAp/rustport",
+    "defaultPrompt": [
+      "Scan ./my-app and recommend a Rust framework.",
+      "Port ./my-app to dioxus with a dry run first.",
+      "Convert this HTML page into a Leptos component."
+    ],
+    "logo": "./assets/logo.png"
+  }
+}

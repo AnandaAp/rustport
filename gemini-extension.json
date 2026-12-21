@@ -1,0 +1,6 @@
+{
+  "name": "rustport",
+  "version": "0.1.0",
+  "description": "Agent-safe porting of Web and Desktop projects into Rust frameworks using the std-only rustport CLI.",
+  "contextFileName": "AGENTS.md"
+}

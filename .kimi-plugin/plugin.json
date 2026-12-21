@@ -1,0 +1,16 @@
+{
+  "name": "rustport",
+  "description": "Agent-safe porting of Web and Desktop projects into Rust frameworks using the std-only rustport CLI.",
+  "author": {
+    "name": "AnandaAp",
+    "url": "https://github.com/AnandaAp"
+  },
+  "homepage": "https://github.com/AnandaAp/rustport",
+  "license": "MIT",
+  "interface": {
+    "displayName": "rustport",
+    "shortDescription": "Port Web and Desktop apps to Rust"
+  },
+  "skills": "./skills/",
+  "systemPromptPath": "./AGENTS.md"
+}

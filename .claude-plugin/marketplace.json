@@ -1,0 +1,17 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "rustport",
+  "description": "Agent-safe CLI for porting Web and Desktop projects into Rust.",
+  "owner": {
+    "name": "AnandaAp",
+    "url": "https://github.com/AnandaAp"
+  },
+  "plugins": [
+    {
+      "name": "rustport",
+      "description": "Scan and scaffold Web/Desktop projects into Rust frameworks with guarded, dry-run-first commands.",
+      "source": "./",
+      "category": "development"
+    }
+  ]
+}

@@ -1,0 +1,330 @@
+//! Integration test matrix covering every stack/language detected by `rustport`.
+//! Uses only `std` and invokes the compiled `rustport` binary directly.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_rustport")
+}
+
+fn temp_root(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    // Avoid std::env::temp_dir() because on macOS it resolves under /var/folders,
+    // which safety::BLOCKED_OUTPUT_PREFIXES intentionally blocks (/var).
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("rustport-matrix")
+        .join(format!("{label}_{}_{nanos}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write_file(root: &Path, rel: &str, content: &str) {
+    let full = root.join(rel);
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(full, content).unwrap();
+}
+
+fn run(args: &[&str]) -> Output {
+    Command::new(bin()).args(args).output().expect("failed to run rustport binary")
+}
+
+struct Case {
+    id: &'static str,
+    files: &'static [(&'static str, &'static str)],
+    expected_stack: &'static str,
+    expected_rec: &'static str,
+    target_framework: &'static str,
+    expect_html_convert: bool,
+}
+
+const MATRIX: &[Case] = &[
+    Case {
+        id: "html_static",
+        files: &[
+            ("index.html", "<!doctype html><html><body><h1>Hello</h1><svg viewBox=\"0 0 24 24\"></svg></body></html>"),
+            ("styles.css", "body { color: #fff; }"),
+        ],
+        expected_stack: "Static HTML/CSS/JS (Web)",
+        expected_rec: "dioxus",
+        target_framework: "dioxus",
+        expect_html_convert: true,
+    },
+    Case {
+        id: "react_vite",
+        files: &[
+            ("package.json", r#"{"dependencies":{"react":"19.0.0","vite":"6.0.0"}}"#),
+            ("index.html", "<html><body><div id=\"root\"></div></body></html>"),
+            ("src/App.tsx", "export function App() { return <h1>React</h1>; }"),
+        ],
+        expected_stack: "React (Web)",
+        expected_rec: "dioxus",
+        target_framework: "dioxus",
+        expect_html_convert: true,
+    },
+    Case {
+        id: "nextjs",
+        files: &[
+            ("package.json", r#"{"dependencies":{"next":"15.0.0","react":"19.0.0"}}"#),
+            ("src/app/page.tsx", "export default function Page() { return <main>Next</main>; }"),
+        ],
+        expected_stack: "Next.js (Web)",
+        expected_rec: "leptos",
+        target_framework: "leptos",
+        expect_html_convert: false,
+    },
+    Case {
+        id: "vue",
+        files: &[
+            ("package.json", r#"{"dependencies":{"vue":"3.5.0"}}"#),
+            ("index.html", "<html><body><div id=\"app\"></div></body></html>"),
+            ("src/App.vue", "<template><h1>Vue</h1></template>"),
+        ],
+        expected_stack: "Vue (Web)",
+        expected_rec: "yew",
+        target_framework: "yew",
+        expect_html_convert: true,
+    },
+    Case {
+        id: "svelte",
+        files: &[
+            ("package.json", r#"{"dependencies":{"svelte":"5.0.0"}}"#),
+            ("index.html", "<html><body><main>Svelte</main></body></html>"),
+            ("src/App.svelte", "<h1>Svelte</h1>"),
+        ],
+        expected_stack: "Svelte (Web)",
+        expected_rec: "dioxus",
+        target_framework: "dioxus",
+        expect_html_convert: true,
+    },
+    Case {
+        id: "electron_desktop",
+        files: &[
+            ("package.json", r#"{"dependencies":{"electron":"33.0.0"}}"#),
+            ("index.html", "<html><body><h1>Desktop</h1></body></html>"),
+            ("main.js", "const { app } = require('electron');"),
+        ],
+        expected_stack: "Electron (Desktop)",
+        expected_rec: "tauri",
+        target_framework: "tauri",
+        expect_html_convert: false,
+    },
+    Case {
+        id: "nodejs_backend",
+        files: &[
+            ("package.json", r#"{"dependencies":{"express":"5.0.0"}}"#),
+            ("server.js", "const express = require('express');"),
+        ],
+        expected_stack: "Node.js Backend",
+        expected_rec: "axum",
+        target_framework: "axum",
+        expect_html_convert: false,
+    },
+    Case {
+        id: "python_desktop",
+        files: &[
+            ("requirements.txt", "PyQt6==6.8.0\n"),
+            ("app.py", "from PyQt6.QtWidgets import QApplication\n"),
+        ],
+        expected_stack: "Python Desktop (Qt/Tk)",
+        expected_rec: "egui",
+        target_framework: "egui",
+        expect_html_convert: false,
+    },
+    Case {
+        id: "python_web_backend",
+        files: &[
+            ("requirements.txt", "fastapi==0.115.0\nuvicorn==0.34.0\n"),
+            ("main.py", "from fastapi import FastAPI\napp = FastAPI()\n"),
+        ],
+        expected_stack: "Python Web Backend",
+        expected_rec: "axum",
+        target_framework: "axum",
+        expect_html_convert: false,
+    },
+    Case {
+        id: "go_backend",
+        files: &[
+            ("go.mod", "module example.com/demo\n\ngo 1.23\n"),
+            ("main.go", "package main\nfunc main() {}\n"),
+        ],
+        expected_stack: "Go",
+        expected_rec: "axum",
+        target_framework: "axum",
+        expect_html_convert: false,
+    },
+    Case {
+        id: "cpp_desktop",
+        files: &[
+            ("CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(demo)\n"),
+            ("src/main.cpp", "int main() { return 0; }\n"),
+        ],
+        expected_stack: "C/C++",
+        expected_rec: "slint",
+        target_framework: "slint",
+        expect_html_convert: false,
+    },
+    Case {
+        id: "csharp_dotnet",
+        files: &[
+            ("Program.cs", "class Program { static void Main() {} }\n"),
+        ],
+        expected_stack: "C#/.NET",
+        expected_rec: "iced",
+        target_framework: "iced",
+        expect_html_convert: false,
+    },
+];
+
+#[test]
+fn scans_and_ports_all_supported_languages_and_stacks() {
+    for case in MATRIX {
+        let base = temp_root(case.id);
+        let src = base.join("source");
+        let out = base.join("ported");
+        fs::create_dir_all(&src).unwrap();
+
+        for (rel, content) in case.files {
+            write_file(&src, rel, content);
+        }
+
+        // 1. Read-only scan
+        let scan_out = run(&["scan", "--source", src.to_str().unwrap(), "--json"]);
+        assert_eq!(scan_out.status.code(), Some(0), "scan failed for {}", case.id);
+        let scan_json = String::from_utf8_lossy(&scan_out.stdout);
+        assert!(
+            scan_json.contains(case.expected_stack),
+            "[{}] expected stack '{}' in:\n{}",
+            case.id,
+            case.expected_stack,
+            scan_json
+        );
+        assert!(
+            scan_json.contains(&format!("\"{}\"", case.expected_rec)),
+            "[{}] expected rec '{}' in:\n{}",
+            case.id,
+            case.expected_rec,
+            scan_json
+        );
+
+        // 2. Dry-run port (must not create output directory)
+        let dry_out = run(&[
+            "port",
+            "--source",
+            src.to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+            "--framework",
+            case.target_framework,
+            "--copy-assets",
+            "--dry-run",
+            "--json",
+        ]);
+        assert_eq!(
+            dry_out.status.code(),
+            Some(0),
+            "dry-run failed for {}: {}",
+            case.id,
+            String::from_utf8_lossy(&dry_out.stderr)
+        );
+        assert!(!out.exists(), "[{}] dry-run must not write to disk", case.id);
+
+        // 3. Real scaffold port
+        let port_out = run(&[
+            "port",
+            "--source",
+            src.to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+            "--framework",
+            case.target_framework,
+            "--copy-assets",
+            "--json",
+        ]);
+        assert_eq!(port_out.status.code(), Some(0), "port failed for {}", case.id);
+        assert!(out.join("Cargo.toml").is_file(), "[{}] missing Cargo.toml", case.id);
+        assert!(out.join("src/main.rs").is_file(), "[{}] missing src/main.rs", case.id);
+        assert!(out.join("PORTING_MANIFEST.json").is_file(), "[{}] missing manifest", case.id);
+        assert!(out.join("PORTING_PLAN.md").is_file(), "[{}] missing plan", case.id);
+        assert_eq!(
+            out.join("src/converted/index.rs").is_file(),
+            case.expect_html_convert,
+            "[{}] unexpected HTML conversion state",
+            case.id
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[test]
+fn convert_html_supports_all_markup_targets() {
+    let html = r#"<!doctype html><html><body><div class="box"><h1>Hi</h1><svg viewBox="0 0 24 24"></svg></div></body></html>"#;
+    let base = temp_root("convert_html");
+    let input = base.join("index.html");
+    fs::write(&input, html).unwrap();
+
+    let dioxus = run(&[
+        "convert-html", "--input", input.to_str().unwrap(), "--target", "dioxus", "--component", "SamplePage",
+    ]);
+    assert_eq!(dioxus.status.code(), Some(0));
+    let dx = String::from_utf8_lossy(&dioxus.stdout);
+    assert!(dx.contains("rsx! {") && dx.contains("view_box: \"0 0 24 24\""));
+
+    let leptos = run(&[
+        "convert-html", "--input", input.to_str().unwrap(), "--target", "leptos", "--component", "SamplePage",
+    ]);
+    assert_eq!(leptos.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&leptos.stdout).contains("view! {"));
+
+    let yew = run(&[
+        "convert-html", "--input", input.to_str().unwrap(), "--target", "yew", "--component", "SamplePage",
+    ]);
+    assert_eq!(yew.status.code(), Some(0));
+    let yw = String::from_utf8_lossy(&yew.stdout);
+    assert!(yw.contains("html! {") && yw.contains("pub fn sample_page() -> Html"));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn enforces_safety_blocks_with_exit_code_2() {
+    let base = temp_root("safety_cli");
+    let src = base.join("source");
+    fs::create_dir_all(&src).unwrap();
+    write_file(&src, "index.html", "<html><body>Hi</body></html>");
+
+    // Output overlapping source must fail with exit code 2
+    let overlap = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        src.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+    ]);
+    assert_eq!(overlap.status.code(), Some(2));
+
+    // Parent traversal in output must fail with exit code 2
+    let traversal = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        "../unsafe-out",
+        "--framework",
+        "dioxus",
+    ]);
+    assert_eq!(traversal.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&base);
+}
