@@ -60,30 +60,36 @@ impl PortReport {
         )
     }
 
-    pub fn render_human(&self) {
+    pub fn format_human(&self) -> String {
         let mode = match (self.dry_run, self.files_only) {
             (true, true) => "DRY-RUN files-only (no files written)",
             (true, false) => "DRY-RUN (no files written)",
             (false, true) => "PORTED (files-only .rs)",
             (false, false) => "PORTED",
         };
-        println!("Status         : {mode}");
-        println!("Framework      : {}", self.framework_id);
-        println!("Source         : {}", self.scan.root.display());
-        println!("Output         : {}", self.output_dir.display());
-        println!("Detected stack : {}", self.scan.detected_stacks.join(", "));
-        println!("HTML converted : {}", self.converted_html_count);
-        println!("Assets copied  : {}", self.copied_assets_count);
-        println!("Planned/written: {} file(s)", self.written_files.len());
+        let mut out = String::new();
+        out.push_str(&format!("Status         : {mode}\n"));
+        out.push_str(&format!("Framework      : {}\n", self.framework_id));
+        out.push_str(&format!("Source         : {}\n", self.scan.root.display()));
+        out.push_str(&format!("Output         : {}\n", self.output_dir.display()));
+        out.push_str(&format!("Detected stack : {}\n", self.scan.detected_stacks.join(", ")));
+        out.push_str(&format!("HTML converted : {}\n", self.converted_html_count));
+        out.push_str(&format!("Assets copied  : {}\n", self.copied_assets_count));
+        out.push_str(&format!("Planned/written: {} file(s)\n", self.written_files.len()));
         for f in &self.written_files {
-            println!("  + {f}");
+            out.push_str(&format!("  + {f}\n"));
         }
         if !self.skipped_files.is_empty() {
-            println!("Skipped (exists): {} file(s)", self.skipped_files.len());
+            out.push_str(&format!("Skipped (exists): {} file(s)\n", self.skipped_files.len()));
             for f in &self.skipped_files {
-                println!("  ~ {f}");
+                out.push_str(&format!("  ~ {f}\n"));
             }
         }
+        out
+    }
+
+    pub fn render_human(&self) {
+        print!("{}", self.format_human());
     }
 }
 
@@ -143,9 +149,10 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
             } else {
                 PathBuf::from("src/converted").join(format!("{mod_name}.rs"))
             };
-            write_guarded(&out_root, &rel_target, converted.as_bytes(), &opts.limits, &mut report)?;
+            if write_guarded(&out_root, &rel_target, converted.as_bytes(), &opts.limits, &mut report)? {
+                report.converted_html_count += 1;
+            }
             converted_mods.push(mod_name);
-            report.converted_html_count += 1;
         }
 
         if !opts.files_only && !converted_mods.is_empty() {
@@ -288,11 +295,11 @@ fn copy_asset_guarded(
 
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| {
-            SafetyError::new(format!("cannot create directory ({}): {e}", parent.display()))
+            SafetyError::runtime(format!("cannot create directory ({}): {e}", parent.display()))
         })?;
     }
     fs::copy(src_path, &target).map_err(|e| {
-        SafetyError::new(format!(
+        SafetyError::runtime(format!(
             "cannot copy asset ({} -> {}): {e}",
             src_path.display(),
             target.display()
@@ -325,11 +332,11 @@ fn write_guarded(
 
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| {
-            SafetyError::new(format!("cannot create directory ({}): {e}", parent.display()))
+            SafetyError::runtime(format!("cannot create directory ({}): {e}", parent.display()))
         })?;
     }
     fs::write(&target, bytes).map_err(|e| {
-        SafetyError::new(format!("cannot write file ({}): {e}", target.display()))
+        SafetyError::runtime(format!("cannot write file ({}): {e}", target.display()))
     })?;
     report.written_files.push(rel_str);
     Ok(true)
@@ -479,6 +486,31 @@ mod tests {
         assert!(!out.exists());
         assert_eq!(report.copied_assets_count, 1);
         assert!(report.written_files.iter().any(|f| f == "assets/style.css"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn converted_html_count_skips_existing_files_without_force() {
+        let base = test_dir("html_skip_count");
+        let src = base.join("src");
+        let out = base.join("out");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(out.join("src/converted")).unwrap();
+        fs::write(src.join("index.html"), "<html><body><h1>Hi</h1></body></html>").unwrap();
+        fs::write(out.join("src/converted/index.rs"), "// existing").unwrap();
+
+        let fw = frameworks::find("dioxus").unwrap();
+        let opts = PortOptions {
+            source: src,
+            output: out,
+            copy_assets: false,
+            files_only: false,
+            limits: SafetyLimits::default(),
+        };
+        let report = run_port(&opts, fw).unwrap();
+        assert_eq!(report.converted_html_count, 0);
+        assert!(report.skipped_files.iter().any(|f| f == "src/converted/index.rs"));
 
         let _ = fs::remove_dir_all(&base);
     }

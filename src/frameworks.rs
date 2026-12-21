@@ -235,29 +235,34 @@ pub fn find(id: &str) -> Option<&'static FrameworkInfo> {
     FRAMEWORKS.iter().find(|f| f.id == needle)
 }
 
-pub fn render_table_human() {
-    println!("Available target Rust frameworks:\n");
+pub fn format_table_human() -> String {
+    let mut out = String::from("Available target Rust frameworks:\n\n");
     for (idx, fw) in FRAMEWORKS.iter().enumerate() {
-        println!(
-            "[{n}] {name} ({id}) — {cat}",
+        out.push_str(&format!(
+            "[{n}] {name} ({id}) — {cat}\n",
             n = idx + 1,
             name = fw.name,
             id = fw.id,
             cat = fw.category
-        );
-        println!("    Targets   : {}", fw.targets.join(", "));
-        println!("    Deskripsi : {}", fw.description);
-        println!("    Plus      :");
+        ));
+        out.push_str(&format!("    Targets   : {}\n", fw.targets.join(", ")));
+        out.push_str(&format!("    Deskripsi : {}\n", fw.description));
+        out.push_str("    Plus      :\n");
         for p in fw.pros {
-            println!("      + {p}");
+            out.push_str(&format!("      + {p}\n"));
         }
-        println!("    Minus     :");
+        out.push_str("    Minus     :\n");
         for c in fw.cons {
-            println!("      - {c}");
+            out.push_str(&format!("      - {c}\n"));
         }
-        println!("    Cocok untuk: {}", fw.best_for);
-        println!();
+        out.push_str(&format!("    Cocok untuk: {}\n\n", fw.best_for));
     }
+    out
+}
+
+pub fn render_table_human() {
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(format_table_human().as_bytes()).and_then(|_| out.flush());
 }
 
 pub fn render_json() -> String {

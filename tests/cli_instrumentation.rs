@@ -170,3 +170,110 @@ fn escapes_malicious_project_directory_name_in_generated_main() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn frameworks_rejects_unknown_flag_and_convert_html_missing_values_exit_two() {
+    for args in [
+        &["frameworks", "--bogus"][..],
+        &["convert-html", "--target", "dioxus", "--input"][..],
+        &["convert-html", "--target"][..],
+        &["convert-html", "--target", "dioxus", "--component"][..],
+    ] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(2), "expected exit 2 for {args:?}");
+    }
+}
+
+#[test]
+fn distinguishes_runtime_io_exit_one_from_safety_exit_two() {
+    let base = temp_root("exit_codes");
+    let src = base.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("index.html"), "<html><body><h1>Hi</h1></body></html>").unwrap();
+
+    // Runtime/IO error: parent of output is a regular file, not a directory -> exit 1.
+    let blocker = base.join("blocker");
+    fs::write(&blocker, "not a dir").unwrap();
+    let io_fail = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        blocker.join("out").to_str().unwrap(),
+        "--framework",
+        "dioxus",
+    ]);
+    assert_eq!(
+        io_fail.status.code(),
+        Some(1),
+        "expected exit 1 for IO error, stderr={}",
+        String::from_utf8_lossy(&io_fail.stderr)
+    );
+
+    // Safety block: output overlaps source -> exit 2.
+    let safety_fail = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        src.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+    ]);
+    assert_eq!(safety_fail.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_symlinked_parent_bypass_and_allows_real_nested_output() {
+    let base = temp_root("sym_parent_cli");
+    let src = base.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("index.html"), "<html><body><h1>Hi</h1></body></html>").unwrap();
+
+    let link_to_src = base.join("link-to-src");
+    std::os::unix::fs::symlink(&src, &link_to_src).unwrap();
+    let evil_out = link_to_src.join("evil-out");
+    let bypass = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        evil_out.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--json",
+    ]);
+    assert_eq!(bypass.status.code(), Some(2));
+    assert!(!src.join("evil-out").exists(), "must not write inside source via symlink parent");
+
+    let link_to_etc = base.join("link-to-etc");
+    std::os::unix::fs::symlink("/etc", &link_to_etc).unwrap();
+    let sys_bypass = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        link_to_etc.join("evil-out").to_str().unwrap(),
+        "--framework",
+        "dioxus",
+    ]);
+    assert_eq!(sys_bypass.status.code(), Some(2));
+
+    let real_nested = base.join("real").join("nested").join("out");
+    let ok = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        real_nested.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+    ]);
+    assert_eq!(ok.status.code(), Some(0));
+    assert!(real_nested.join("Cargo.toml").is_file());
+
+    let _ = fs::remove_dir_all(&base);
+}

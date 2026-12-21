@@ -29,14 +29,31 @@ impl Default for SafetyLimits {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// Usage or agent-safety policy violation (exit code 2).
+    Safety,
+    /// Runtime or filesystem I/O failure (exit code 1).
+    Runtime,
+}
+
 #[derive(Debug, Clone)]
 pub struct SafetyError {
+    pub kind: ErrorKind,
     pub message: String,
 }
 
 impl SafetyError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
+            kind: ErrorKind::Safety,
+            message: message.into(),
+        }
+    }
+
+    pub fn runtime(message: impl Into<String>) -> Self {
+        Self {
+            kind: ErrorKind::Runtime,
             message: message.into(),
         }
     }
@@ -54,7 +71,7 @@ pub fn normalize_lexical(path: &Path) -> Result<PathBuf, SafetyError> {
         path.to_path_buf()
     } else {
         std::env::current_dir()
-            .map_err(|e| SafetyError::new(format!("cannot read current directory: {e}")))?
+            .map_err(|e| SafetyError::runtime(format!("cannot read current directory: {e}")))?
             .join(path)
     };
 
@@ -106,16 +123,12 @@ pub fn validate_source_dir(source: &Path) -> Result<PathBuf, SafetyError> {
         )));
     }
     let canon = fs::canonicalize(source)
-        .map_err(|e| SafetyError::new(format!("cannot canonicalize source: {e}")))?;
+        .map_err(|e| SafetyError::runtime(format!("cannot canonicalize source: {e}")))?;
     Ok(canon)
 }
 
-/// Validate an output directory for safe non-destructive scaffolding.
-pub fn validate_output_dir(output: &Path, source_canon: &Path) -> Result<PathBuf, SafetyError> {
-    reject_parent_traversal(output, "output")?;
-    let norm = normalize_lexical(output)?;
-
-    if norm == Path::new("/") {
+fn check_blocked_output_path(path: &Path) -> Result<(), SafetyError> {
+    if path == Path::new("/") {
         return Err(SafetyError::new(
             "safety block: refusing to write to filesystem root '/'",
         ));
@@ -123,7 +136,7 @@ pub fn validate_output_dir(output: &Path, source_canon: &Path) -> Result<PathBuf
     #[cfg(unix)]
     for prefix in BLOCKED_OUTPUT_PREFIXES {
         let p = Path::new(prefix);
-        if norm == p || norm.starts_with(p) {
+        if path == p || path.starts_with(p) {
             return Err(SafetyError::new(format!(
                 "safety block: refusing to write inside protected system directory '{}'",
                 prefix
@@ -132,7 +145,7 @@ pub fn validate_output_dir(output: &Path, source_canon: &Path) -> Result<PathBuf
     }
     #[cfg(windows)]
     {
-        let lower = norm.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
+        let lower = path.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
         let win_blocked = [
             "c:\\windows",
             "c:\\program files",
@@ -152,31 +165,96 @@ pub fn validate_output_dir(output: &Path, source_canon: &Path) -> Result<PathBuf
             }
         }
     }
+    Ok(())
+}
 
-    // If output already exists, ensure it's not a symlink and canonicalize for overlap check.
-    let cmp_output = if output.exists() {
-        let meta = fs::symlink_metadata(output).map_err(|e| {
-            SafetyError::new(format!("cannot inspect output path ({}): {e}", output.display()))
-        })?;
-        if meta.file_type().is_symlink() {
-            return Err(SafetyError::new(format!(
-                "safety block: output path must not be a symlink ({})",
+/// Resolve `path` by canonicalizing its nearest existing ancestor and appending
+/// any trailing non-existent components.
+fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf, SafetyError> {
+    let mut cur = path;
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+
+    loop {
+        match fs::symlink_metadata(cur) {
+            Ok(meta) => {
+                let mut resolved = fs::canonicalize(cur).map_err(|e| {
+                    if meta.file_type().is_symlink() {
+                        SafetyError::new(format!(
+                            "safety block: refusing to traverse dangling symlink ({}): {e}",
+                            cur.display()
+                        ))
+                    } else {
+                        SafetyError::runtime(format!(
+                            "cannot canonicalize path ({}): {e}",
+                            cur.display()
+                        ))
+                    }
+                })?;
+                for part in tail.into_iter().rev() {
+                    resolved.push(part);
+                }
+                return Ok(resolved);
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    || e.kind() == std::io::ErrorKind::NotADirectory =>
+            {
+                if let Some(name) = cur.file_name() {
+                    tail.push(name.to_os_string());
+                }
+                match cur.parent() {
+                    Some(parent) if parent != cur => cur = parent,
+                    _ => return Ok(path.to_path_buf()),
+                }
+            }
+            Err(e) => {
+                return Err(SafetyError::runtime(format!(
+                    "cannot inspect path ({}): {e}",
+                    cur.display()
+                )));
+            }
+        }
+    }
+}
+
+/// Validate an output directory for safe non-destructive scaffolding.
+pub fn validate_output_dir(output: &Path, source_canon: &Path) -> Result<PathBuf, SafetyError> {
+    reject_parent_traversal(output, "output")?;
+    let norm = normalize_lexical(output)?;
+    check_blocked_output_path(&norm)?;
+
+    // Reject a symlinked output root (including dangling symlinks) or existing non-directory.
+    match fs::symlink_metadata(&norm) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(SafetyError::new(format!(
+                    "safety block: output path must not be a symlink ({})",
+                    output.display()
+                )));
+            }
+            if !meta.is_dir() {
+                return Err(SafetyError::new(format!(
+                    "safety block: output path exists and is not a directory ({})",
+                    output.display()
+                )));
+            }
+        }
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                || e.kind() == std::io::ErrorKind::NotADirectory => {}
+        Err(e) => {
+            return Err(SafetyError::runtime(format!(
+                "cannot inspect output path ({}): {e}",
                 output.display()
             )));
         }
-        if !meta.is_dir() {
-            return Err(SafetyError::new(format!(
-                "safety block: output path exists and is not a directory ({})",
-                output.display()
-            )));
-        }
-        fs::canonicalize(output)
-            .map_err(|e| SafetyError::new(format!("cannot canonicalize output: {e}")))?
-    } else {
-        norm.clone()
-    };
+    }
 
-    let norm_out = strip_windows_verbatim(&cmp_output);
+    // Resolve symlinks in any existing parent/ancestor before blocked-prefix & overlap checks.
+    let resolved = resolve_with_existing_ancestor(&norm)?;
+    let norm_out = strip_windows_verbatim(&resolved);
+    check_blocked_output_path(&norm_out)?;
+
     let norm_src = strip_windows_verbatim(source_canon);
 
     if norm_out == norm_src || norm_out.starts_with(&norm_src) {
@@ -190,7 +268,7 @@ pub fn validate_output_dir(output: &Path, source_canon: &Path) -> Result<PathBuf
         ));
     }
 
-    Ok(cmp_output)
+    Ok(resolved)
 }
 
 fn strip_windows_verbatim(path: &Path) -> PathBuf {
@@ -439,5 +517,33 @@ mod tests {
         std::os::unix::fs::symlink("/tmp/does-not-exist-rustport-target", &link).unwrap();
         assert!(ensure_no_symlink_components(&root, Path::new("dangling.rs")).is_err());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn blocks_symlinked_parent_into_source_and_system_dir() {
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("rustport-sym-parent-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let src = base.join("src");
+        fs::create_dir_all(&src).unwrap();
+        let src_canon = fs::canonicalize(&src).unwrap();
+
+        let link_to_src = base.join("link-to-src");
+        std::os::unix::fs::symlink(&src, &link_to_src).unwrap();
+        let err = validate_output_dir(&link_to_src.join("evil-out"), &src_canon).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Safety);
+
+        let link_to_etc = base.join("link-to-etc");
+        std::os::unix::fs::symlink("/etc", &link_to_etc).unwrap();
+        let err_sys = validate_output_dir(&link_to_etc.join("evil-out"), &src_canon).unwrap_err();
+        assert_eq!(err_sys.kind, ErrorKind::Safety);
+
+        // Normal non-existent nested output under a real directory still works.
+        let nested_ok = base.join("real-out").join("nested").join("app");
+        assert!(validate_output_dir(&nested_ok, &src_canon).is_ok());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
