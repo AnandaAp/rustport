@@ -38,7 +38,10 @@ fn version_and_help_flags_exit_zero() {
         &["frameworks", "--help"][..],
         &["scan", "--help"][..],
         &["convert-html", "--help"][..],
+        &["convert-jsx", "--help"][..],
         &["port", "--help"][..],
+        &["completions", "--help"][..],
+        &["doctor", "--help"][..],
     ] {
         let out = run(args);
         assert_eq!(out.status.code(), Some(0), "help failed for {args:?}");
@@ -276,4 +279,79 @@ fn rejects_symlinked_parent_bypass_and_allows_real_nested_output() {
     assert!(real_nested.join("Cargo.toml").is_file());
 
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn convert_jsx_reads_stdin_and_missing_values_exit_two() {
+    let mut child = Command::new(bin())
+        .args(["convert-jsx", "--target", "dioxus", "--component", "Card"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"export const Card = () => <div className=\"card\">{title}</div>;")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.contains("class: \"card\""), "{s}");
+    assert!(s.contains("// rustport-expr: title"), "{s}");
+
+    for args in [
+        &["convert-jsx", "--target", "dioxus", "--input"][..],
+        &["convert-jsx", "--target"][..],
+        &["convert-jsx", "--bogus"][..],
+    ] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(2), "expected exit 2 for {args:?}");
+    }
+}
+
+#[test]
+fn convert_input_over_size_limit_exits_two() {
+    let base = temp_root("oversize");
+    let input = base.join("big.html");
+    // One byte over the 8 MiB convert input cap.
+    fs::write(&input, vec![b'x'; 8 * 1024 * 1024 + 1]).unwrap();
+    for cmd in ["convert-html", "convert-jsx"] {
+        let out = run(&[cmd, "--input", input.to_str().unwrap(), "--target", "dioxus"]);
+        assert_eq!(out.status.code(), Some(2), "{cmd} oversize must exit 2");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("convert limit"));
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn doctor_json_and_completions_scripts() {
+    let doc = run(&["doctor", "--json"]);
+    assert_eq!(
+        doc.status.code(),
+        Some(0),
+        "doctor failed: {}",
+        String::from_utf8_lossy(&doc.stdout)
+    );
+    let doc_json = String::from_utf8_lossy(&doc.stdout);
+    assert!(doc_json.contains("\"ok\": true"), "{doc_json}");
+    assert!(doc_json.contains("\"frameworks\": 8"), "{doc_json}");
+
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let out = run(&["completions", shell]);
+        assert_eq!(out.status.code(), Some(0), "completions {shell}");
+        let script = String::from_utf8_lossy(&out.stdout);
+        assert!(script.contains("convert-jsx"), "{shell}: {script}");
+        assert!(script.contains("doctor"), "{shell}: {script}");
+        assert!(script.contains("files-only"), "{shell}: {script}");
+    }
+    for args in [
+        &["completions"][..],
+        &["completions", "tcsh"][..],
+        &["doctor", "--bogus"][..],
+    ] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(2), "expected exit 2 for {args:?}");
+    }
 }

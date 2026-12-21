@@ -44,6 +44,7 @@ struct Case {
     expected_rec: &'static str,
     target_framework: &'static str,
     expect_html_convert: bool,
+    expect_converted: &'static [&'static str],
 }
 
 const MATRIX: &[Case] = &[
@@ -57,6 +58,7 @@ const MATRIX: &[Case] = &[
         expected_rec: "dioxus",
         target_framework: "dioxus",
         expect_html_convert: true,
+        expect_converted: &["index.rs"],
     },
     Case {
         id: "react_vite",
@@ -69,6 +71,7 @@ const MATRIX: &[Case] = &[
         expected_rec: "dioxus",
         target_framework: "dioxus",
         expect_html_convert: true,
+        expect_converted: &["index.rs", "app.rs"],
     },
     Case {
         id: "nextjs",
@@ -80,6 +83,7 @@ const MATRIX: &[Case] = &[
         expected_rec: "leptos",
         target_framework: "leptos",
         expect_html_convert: false,
+        expect_converted: &["page.rs"],
     },
     Case {
         id: "vue",
@@ -92,6 +96,7 @@ const MATRIX: &[Case] = &[
         expected_rec: "yew",
         target_framework: "yew",
         expect_html_convert: true,
+        expect_converted: &["index.rs"],
     },
     Case {
         id: "svelte",
@@ -104,6 +109,7 @@ const MATRIX: &[Case] = &[
         expected_rec: "dioxus",
         target_framework: "dioxus",
         expect_html_convert: true,
+        expect_converted: &["index.rs"],
     },
     Case {
         id: "electron_desktop",
@@ -116,6 +122,7 @@ const MATRIX: &[Case] = &[
         expected_rec: "tauri",
         target_framework: "tauri",
         expect_html_convert: false,
+        expect_converted: &[],
     },
     Case {
         id: "nodejs_backend",
@@ -127,6 +134,7 @@ const MATRIX: &[Case] = &[
         expected_rec: "axum",
         target_framework: "axum",
         expect_html_convert: false,
+        expect_converted: &[],
     },
     Case {
         id: "python_desktop",
@@ -138,6 +146,7 @@ const MATRIX: &[Case] = &[
         expected_rec: "egui",
         target_framework: "egui",
         expect_html_convert: false,
+        expect_converted: &[],
     },
     Case {
         id: "python_web_backend",
@@ -149,6 +158,7 @@ const MATRIX: &[Case] = &[
         expected_rec: "axum",
         target_framework: "axum",
         expect_html_convert: false,
+        expect_converted: &[],
     },
     Case {
         id: "go_backend",
@@ -160,6 +170,7 @@ const MATRIX: &[Case] = &[
         expected_rec: "axum",
         target_framework: "axum",
         expect_html_convert: false,
+        expect_converted: &[],
     },
     Case {
         id: "cpp_desktop",
@@ -171,6 +182,7 @@ const MATRIX: &[Case] = &[
         expected_rec: "slint",
         target_framework: "slint",
         expect_html_convert: false,
+        expect_converted: &[],
     },
     Case {
         id: "csharp_dotnet",
@@ -181,6 +193,7 @@ const MATRIX: &[Case] = &[
         expected_rec: "iced",
         target_framework: "iced",
         expect_html_convert: false,
+        expect_converted: &[],
     },
 ];
 
@@ -254,12 +267,20 @@ fn scans_and_ports_all_supported_languages_and_stacks() {
         assert!(out.join("src/main.rs").is_file(), "[{}] missing src/main.rs", case.id);
         assert!(out.join("PORTING_MANIFEST.json").is_file(), "[{}] missing manifest", case.id);
         assert!(out.join("PORTING_PLAN.md").is_file(), "[{}] missing plan", case.id);
+        assert!(out.join("PORTING_STATE.json").is_file(), "[{}] missing state", case.id);
         assert_eq!(
             out.join("src/converted/index.rs").is_file(),
             case.expect_html_convert,
             "[{}] unexpected HTML conversion state",
             case.id
         );
+        for name in case.expect_converted {
+            assert!(
+                out.join("src/converted").join(name).is_file(),
+                "[{}] missing converted module {name}",
+                case.id
+            );
+        }
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -395,6 +416,7 @@ fn port_files_only_generates_only_rs_files() {
     assert!(!out_html.join("src").exists());
     assert!(!out_html.join("PORTING_MANIFEST.json").exists());
     assert!(!out_html.join("PORTING_PLAN.md").exists());
+    assert!(!out_html.join("PORTING_STATE.json").exists());
 
     // 4. Non-HTML framework writes only <pkg_name>.rs directly in output
     let port_go = run(&[
@@ -414,6 +436,7 @@ fn port_files_only_generates_only_rs_files() {
     assert!(!out_go.join("src").exists());
     assert!(!out_go.join("PORTING_MANIFEST.json").exists());
     assert!(!out_go.join("PORTING_PLAN.md").exists());
+    assert!(!out_go.join("PORTING_STATE.json").exists());
 
     let _ = fs::remove_dir_all(&base);
 }

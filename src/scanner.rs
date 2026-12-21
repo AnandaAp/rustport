@@ -20,6 +20,7 @@ pub struct ProjectScan {
     pub truncated: bool,
     pub by_extension: BTreeMap<String, usize>,
     pub html_files: Vec<String>,
+    pub jsx_files: Vec<String>,
     pub css_files: Vec<String>,
     pub asset_files: Vec<String>,
     pub code_files: Vec<String>,
@@ -48,6 +49,7 @@ impl ProjectScan {
                 "  \"truncated\": {},\n",
                 "  \"by_extension\": {{{}}},\n",
                 "  \"html_files\": {},\n",
+                "  \"jsx_files\": {},\n",
                 "  \"css_files\": {},\n",
                 "  \"asset_files\": {},\n",
                 "  \"code_files_count\": {}\n",
@@ -64,6 +66,7 @@ impl ProjectScan {
             self.truncated,
             ext_pairs.join(", "),
             json::string_array(&self.html_files),
+            json::string_array(&self.jsx_files),
             json::string_array(&self.css_files),
             json::string_array(&self.asset_files),
             self.code_files.len(),
@@ -87,6 +90,7 @@ impl ProjectScan {
             self.skipped_symlinks, self.skipped_dirs
         ));
         out.push_str(&format!("HTML files  : {}\n", self.html_files.len()));
+        out.push_str(&format!("JSX files   : {}\n", self.jsx_files.len()));
         out.push_str(&format!("CSS files   : {}\n", self.css_files.len()));
         out.push_str(&format!("Assets      : {}\n", self.asset_files.len()));
         out.push_str(&format!("Code files  : {}\n", self.code_files.len()));
@@ -99,9 +103,6 @@ impl ProjectScan {
         out
     }
 
-    pub fn render_human(&self) {
-        print!("{}", self.format_human());
-    }
 }
 
 pub fn scan_project(source: &Path, limits: &SafetyLimits) -> Result<ProjectScan, SafetyError> {
@@ -124,6 +125,7 @@ pub fn scan_project(source: &Path, limits: &SafetyLimits) -> Result<ProjectScan,
         truncated: false,
         by_extension: BTreeMap::new(),
         html_files: Vec::new(),
+        jsx_files: Vec::new(),
         css_files: Vec::new(),
         asset_files: Vec::new(),
         code_files: Vec::new(),
@@ -134,6 +136,7 @@ pub fn scan_project(source: &Path, limits: &SafetyLimits) -> Result<ProjectScan,
     recommend_frameworks(&mut scan);
 
     scan.html_files.sort();
+    scan.jsx_files.sort();
     scan.css_files.sort();
     scan.asset_files.sort();
     scan.code_files.sort();
@@ -222,7 +225,12 @@ fn walk_dir(
                 ".css" | ".scss" | ".sass" | ".less" => scan.css_files.push(rel),
                 ".png" | ".jpg" | ".jpeg" | ".gif" | ".svg" | ".webp" | ".ico" | ".woff"
                 | ".woff2" | ".ttf" | ".otf" => scan.asset_files.push(rel),
-                ".js" | ".jsx" | ".ts" | ".tsx" | ".mjs" | ".cjs" | ".vue" | ".svelte" | ".py"
+                ".jsx" | ".tsx" => {
+                    // Convertible markup, but component logic still needs manual porting.
+                    scan.jsx_files.push(rel.clone());
+                    scan.code_files.push(rel);
+                }
+                ".js" | ".ts" | ".mjs" | ".cjs" | ".vue" | ".svelte" | ".py"
                 | ".go" | ".c" | ".h" | ".cpp" | ".cc" | ".hpp" | ".cs" | ".java" | ".kt"
                 | ".php" | ".rb" | ".rs" => scan.code_files.push(rel),
                 _ => {}
@@ -258,10 +266,25 @@ fn detect_stacks(root: &Path, scan: &mut ProjectScan) {
         if lower.contains("\"react\"") {
             stacks.push("React (Web)".to_string());
         }
+        if lower.contains("\"@angular/core\"") || root.join("angular.json").exists() {
+            stacks.push("Angular (Web)".to_string());
+        }
+        if lower.contains("\"astro\"")
+            || any_exists(root, &["astro.config.js", "astro.config.mjs", "astro.config.ts", "astro.config.cjs"])
+        {
+            stacks.push("Astro (Web)".to_string());
+        }
+        if lower.contains("\"nuxt\"")
+            || any_exists(root, &["nuxt.config.js", "nuxt.config.ts", "nuxt.config.mjs"])
+        {
+            stacks.push("Nuxt (Web)".to_string());
+        }
         if lower.contains("\"vue\"") {
             stacks.push("Vue (Web)".to_string());
         }
-        if lower.contains("\"svelte\"") {
+        if lower.contains("\"@sveltejs/kit\"") {
+            stacks.push("SvelteKit (Web)".to_string());
+        } else if lower.contains("\"svelte\"") {
             stacks.push("Svelte (Web)".to_string());
         }
         if lower.contains("\"vite\"") {
@@ -273,6 +296,18 @@ fn detect_stacks(root: &Path, scan: &mut ProjectScan) {
         }
         if stacks.is_empty() {
             stacks.push("JavaScript/TypeScript".to_string());
+        }
+    }
+
+    if stacks.is_empty() {
+        if root.join("angular.json").exists() {
+            stacks.push("Angular (Web)".to_string());
+        }
+        if any_exists(root, &["astro.config.js", "astro.config.mjs", "astro.config.ts", "astro.config.cjs"]) {
+            stacks.push("Astro (Web)".to_string());
+        }
+        if any_exists(root, &["nuxt.config.js", "nuxt.config.ts", "nuxt.config.mjs"]) {
+            stacks.push("Nuxt (Web)".to_string());
         }
     }
 
@@ -316,6 +351,10 @@ fn detect_stacks(root: &Path, scan: &mut ProjectScan) {
     scan.detected_stacks = stacks;
 }
 
+fn any_exists(root: &Path, names: &[&str]) -> bool {
+    names.iter().any(|name| root.join(name).exists())
+}
+
 fn recommend_frameworks(scan: &mut ProjectScan) {
     let mut rec: Vec<String> = Vec::new();
     let joined = scan.detected_stacks.join(" ").to_ascii_lowercase();
@@ -333,6 +372,9 @@ fn recommend_frameworks(scan: &mut ProjectScan) {
         || joined.contains("next")
         || joined.contains("vue")
         || joined.contains("svelte")
+        || joined.contains("angular")
+        || joined.contains("astro")
+        || joined.contains("nuxt")
         || joined.contains("html")
     {
         push_unique(&mut rec, "dioxus");
@@ -386,6 +428,82 @@ mod tests {
         assert_eq!(scan.css_files, vec!["src/style.css"]);
         assert_eq!(scan.total_files, 3);
         assert!(scan.skipped_dirs >= 1);
+    }
+
+    fn fixture_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("rustport-scanner-tests")
+            .join(format!("{label}_{}_{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn detects_angular_astro_nuxt_sveltekit() {
+        let cases: &[(&str, &[(&str, &str)], &str)] = &[
+            (
+                "angular_pkg",
+                &[("package.json", r#"{"dependencies":{"@angular/core":"19.0.0"}}"#)],
+                "Angular (Web)",
+            ),
+            (
+                "angular_json",
+                &[("angular.json", "{}"), ("src/main.ts", "bootstrap();")],
+                "Angular (Web)",
+            ),
+            (
+                "astro_pkg",
+                &[("package.json", r#"{"dependencies":{"astro":"5.0.0"}}"#)],
+                "Astro (Web)",
+            ),
+            (
+                "astro_config",
+                &[("astro.config.mjs", "export default {};")],
+                "Astro (Web)",
+            ),
+            (
+                "nuxt_pkg",
+                &[("package.json", r#"{"dependencies":{"nuxt":"3.0.0","vue":"3.5.0"}}"#)],
+                "Nuxt (Web)",
+            ),
+            (
+                "nuxt_config",
+                &[("nuxt.config.ts", "export default {};")],
+                "Nuxt (Web)",
+            ),
+            (
+                "sveltekit",
+                &[("package.json", r#"{"devDependencies":{"@sveltejs/kit":"2.0.0","svelte":"5.0.0"}}"#)],
+                "SvelteKit (Web)",
+            ),
+        ];
+        for (label, files, expected) in cases {
+            let dir = fixture_dir(label);
+            for (rel, content) in *files {
+                let full = dir.join(rel);
+                if let Some(parent) = full.parent() {
+                    fs::create_dir_all(parent).unwrap();
+                }
+                fs::write(full, content).unwrap();
+            }
+            let scan = scan_project(&dir, &SafetyLimits::default()).unwrap();
+            let _ = fs::remove_dir_all(&dir);
+            assert!(
+                scan.detected_stacks.iter().any(|s| s == expected),
+                "[{label}] expected {expected} in {:?}",
+                scan.detected_stacks
+            );
+            assert!(
+                scan.recommended_frameworks.iter().any(|r| r == "dioxus"),
+                "[{label}] expected web framework recommendation in {:?}",
+                scan.recommended_frameworks
+            );
+        }
     }
 
     #[test]

@@ -5,9 +5,15 @@ use crate::html_parser::{is_void_tag, parse_nodes, Node};
 use crate::safety;
 
 pub fn convert_html(html: &str, target: HtmlTarget, component_name: &str) -> String {
-    let component_name = sanitize_component_name(component_name);
     let nodes = parse_nodes(html);
-    let body_nodes = extract_body_or_all(&nodes);
+    let body_nodes: Vec<Node> = extract_body_or_all(&nodes).into_iter().cloned().collect();
+    convert_nodes(&body_nodes, target, component_name)
+}
+
+/// Render an already-parsed node tree (shared by HTML and JSX conversion).
+pub fn convert_nodes(nodes: &[Node], target: HtmlTarget, component_name: &str) -> String {
+    let component_name = sanitize_component_name(component_name);
+    let body_nodes: Vec<&Node> = nodes.iter().collect();
 
     match target {
         HtmlTarget::DioxusRsx => {
@@ -177,6 +183,11 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
                 out.push_str(&format!("{pad}// {line}\n"));
             }
         }
+        Node::Fragment(children) => {
+            for ch in children {
+                render_dioxus(ch, indent, out);
+            }
+        }
         Node::Element {
             tag,
             attrs,
@@ -185,6 +196,9 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
         } => {
             let tag_ident = if tag.contains('-') {
                 format!("\"{}\"", tag.to_ascii_lowercase())
+            } else if tag.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                // JSX component tag: keep case (member expressions collapse to last segment).
+                tag.rsplit('.').next().unwrap_or(tag).to_string()
             } else {
                 tag.to_ascii_lowercase()
             };
@@ -233,13 +247,24 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, quote_text: bo
                 out.push_str(&format!("{pad}// {line}\n"));
             }
         }
+        Node::Fragment(children) => {
+            out.push_str(&format!("{pad}<>\n"));
+            for ch in children {
+                render_xml_macro(ch, indent + 1, out, quote_text);
+            }
+            out.push_str(&format!("{pad}</>\n"));
+        }
         Node::Element {
             tag,
             attrs,
             children,
             self_closing,
         } => {
-            let tag_name = tag.to_ascii_lowercase();
+            let tag_name = if tag.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                tag.rsplit('.').next().unwrap_or(tag).to_string()
+            } else {
+                tag.to_ascii_lowercase()
+            };
             let mut attr_str = String::new();
             for (k, v) in attrs {
                 match v {

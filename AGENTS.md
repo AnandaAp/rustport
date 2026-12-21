@@ -9,7 +9,7 @@ Pure-Rust, zero-dependency CLI for scanning and scaffolding Web & Desktop projec
 | [CONTEXT.md](CONTEXT.md) | Repo map: module graph, CLI flow, change-impact (`Hits` / `Does not hit`), test gaps |
 | [README.md](README.md) | Human overview, usage examples, and supported frameworks |
 | [Cargo.toml](Cargo.toml) | Zero-dependency package manifest and release profile |
-| `src/` | All 10 Rust source files (`lib.rs` + `main.rs` + 8 core modules); see [CONTEXT.md](CONTEXT.md#modules) |
+| `src/` | All 13 Rust source files (`lib.rs` + `main.rs` + 11 core modules); see [CONTEXT.md](CONTEXT.md#modules) |
 | `tests/` | [porting_matrix.rs](tests/porting_matrix.rs) (12-stack matrix) and [cli_instrumentation.rs](tests/cli_instrumentation.rs) (CLI flags, schema, symlink/injection guards) |
 | `docs/` | [TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md): recorded test matrix and raw `cargo test` output (linked from `README.md`) |
 | `skills/` | [skills/rustport/SKILL.md](skills/rustport/SKILL.md): reusable agent skill for running `rustport` |
@@ -25,7 +25,7 @@ Pure-Rust, zero-dependency CLI for scanning and scaffolding Web & Desktop projec
 | changing a CLI command, flag, or exit code | [CONTEXT.md](CONTEXT.md#cli-flow) & [src/main.rs](src/main.rs) | `cargo test && cargo build --release` |
 | modifying safety guardrails or path checks | [CONTEXT.md](CONTEXT.md#change-impact) & [src/safety.rs](src/safety.rs) | `cargo test safety` |
 | adding or editing a target framework | [CONTEXT.md](CONTEXT.md#change-impact) & [src/frameworks.rs](src/frameworks.rs) | `cargo test frameworks` |
-| changing HTML → Rust UI conversion | [CONTEXT.md](CONTEXT.md#change-impact) & [src/html_convert.rs](src/html_convert.rs) | `cargo test html_convert` |
+| changing HTML/JSX → Rust UI conversion | [CONTEXT.md](CONTEXT.md#change-impact), [src/html_convert.rs](src/html_convert.rs) & [src/jsx_convert.rs](src/jsx_convert.rs) | `cargo test html_convert && cargo test jsx_convert` |
 | changing project detection / ignore rules | [CONTEXT.md](CONTEXT.md#change-impact) & [src/scanner.rs](src/scanner.rs) | `cargo test scanner` |
 | changing scaffold output, manifest, or plan | [CONTEXT.md](CONTEXT.md#change-impact) & [src/porter.rs](src/porter.rs) | `cargo test && cargo build --release` |
 | adding or changing a supported language/stack or test fixture | [tests/porting_matrix.rs](tests/porting_matrix.rs) & [docs/TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md) | `cargo test --test porting_matrix`, then update the table in `docs/TEST_EVIDENCE.md` and `README.md` |
@@ -62,12 +62,17 @@ $BIN port --source /path/to/source --output /path/to/output \
 $BIN port --source /path/to/source --output /path/to/output \
   --framework <chosen_id> --copy-assets --json
 
-# Optional: generate standalone .rs file(s) only (no Cargo.toml/manifest/plan; cannot combine with --copy-assets)
+# Optional: generate standalone .rs file(s) only (no Cargo.toml/manifest/state/plan; cannot combine with --copy-assets)
 $BIN port --source /path/to/source --output /path/to/output \
   --framework <chosen_id> --files-only --json
+
+# Optional: convert one JSX/TSX component, self-check, shell completions
+$BIN convert-jsx --input /path/to/App.tsx --target dioxus --component App
+$BIN doctor --json
+$BIN completions bash
 ```
 
-After Step 4: read `<output>/PORTING_MANIFEST.json` and `<output>/PORTING_PLAN.md`, port logic/state/API calls module by module, then run `cargo check` / `cargo test` inside `<output>`.
+After Step 4: read `<output>/PORTING_MANIFEST.json`, `<output>/PORTING_STATE.json` (converted modules and pending files, for resuming across sessions), and `<output>/PORTING_PLAN.md`, port logic/state/API calls module by module, then run `cargo check` / `cargo test` inside `<output>`.
 
 ## 4. CLI Contract & Exit Codes
 
@@ -83,7 +88,7 @@ Safety blocks in [src/safety.rs](src/safety.rs):
 - Rejects `--output` if it equals, is inside, or is a parent of `--source`.
 - Rejects symlink roots and skips symlinks during traversal and asset copy.
 - Skips generated/dependency dirs (`.git`, `.hg`, `.svn`, `node_modules`, `target`, `dist`, `build`, `.output`, `.next`, `.nuxt`, `.svelte-kit`, `__pycache__`, `.venv`, `venv`, `.cache`, `coverage`).
-- Enforces `--max-files` (default `5000`) and `--max-bytes` (default `256 MiB`).
+- Enforces `--max-files` (default `5000`) and `--max-bytes` (default `256 MiB`, cumulative across converted HTML/JSX sources and copied assets); `convert-html`/`convert-jsx` input is capped at 8 MiB (exit `2`).
 
 ## 5. Developing / Testing `rustport`
 

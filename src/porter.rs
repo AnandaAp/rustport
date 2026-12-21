@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::frameworks::{FrameworkInfo, HtmlTarget};
 use crate::html_convert;
+use crate::jsx_convert;
 use crate::json;
 use crate::safety::{self, SafetyError, SafetyLimits};
 use crate::scanner::{self, ProjectScan};
@@ -28,6 +29,7 @@ pub struct PortReport {
     pub written_files: Vec<String>,
     pub skipped_files: Vec<String>,
     pub converted_html_count: usize,
+    pub converted_jsx_count: usize,
     pub copied_assets_count: usize,
 }
 
@@ -43,6 +45,7 @@ impl PortReport {
                 "  \"output_dir\": {},\n",
                 "  \"detected_stacks\": {},\n",
                 "  \"converted_html_count\": {},\n",
+                "  \"converted_jsx_count\": {},\n",
                 "  \"copied_assets_count\": {},\n",
                 "  \"written_files\": {},\n",
                 "  \"skipped_files\": {}\n",
@@ -54,6 +57,7 @@ impl PortReport {
             json::escape(&self.output_dir.display().to_string()),
             json::string_array(&self.scan.detected_stacks),
             self.converted_html_count,
+            self.converted_jsx_count,
             self.copied_assets_count,
             json::string_array(&self.written_files),
             json::string_array(&self.skipped_files),
@@ -74,6 +78,7 @@ impl PortReport {
         out.push_str(&format!("Output         : {}\n", self.output_dir.display()));
         out.push_str(&format!("Detected stack : {}\n", self.scan.detected_stacks.join(", ")));
         out.push_str(&format!("HTML converted : {}\n", self.converted_html_count));
+        out.push_str(&format!("JSX converted  : {}\n", self.converted_jsx_count));
         out.push_str(&format!("Assets copied  : {}\n", self.copied_assets_count));
         out.push_str(&format!("Planned/written: {} file(s)\n", self.written_files.len()));
         for f in &self.written_files {
@@ -88,9 +93,6 @@ impl PortReport {
         out
     }
 
-    pub fn render_human(&self) {
-        print!("{}", self.format_human());
-    }
 }
 
 pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, SafetyError> {
@@ -106,25 +108,34 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
         written_files: Vec::new(),
         skipped_files: Vec::new(),
         converted_html_count: 0,
+        converted_jsx_count: 0,
         copied_assets_count: 0,
     };
 
     let pkg_name = safety::sanitize_ident(&scan.project_name);
     let mut converted_mods: Vec<String> = Vec::new();
 
-    // 1. Convert HTML files when the target framework uses HTML-like Rust macros.
+    // 1. Convert HTML and JSX/TSX files when the target framework uses HTML-like Rust macros.
     if fw.html_target != HtmlTarget::None {
         let mut used_mods: Vec<String> = Vec::new();
-        for rel_html in &scan.html_files {
+        let mut converted_bytes: u64 = 0;
+        let convert_list: Vec<(&String, bool)> = scan
+            .html_files
+            .iter()
+            .map(|f| (f, false))
+            .chain(scan.jsx_files.iter().map(|f| (f, true)))
+            .collect();
+        for (rel_html, is_jsx) in convert_list {
             let src_path = scan.root.join(rel_html);
             let meta = match fs::symlink_metadata(&src_path) {
                 Ok(m) if !m.file_type().is_symlink() && m.is_file() => m,
                 _ => continue,
             };
-            if meta.len() > opts.limits.max_bytes {
+            // Cumulative cap across all converted HTML/JSX sources, mirroring asset copying.
+            if converted_bytes.saturating_add(meta.len()) > opts.limits.max_bytes {
                 continue;
             }
-            let html_text = match fs::read_to_string(&src_path) {
+            let source_text = match fs::read_to_string(&src_path) {
                 Ok(t) => t,
                 Err(_) => continue,
             };
@@ -143,20 +154,29 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
             used_mods.push(mod_name.clone());
 
             let component_name = to_pascal_case(&mod_name);
-            let converted = html_convert::convert_html(&html_text, fw.html_target, &component_name);
+            let converted = if is_jsx {
+                jsx_convert::convert_jsx(&source_text, fw.html_target, &component_name)
+            } else {
+                html_convert::convert_html(&source_text, fw.html_target, &component_name)
+            };
             let rel_target = if opts.files_only {
                 PathBuf::from(format!("{mod_name}.rs"))
             } else {
                 PathBuf::from("src/converted").join(format!("{mod_name}.rs"))
             };
             if write_guarded(&out_root, &rel_target, converted.as_bytes(), &opts.limits, &mut report)? {
-                report.converted_html_count += 1;
+                if is_jsx {
+                    report.converted_jsx_count += 1;
+                } else {
+                    report.converted_html_count += 1;
+                }
             }
+            converted_bytes = converted_bytes.saturating_add(meta.len());
             converted_mods.push(mod_name);
         }
 
         if !opts.files_only && !converted_mods.is_empty() {
-            let mut mod_rs = String::from("// Auto-generated converted HTML modules.\n");
+            let mut mod_rs = String::from("// Auto-generated converted HTML/JSX modules.\n");
             for m in &converted_mods {
                 mod_rs.push_str(&format!("pub mod {m};\n"));
             }
@@ -239,6 +259,7 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
             "  \"framework\": {},\n",
             "  \"detected_stacks\": {},\n",
             "  \"html_files\": {},\n",
+            "  \"jsx_files\": {},\n",
             "  \"css_files\": {},\n",
             "  \"asset_files\": {},\n",
             "  \"code_files_pending_port\": {}\n",
@@ -248,6 +269,7 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
         fw.to_json(),
         json::string_array(&scan.detected_stacks),
         json::string_array(&scan.html_files),
+        json::string_array(&scan.jsx_files),
         json::string_array(&scan.css_files),
         json::string_array(&scan.asset_files),
         json::string_array(&scan.code_files),
@@ -256,6 +278,16 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
         &out_root,
         Path::new("PORTING_MANIFEST.json"),
         manifest_json.as_bytes(),
+        &opts.limits,
+        &mut report,
+    )?;
+
+    // Resume state for agents: converted modules done, code files pending.
+    let state_json = build_porting_state(fw, &scan, &converted_mods);
+    write_guarded(
+        &out_root,
+        Path::new("PORTING_STATE.json"),
+        state_json.as_bytes(),
         &opts.limits,
         &mut report,
     )?;
@@ -358,6 +390,37 @@ fn to_pascal_case(ident: &str) -> String {
     }
 }
 
+fn build_porting_state(fw: &FrameworkInfo, scan: &ProjectScan, converted_mods: &[String]) -> String {
+    let modules: Vec<String> = converted_mods
+        .iter()
+        .map(|m| format!("src/converted/{m}.rs"))
+        .collect();
+    let pending: Vec<String> = scan
+        .code_files
+        .iter()
+        .map(|f| {
+            format!(
+                "{{\"path\": {}, \"status\": \"pending\"}}",
+                json::escape(f)
+            )
+        })
+        .collect();
+    format!(
+        concat!(
+            "{{\n",
+            "  \"schema_version\": 1,\n",
+            "  \"tool\": \"rustport\",\n",
+            "  \"framework\": {},\n",
+            "  \"converted_modules\": {},\n",
+            "  \"pending\": [{}]\n",
+            "}}\n"
+        ),
+        json::escape(fw.id),
+        json::string_array(&modules),
+        pending.join(", ")
+    )
+}
+
 fn build_porting_plan(scan: &ProjectScan, fw: &FrameworkInfo, converted_mods: &[String]) -> String {
     let mut md = String::new();
     md.push_str(&format!("# Porting Plan: {} -> {}\n\n", scan.project_name, fw.name));
@@ -375,7 +438,7 @@ fn build_porting_plan(scan: &ProjectScan, fw: &FrameworkInfo, converted_mods: &[
         md.push_str(&format!("- {c}\n"));
     }
 
-    md.push_str("\n## Converted HTML Modules\n");
+    md.push_str("\n## Converted HTML/JSX Modules\n");
     if converted_mods.is_empty() {
         md.push_str("- _(none — convert/design UI manually for this framework)_\n");
     } else {
@@ -486,6 +549,74 @@ mod tests {
         assert!(!out.exists());
         assert_eq!(report.copied_assets_count, 1);
         assert!(report.written_files.iter().any(|f| f == "assets/style.css"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn writes_porting_state_and_dry_run_plans_it() {
+        let base = test_dir("state");
+        let src = base.join("src");
+        let out = base.join("out");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("index.html"), "<html><body>Hi</body></html>").unwrap();
+        fs::write(src.join("app.js"), "console.log(1);").unwrap();
+        let fw = frameworks::find("dioxus").unwrap();
+
+        let dry_opts = PortOptions {
+            source: src.clone(),
+            output: out.clone(),
+            copy_assets: false,
+            files_only: false,
+            limits: SafetyLimits {
+                dry_run: true,
+                ..SafetyLimits::default()
+            },
+        };
+        let dry = run_port(&dry_opts, fw).unwrap();
+        assert!(dry.written_files.iter().any(|f| f == "PORTING_STATE.json"));
+        assert!(!out.exists(), "dry-run must not write state file");
+
+        let opts = PortOptions {
+            limits: SafetyLimits::default(),
+            ..dry_opts
+        };
+        run_port(&opts, fw).unwrap();
+        let state = fs::read_to_string(out.join("PORTING_STATE.json")).unwrap();
+        assert!(state.contains("\"schema_version\": 1"), "{state}");
+        assert!(state.contains("\"framework\": \"dioxus\""), "{state}");
+        assert!(state.contains("src/converted/index.rs"), "{state}");
+        assert!(state.contains("{\"path\": \"app.js\", \"status\": \"pending\"}"), "{state}");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cumulative_conversion_byte_cap_skips_later_files() {
+        let base = test_dir("cumulative_cap");
+        let src = base.join("src");
+        let out = base.join("out");
+        fs::create_dir_all(&src).unwrap();
+        // Two HTML files of equal size; cap fits only the first.
+        let page = "<html><body><h1>0123456789</h1></body></html>";
+        fs::write(src.join("a.html"), page).unwrap();
+        fs::write(src.join("b.html"), page).unwrap();
+
+        let fw = frameworks::find("dioxus").unwrap();
+        let opts = PortOptions {
+            source: src,
+            output: out.clone(),
+            copy_assets: false,
+            files_only: false,
+            limits: SafetyLimits {
+                max_bytes: page.len() as u64,
+                ..SafetyLimits::default()
+            },
+        };
+        let report = run_port(&opts, fw).unwrap();
+        assert_eq!(report.converted_html_count, 1);
+        assert!(out.join("src/converted/a.rs").is_file());
+        assert!(!out.join("src/converted/b.rs").exists());
 
         let _ = fs::remove_dir_all(&base);
     }

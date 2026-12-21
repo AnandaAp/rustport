@@ -12,6 +12,8 @@ pub enum Node {
     },
     Text(String),
     Comment(String),
+    /// JSX fragment (`<>...</>`); produced by `jsx_convert`, never by the HTML parser.
+    Fragment(Vec<Node>),
 }
 
 pub fn parse_nodes(input: &str) -> Vec<Node> {
@@ -287,6 +289,33 @@ mod tests {
             assert!(matches!(&children[0], Node::Comment(c) if c.contains("<script>")));
         } else {
             panic!("expected script element");
+        }
+    }
+
+    #[test]
+    fn mutated_html_never_panics_seeded_lcg() {
+        // Deterministic pseudo-random mutations of markup fragments; the
+        // parser must always terminate without panicking.
+        let fragments = [
+            "<div>", "</div>", "<p class=\"x\">", "<br>", "<!--", "-->",
+            "<script>", "</script>", "<a href='u'>", "text", "&amp;", "<",
+            ">", "/", "=", "\"", "'", "<svg viewBox=\"0 0 1 1\">", "</svg>",
+            "<input required>", "<!doctype html>", "{}", "\u{1f600}",
+        ];
+        let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize
+        };
+        for _ in 0..2000 {
+            let mut input = String::new();
+            for _ in 0..(next() % 40) {
+                input.push_str(fragments[next() % fragments.len()]);
+            }
+            let nodes = parse_nodes(&input);
+            assert!(nodes.len() <= input.len() + 1);
         }
     }
 

@@ -261,11 +261,62 @@ async fn main() {{
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000")
         .await
         .expect("bind failed");
-    println!("Listening on http://127.0.0.1:3000");
+    let _ = std::io::Write::write_all(&mut std::io::stdout(), b"Listening on http://127.0.0.1:3000\n");
     axum::serve(listener, app).await.expect("server error");
 }}
 "#
         ),
         _ => unreachable!("unknown framework id"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IDS: &[&str] = &[
+        "dioxus", "leptos", "yew", "egui", "iced", "slint", "tauri", "axum",
+    ];
+
+    #[test]
+    fn cargo_toml_per_framework() {
+        let expected_dep = [
+            ("dioxus", "dioxus = { version = \"0.6\""),
+            ("leptos", "leptos = { version = \"0.7\""),
+            ("yew", "yew = { version = \"0.21\""),
+            ("egui", "eframe = \"0.31\""),
+            ("iced", "iced = \"0.13\""),
+            ("slint", "slint = \"1.9\""),
+            ("tauri", "tauri = \"2\""),
+            ("axum", "axum = \"0.8\""),
+        ];
+        for (id, dep) in expected_dep {
+            let toml = cargo_toml(id, "demo_app");
+            assert!(toml.contains("name = \"demo_app\""), "{id}: {toml}");
+            assert!(toml.contains("[dependencies]"), "{id}: {toml}");
+            assert!(toml.contains(dep), "{id}: {toml}");
+        }
+        assert!(cargo_toml("tauri", "demo_app").contains("[build-dependencies]"));
+    }
+
+    #[test]
+    fn main_rs_per_framework_with_mods_and_escaped_title() {
+        for id in IDS {
+            let main = main_rs(id, "Bad \" {title}", &["converted".to_string()]);
+            assert!(main.contains("fn main"), "{id}: {main}");
+            assert!(!main.contains("Bad \" {title}"), "{id} title not escaped: {main}");
+        }
+        let dioxus = main_rs("dioxus", "Demo", &["converted".to_string()]);
+        assert!(dioxus.contains("pub mod converted;"));
+        assert!(dioxus.contains("dioxus::launch(App)"));
+        let axum = main_rs("axum", "Demo", &[]);
+        assert!(axum.contains("127.0.0.1:3000"));
+        assert!(!axum.contains("println!"), "scaffold must stay BrokenPipe-safe");
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown framework id")]
+    fn unknown_framework_id_panics() {
+        let _ = cargo_toml("nope", "demo_app");
     }
 }

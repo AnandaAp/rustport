@@ -260,11 +260,6 @@ pub fn format_table_human() -> String {
     out
 }
 
-pub fn render_table_human() {
-    let mut out = io::stdout().lock();
-    let _ = out.write_all(format_table_human().as_bytes()).and_then(|_| out.flush());
-}
-
 pub fn render_json() -> String {
     let items: Vec<String> = FRAMEWORKS.iter().map(|f| f.to_json()).collect();
     format!("{{\n  \"frameworks\": [\n    {}\n  ]\n}}", items.join(",\n    "))
@@ -280,9 +275,11 @@ pub fn prompt_interactive() -> Result<&'static FrameworkInfo, String> {
         );
     }
 
-    render_table_human();
-    print!("Pilih framework (1-{} atau ID): ", FRAMEWORKS.len());
-    io::stdout().flush().map_err(|e| e.to_string())?;
+    let mut stdout = io::stdout().lock();
+    let _ = stdout.write_all(format_table_human().as_bytes());
+    let _ = write!(stdout, "Pilih framework (1-{} atau ID): ", FRAMEWORKS.len());
+    stdout.flush().map_err(|e| e.to_string())?;
+    drop(stdout);
 
     let mut line = String::new();
     let stdin = io::stdin();

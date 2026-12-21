@@ -19,10 +19,10 @@
 
 For **Web & Desktop** apps, `rustport` provides a **deterministic, inspectable starting point**:
 
-1. **Read-only project discovery** (`scan`) — detects stacks (React, Next.js, Vite, Vue, Svelte, Electron, Tauri, Python Qt/Tk/FastAPI/Flask, Go, C/C++, C#), skips generated/dependency dirs (e.g., `.git`, `node_modules`, `target`), and recommends Rust targets.
+1. **Read-only project discovery** (`scan`) — detects stacks (React, Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Python Qt/Tk/FastAPI/Flask, Go, C/C++, C#), skips generated/dependency dirs (e.g., `.git`, `node_modules`, `target`), and recommends Rust targets.
 2. **Framework selector with trade-offs** (`frameworks`) — every supported Rust target includes a description, **pros**, **cons**, targets, and maturity.
-3. **Pure-Rust HTML → Rust UI conversion** (`convert-html`) — converts HTML markup into `Dioxus rsx!`, `Leptos view!`, or `Yew html!` (business logic is ported separately).
-4. **Non-destructive project scaffolding** (`port`) — generates `Cargo.toml`, `src/main.rs`, converted UI modules, copied static assets (optional), `PORTING_MANIFEST.json`, and `PORTING_PLAN.md` into an isolated `--output` directory.
+3. **Pure-Rust HTML/JSX → Rust UI conversion** (`convert-html`, `convert-jsx`) — converts HTML markup and JSX/TSX components into `Dioxus rsx!`, `Leptos view!`, or `Yew html!`. JavaScript expressions become clearly-marked placeholders; business logic is ported separately.
+4. **Non-destructive project scaffolding** (`port`) — generates `Cargo.toml`, `src/main.rs`, converted UI modules, copied static assets (optional), `PORTING_MANIFEST.json`, `PORTING_STATE.json` (agent resume state), and `PORTING_PLAN.md` into an isolated `--output` directory.
 
 ### How `rustport` Compares
 
@@ -30,7 +30,7 @@ For **Web & Desktop** apps, `rustport` provides a **deterministic, inspectable s
 |---|---|---|---|
 | **C → Rust transpilers & de-unsafing** (`Corrode`, `C2Rust`, `Laertes`, `Crown`, `CRustS`, `DARPA TRACTOR`) | Low-level C codebases | Automated C-to-Rust translation (safety/de-unsafing passes follow separately) | Targets low-level C, not Web/Desktop frameworks |
 | **LLM-only migration** | Arbitrary codebases via prompts | Ad-hoc generated code | Non-deterministic; risks silent overwrites, missed files, or hallucinated structure |
-| **`rustport`** | **Web & Desktop → Rust frameworks** | Deterministic scaffold, converted UI (`rsx!`/`view!`/`html!`), `PORTING_MANIFEST.json`, `PORTING_PLAN.md` | **Agent-safe** (read-only `--source`, `--dry-run`, no silent overwrites, zero external deps) — built as the starting point for humans and AI agents |
+| **`rustport`** | **Web & Desktop → Rust frameworks** | Deterministic scaffold, converted HTML/JSX UI (`rsx!`/`view!`/`html!`), `PORTING_MANIFEST.json`, `PORTING_STATE.json`, `PORTING_PLAN.md` | **Agent-safe** (read-only `--source`, `--dry-run`, no silent overwrites, zero external deps) — built as the starting point for humans and AI agents |
 
 ---
 
@@ -53,15 +53,15 @@ Commands enforce the following filesystem and CLI guardrails (see [AGENTS.md](./
 - **No silent overwrites:** existing files in `--output` are skipped unless `--force` is explicitly passed.
 - **Preview mode:** `--dry-run` prints every planned action without touching the filesystem.
 - **Never hangs on stdin:** if stdin is non-interactive and `--framework` is omitted, exits with code `2`.
-- **Bounded limits:** `--max-files` (default `5000`) and `--max-bytes` (default `256 MiB`).
+- **Bounded limits:** `--max-files` (default `5000`) and `--max-bytes` (default `256 MiB`, cumulative across converted HTML/JSX sources and copied assets). `convert-html`/`convert-jsx` input is capped at 8 MiB.
 - **Deterministic exit codes:** `0` = success, `1` = runtime error, `2` = usage or safety violation.
-- **Machine-readable output:** `--json` supported on `frameworks`, `scan`, and `port`.
+- **Machine-readable output:** `--json` supported on `frameworks`, `scan`, `port`, and `doctor`.
 
 ---
 
 ## Supported Target Frameworks
 
-| ID | Framework | Category | Targets | Auto HTML Convert |
+| ID | Framework | Category | Targets | Auto HTML/JSX Convert |
 |---|---|---|---|---|
 | `dioxus` | **Dioxus** | Cross-platform | Web WASM, Desktop, Mobile, SSR | Yes (`rsx!`) |
 | `leptos` | **Leptos** | Web Fullstack | Web WASM, SSR, Hydration | Yes (`view!`) |
@@ -80,7 +80,7 @@ Run `rustport frameworks` (or `rustport frameworks --json`) to read the full des
 
 ### Option 1: Prebuilt Binary (Recommended for AI Agents)
 
-Download the archive for your platform from [GitHub Releases](https://github.com/AnandaAp/rustport/releases/latest) (each archive includes the `rustport` binary, `README.md`, and `AGENTS.md`), verify `SHA256SUMS.txt`, and place `rustport` on your `PATH`:
+Download the archive for your platform from [GitHub Releases](https://github.com/AnandaAp/rustport/releases/latest) (each archive includes the `rustport` binary, `README.md`, and `AGENTS.md`), verify `SHA256SUMS.txt` (or the per-archive `.sha256` sidecar), and place `rustport` on your `PATH`:
 
 - **Linux:** `x86_64`, `aarch64` (`.tar.gz`)
 - **macOS:** `x86_64`, `aarch64` (`.tar.gz`)
@@ -88,10 +88,10 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 - **Android / iOS:** `aarch64` (`.tar.gz`)
 
 ```bash
-# Example (Linux x86_64, current prerelease v0.1.1-alpha01)
-curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.1.1-alpha01/rustport-v0.1.1-alpha01-linux-x86_64.tar.gz \
+# Example (Linux x86_64, current prerelease v0.1.1-alpha02)
+curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.1.1-alpha02/rustport-v0.1.1-alpha02-linux-x86_64.tar.gz \
   | tar -xz
-sudo mv rustport-v0.1.1-alpha01-linux-x86_64/rustport /usr/local/bin/
+sudo mv rustport-v0.1.1-alpha02-linux-x86_64/rustport /usr/local/bin/
 rustport --help
 ```
 
@@ -135,6 +135,16 @@ rustport convert-html --input ./index.html --target yew --component HomePage
 cat ./index.html | rustport convert-html --target dioxus --component HomePage
 ```
 
+### 3b. Convert JSX/TSX to Rust UI markup
+
+```bash
+rustport convert-jsx --input ./src/App.tsx --target dioxus --component App
+rustport convert-jsx --input ./src/App.tsx --target leptos --component App
+cat ./src/App.tsx | rustport convert-jsx --target yew --component App
+```
+
+Fragments, component tags, `className`/`htmlFor` mapping, and self-closing tags are handled. `{expression}` children become `// rustport-expr: ...` placeholder comments and expression attributes become placeholder strings; logic is never evaluated.
+
 ### 4. Port / scaffold into a new Rust project
 
 ```bash
@@ -149,12 +159,20 @@ rustport port --source ./my-app --output ./my-app-rust \
 rustport port --source ./my-app --output ./my-app-rust \
   --framework dioxus --copy-assets --json
 
-# Generate standalone .rs file(s) only (no Cargo.toml, assets, manifest, or plan)
+# Generate standalone .rs file(s) only (no Cargo.toml, assets, manifest, state, or plan)
 rustport port --source ./my-app --output ./my-app-rs \
   --framework dioxus --files-only --json
 ```
 
-> Note: `--files-only` cannot be combined with `--copy-assets`. For HTML-convertible frameworks (`dioxus`, `leptos`, `yew`) with `.html` files, it writes each converted `<page>.rs` directly into `--output`. For non-HTML frameworks (or when no `.html` files exist), it writes `<pkg_name>.rs` from the framework template.
+> Note: `--files-only` cannot be combined with `--copy-assets`. For HTML-convertible frameworks (`dioxus`, `leptos`, `yew`) with `.html`/`.jsx`/`.tsx` files, it writes each converted `<page>.rs` directly into `--output`. For non-HTML frameworks (or when no convertible files exist), it writes `<pkg_name>.rs` from the framework template.
+
+### 5. Self-check and shell completions
+
+```bash
+rustport doctor            # version, framework catalog, live guardrail checks
+rustport doctor --json
+rustport completions bash  # also: zsh, fish, powershell
+```
 
 ---
 
@@ -170,6 +188,7 @@ rustport port --source ./my-app --output ./my-app-rs \
 │       └── <page>.rs
 ├── assets/                   # Copied CSS & static files (when --copy-assets is passed)
 ├── PORTING_MANIFEST.json     # Structured inventory for AI agents
+├── PORTING_STATE.json        # Converted modules + pending files for agent resume
 └── PORTING_PLAN.md           # Step-by-step migration checklist with pros/cons
 ```
 
@@ -177,7 +196,7 @@ rustport port --source ./my-app --output ./my-app-rs \
 
 ## Testing & Evidence
 
-`cargo test` runs **22 unit tests** plus **10 integration & CLI instrumentation tests** ([tests/porting_matrix.rs](./tests/porting_matrix.rs) and [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs)) covering the 12 scaffold matrix fixtures, `--files-only`, `--version`/`--help`, JSON `schema_version: 1`, symlink root blocks, and injection escaping.
+`cargo test` runs **41 unit tests** plus **16 integration & CLI instrumentation tests** ([tests/porting_matrix.rs](./tests/porting_matrix.rs) and [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs)) covering the 12 scaffold matrix fixtures, HTML/JSX conversion, `--files-only`, `doctor`, `completions`, `--version`/`--help`, JSON `schema_version: 1`, symlink guards, bounded convert input, and injection escaping.
 
 | Stack / Language | Recommended Target | Scaffold Test |
 |---|---|---|
@@ -209,6 +228,7 @@ cargo test --test porting_matrix    # language/stack matrix only
 - [CONTEXT.md](./CONTEXT.md) — Repo map: module graph, CLI flow, change-impact (`Hits` / `Does not hit`), and test gaps.
 - [docs/TEST_EVIDENCE.md](./docs/TEST_EVIDENCE.md) — Recorded multi-language porting test evidence.
 - [skills/rustport/SKILL.md](./skills/rustport/SKILL.md) — Reusable agent skill for porting projects with the `rustport` CLI.
+- [CHANGELOG.md](./CHANGELOG.md) — Release history (Keep a Changelog format).
 
 ### AI Agent & Plugin Support
 

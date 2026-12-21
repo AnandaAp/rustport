@@ -3,7 +3,7 @@ name: rustport
 description: >
   Scan a Web or Desktop project and scaffold it into a Rust framework (dioxus, leptos, yew,
   egui, iced, slint, tauri, axum) with the agent-safe `rustport` CLI. Use when the user wants to
-  port, migrate, rewrite, or convert a React, Next.js, Vue, Svelte, Electron, Node.js, Python,
+  port, migrate, rewrite, or convert a React, Next.js, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Node.js, Python,
   Go, C/C++, or C#/.NET app (or a plain HTML page) to Rust, or says "rustport".
 ---
 
@@ -39,14 +39,17 @@ Follow the safety rules and exit-code contract in [AGENTS.md](../../AGENTS.md) s
 
 ## 3. After the scaffold
 
-1. Read `<OUT>/PORTING_MANIFEST.json` (`code_files_pending_port`, `html_files`, `css_files`,
-   `asset_files`) and `<OUT>/PORTING_PLAN.md`.
+1. Read `<OUT>/PORTING_MANIFEST.json` (`code_files_pending_port`, `html_files`, `jsx_files`,
+   `css_files`, `asset_files`), `<OUT>/PORTING_STATE.json` (converted modules, pending files),
+   and `<OUT>/PORTING_PLAN.md`.
 2. Port logic, state, routing, and API calls module by module.
 3. Run `cargo check` and `cargo test` inside `<OUT>` and fix what breaks.
 
-Only `dioxus`, `leptos`, and `yew` get HTML converted automatically. For one HTML file:
-`$BIN convert-html --input page.html --target dioxus --component Page`.
-For standalone `.rs` file(s) from a folder (no `Cargo.toml`, `assets/`, manifest, or plan):
+Only `dioxus`, `leptos`, and `yew` get HTML/JSX converted automatically. For one file:
+`$BIN convert-html --input page.html --target dioxus --component Page` or
+`$BIN convert-jsx --input App.tsx --target dioxus --component App` (expressions become placeholders).
+Self-check with `$BIN doctor --json`; shell completions via `$BIN completions <bash|zsh|fish|powershell>`.
+For standalone `.rs` file(s) from a folder (no `Cargo.toml`, `assets/`, manifest, state, or plan):
 `$BIN port --source <SRC> --output <OUT> --framework <id> --files-only --json` (cannot combine with `--copy-assets`).
 
 ## 4. Self-awareness & evolution
@@ -56,6 +59,6 @@ release versions**, update the matching docs/manifests in the same change before
 
 1. Module added/removed/changed → update [CONTEXT.md](../../CONTEXT.md) (`Modules` & `Change Impact`).
 2. Framework, CLI flag, safety rule, or core rule changed → update [AGENTS.md](../../AGENTS.md) and [README.md](../../README.md).
-3. `Cargo.toml` version bumped → sync `"version"` in `plugin.json`, `gemini-extension.json`, `.claude-plugin/plugin.json`, and `.codex-plugin/plugin.json`, plus literal version strings in `src/main.rs:24`, `README.md` download example, and `docs/TEST_EVIDENCE.md`.
+3. `Cargo.toml` version bumped → sync `"version"` in `plugin.json`, `gemini-extension.json`, `.claude-plugin/plugin.json`, and `.codex-plugin/plugin.json`, plus literal version strings in the `README.md` download example and `docs/TEST_EVIDENCE.md` (help text reads the Cargo version via a const).
 4. Porting workflow or agent contract changed → update this `SKILL.md` (keep facts pointed at `AGENTS.md`, never copied).
 5. Run `python3 _tools/sync_check.py` (also enforced in CI). If it fails, fix the drift before committing.
