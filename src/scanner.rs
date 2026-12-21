@@ -1,0 +1,361 @@
+//! Read-only project scanner for Web and Desktop source repositories.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::json;
+use crate::safety::{self, SafetyError, SafetyLimits};
+
+#[derive(Debug, Clone)]
+pub struct ProjectScan {
+    pub root: PathBuf,
+    pub project_name: String,
+    pub detected_stacks: Vec<String>,
+    pub recommended_frameworks: Vec<String>,
+    pub total_files: usize,
+    pub total_bytes: u64,
+    pub skipped_symlinks: usize,
+    pub skipped_dirs: usize,
+    pub truncated: bool,
+    pub by_extension: BTreeMap<String, usize>,
+    pub html_files: Vec<String>,
+    pub css_files: Vec<String>,
+    pub asset_files: Vec<String>,
+    pub code_files: Vec<String>,
+}
+
+impl ProjectScan {
+    pub fn to_json(&self) -> String {
+        let ext_pairs: Vec<String> = self
+            .by_extension
+            .iter()
+            .map(|(k, v)| format!("{}: {}", json::escape(k), v))
+            .collect();
+
+        format!(
+            concat!(
+                "{{\n",
+                "  \"root\": {},\n",
+                "  \"project_name\": {},\n",
+                "  \"detected_stacks\": {},\n",
+                "  \"recommended_frameworks\": {},\n",
+                "  \"total_files\": {},\n",
+                "  \"total_bytes\": {},\n",
+                "  \"skipped_symlinks\": {},\n",
+                "  \"skipped_dirs\": {},\n",
+                "  \"truncated\": {},\n",
+                "  \"by_extension\": {{{}}},\n",
+                "  \"html_files\": {},\n",
+                "  \"css_files\": {},\n",
+                "  \"asset_files\": {},\n",
+                "  \"code_files_count\": {}\n",
+                "}}"
+            ),
+            json::escape(&self.root.display().to_string()),
+            json::escape(&self.project_name),
+            json::string_array(&self.detected_stacks),
+            json::string_array(&self.recommended_frameworks),
+            self.total_files,
+            self.total_bytes,
+            self.skipped_symlinks,
+            self.skipped_dirs,
+            self.truncated,
+            ext_pairs.join(", "),
+            json::string_array(&self.html_files),
+            json::string_array(&self.css_files),
+            json::string_array(&self.asset_files),
+            self.code_files.len(),
+        )
+    }
+
+    pub fn render_human(&self) {
+        println!("Source      : {}", self.root.display());
+        println!("Project     : {}", self.project_name);
+        println!("Stacks      : {}", self.detected_stacks.join(", "));
+        println!("Recommended : {}", self.recommended_frameworks.join(", "));
+        println!(
+            "Files       : {} ({} bytes){}",
+            self.total_files,
+            self.total_bytes,
+            if self.truncated { " [TRUNCATED]" } else { "" }
+        );
+        println!(
+            "Skipped     : {} symlink(s), {} ignored dir(s)",
+            self.skipped_symlinks, self.skipped_dirs
+        );
+        println!("HTML files  : {}", self.html_files.len());
+        println!("CSS files   : {}", self.css_files.len());
+        println!("Assets      : {}", self.asset_files.len());
+        println!("Code files  : {}", self.code_files.len());
+        if !self.by_extension.is_empty() {
+            println!("Extensions  :");
+            for (ext, count) in &self.by_extension {
+                println!("  {ext}: {count}");
+            }
+        }
+    }
+}
+
+pub fn scan_project(source: &Path, limits: &SafetyLimits) -> Result<ProjectScan, SafetyError> {
+    let root = safety::validate_source_dir(source)?;
+    let project_name = root
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "ported_app".to_string());
+
+    let mut scan = ProjectScan {
+        root: root.clone(),
+        project_name,
+        detected_stacks: Vec::new(),
+        recommended_frameworks: Vec::new(),
+        total_files: 0,
+        total_bytes: 0,
+        skipped_symlinks: 0,
+        skipped_dirs: 0,
+        truncated: false,
+        by_extension: BTreeMap::new(),
+        html_files: Vec::new(),
+        css_files: Vec::new(),
+        asset_files: Vec::new(),
+        code_files: Vec::new(),
+    };
+
+    walk_dir(&root, &root, limits, &mut scan)?;
+    detect_stacks(&root, &mut scan);
+    recommend_frameworks(&mut scan);
+
+    scan.html_files.sort();
+    scan.css_files.sort();
+    scan.asset_files.sort();
+    scan.code_files.sort();
+
+    Ok(scan)
+}
+
+fn walk_dir(
+    root: &Path,
+    dir: &Path,
+    limits: &SafetyLimits,
+    scan: &mut ProjectScan,
+) -> Result<(), SafetyError> {
+    let entries = fs::read_dir(dir)
+        .map_err(|e| SafetyError::new(format!("cannot read directory ({}): {e}", dir.display())))?;
+
+    for entry_res in entries {
+        if scan.total_files >= limits.max_files || scan.total_bytes >= limits.max_bytes {
+            scan.truncated = true;
+            return Ok(());
+        }
+
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let path = entry.path();
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if meta.file_type().is_symlink() {
+            scan.skipped_symlinks += 1;
+            continue;
+        }
+        if meta.is_dir() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if safety::is_ignored_dir(&name) {
+                scan.skipped_dirs += 1;
+                continue;
+            }
+            walk_dir(root, &path, limits, scan)?;
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+
+        let rel = match path.strip_prefix(root) {
+            Ok(r) => r.to_string_lossy().replace('\\', "/"),
+            Err(_) => continue,
+        };
+
+        scan.total_files += 1;
+        scan.total_bytes = scan.total_bytes.saturating_add(meta.len());
+
+        let ext = path
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy().to_ascii_lowercase()))
+            .unwrap_or_else(|| "(no-ext)".to_string());
+        *scan.by_extension.entry(ext.clone()).or_insert(0) += 1;
+
+        match ext.as_str() {
+            ".html" | ".htm" => scan.html_files.push(rel),
+            ".css" | ".scss" | ".sass" | ".less" => scan.css_files.push(rel),
+            ".png" | ".jpg" | ".jpeg" | ".gif" | ".svg" | ".webp" | ".ico" | ".woff"
+            | ".woff2" | ".ttf" | ".otf" => scan.asset_files.push(rel),
+            ".js" | ".jsx" | ".ts" | ".tsx" | ".mjs" | ".cjs" | ".vue" | ".svelte" | ".py"
+            | ".go" | ".c" | ".h" | ".cpp" | ".cc" | ".hpp" | ".cs" | ".java" | ".kt"
+            | ".php" | ".rb" | ".rs" => scan.code_files.push(rel),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn read_text_bounded(path: &Path, max_bytes: usize) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if meta.len() as usize > max_bytes {
+        return None;
+    }
+    fs::read_to_string(path).ok()
+}
+
+fn detect_stacks(root: &Path, scan: &mut ProjectScan) {
+    let mut stacks: Vec<String> = Vec::new();
+
+    let pkg_json = root.join("package.json");
+    if let Some(content) = read_text_bounded(&pkg_json, 256 * 1024) {
+        let lower = content.to_ascii_lowercase();
+        if lower.contains("\"electron\"") {
+            stacks.push("Electron (Desktop)".to_string());
+        }
+        if lower.contains("\"@tauri-apps/") || root.join("src-tauri").exists() {
+            stacks.push("Tauri".to_string());
+        }
+        if lower.contains("\"next\"") {
+            stacks.push("Next.js (Web)".to_string());
+        }
+        if lower.contains("\"react\"") {
+            stacks.push("React (Web)".to_string());
+        }
+        if lower.contains("\"vue\"") {
+            stacks.push("Vue (Web)".to_string());
+        }
+        if lower.contains("\"svelte\"") {
+            stacks.push("Svelte (Web)".to_string());
+        }
+        if lower.contains("\"vite\"") {
+            stacks.push("Vite (Web)".to_string());
+        }
+        if lower.contains("\"express\"") || lower.contains("\"fastify\"") || lower.contains("\"hono\"")
+        {
+            stacks.push("Node.js Backend".to_string());
+        }
+        if stacks.is_empty() {
+            stacks.push("JavaScript/TypeScript".to_string());
+        }
+    }
+
+    if root.join("Cargo.toml").exists() && !stacks.iter().any(|s| s.contains("Tauri")) {
+        stacks.push("Rust".to_string());
+    }
+    if root.join("requirements.txt").exists() || root.join("pyproject.toml").exists() {
+        let mut py_label = "Python".to_string();
+        if let Some(req) = read_text_bounded(&root.join("requirements.txt"), 128 * 1024)
+            .or_else(|| read_text_bounded(&root.join("pyproject.toml"), 128 * 1024))
+        {
+            let lower = req.to_ascii_lowercase();
+            if lower.contains("pyqt") || lower.contains("pyside") || lower.contains("tkinter") {
+                py_label = "Python Desktop (Qt/Tk)".to_string();
+            } else if lower.contains("fastapi") || lower.contains("flask") || lower.contains("django")
+            {
+                py_label = "Python Web Backend".to_string();
+            }
+        }
+        stacks.push(py_label);
+    }
+    if root.join("go.mod").exists() {
+        stacks.push("Go".to_string());
+    }
+    if root.join("CMakeLists.txt").exists()
+        || scan.by_extension.contains_key(".c")
+        || scan.by_extension.contains_key(".cpp")
+    {
+        stacks.push("C/C++".to_string());
+    }
+    if scan.by_extension.contains_key(".cs") {
+        stacks.push("C#/.NET".to_string());
+    }
+    if !scan.html_files.is_empty() && stacks.is_empty() {
+        stacks.push("Static HTML/CSS/JS (Web)".to_string());
+    }
+    if stacks.is_empty() {
+        stacks.push("Unknown / Mixed".to_string());
+    }
+
+    scan.detected_stacks = stacks;
+}
+
+fn recommend_frameworks(scan: &mut ProjectScan) {
+    let mut rec: Vec<String> = Vec::new();
+    let joined = scan.detected_stacks.join(" ").to_ascii_lowercase();
+
+    if joined.contains("electron") {
+        rec.push("tauri".to_string());
+        rec.push("dioxus".to_string());
+    } else if joined.contains("desktop") || joined.contains("c/c++") || joined.contains("c#") {
+        rec.push("egui".to_string());
+        rec.push("iced".to_string());
+        rec.push("slint".to_string());
+    }
+
+    if joined.contains("react")
+        || joined.contains("next")
+        || joined.contains("vue")
+        || joined.contains("svelte")
+        || joined.contains("html")
+    {
+        push_unique(&mut rec, "dioxus");
+        push_unique(&mut rec, "leptos");
+        push_unique(&mut rec, "yew");
+    }
+
+    if joined.contains("backend") || joined.contains("go") || joined.contains("python web") {
+        push_unique(&mut rec, "axum");
+    }
+
+    if rec.is_empty() {
+        rec.push("dioxus".to_string());
+        rec.push("egui".to_string());
+        rec.push("axum".to_string());
+    }
+
+    scan.recommended_frameworks = rec;
+}
+
+fn push_unique(vec: &mut Vec<String>, item: &str) {
+    if !vec.iter().any(|x| x == item) {
+        vec.push(item.to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn detects_react_and_skips_node_modules() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("rustport_scan_{nanos}"));
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
+        fs::write(dir.join("package.json"), r#"{"dependencies":{"react":"19.0.0"}}"#).unwrap();
+        fs::write(dir.join("index.html"), "<html><body><h1>Hi</h1></body></html>").unwrap();
+        fs::write(dir.join("src/style.css"), "body { color: #000; }").unwrap();
+        fs::write(dir.join("node_modules/pkg/index.js"), "ignored").unwrap();
+
+        let scan = scan_project(&dir, &SafetyLimits::default()).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(scan.detected_stacks.iter().any(|s| s.contains("React")));
+        assert_eq!(scan.html_files, vec!["index.html"]);
+        assert_eq!(scan.css_files, vec!["src/style.css"]);
+        assert_eq!(scan.total_files, 3);
+        assert!(scan.skipped_dirs >= 1);
+    }
+}

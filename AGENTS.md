@@ -1,0 +1,77 @@
+# AGENTS.md — `rustport` Agent Entry & Operating Guide
+
+Pure-Rust, zero-dependency CLI for scanning and scaffolding Web & Desktop projects into Rust UI/backend frameworks (`dioxus`, `leptos`, `yew`, `egui`, `iced`, `slint`, `tauri`, `axum`).
+
+## 1. Where things live (Repo Routing)
+
+| Path | Role |
+|---|---|
+| [CONTEXT.md](CONTEXT.md) | Repo map: module graph, CLI flow, change-impact (`Hits` / `Does not hit`), test gaps |
+| [README.md](README.md) | Human overview, usage examples, and supported frameworks |
+| [Cargo.toml](Cargo.toml) | Zero-dependency package manifest and release profile |
+| `src/` | All 7 Rust modules (2,451 lines total); see [CONTEXT.md](CONTEXT.md#modules) |
+| `.github/workflows/` | `ci.yml` (5-platform checks) and `release.yml` (8-target release archives) |
+
+| If you are... | Open | Then verify |
+|---|---|---|
+| running `rustport` on a user project | Section 2 & 3 below | Dry-run with `--dry-run --json` before writing |
+| changing a CLI command, flag, or exit code | [CONTEXT.md](CONTEXT.md#cli-flow) & [src/main.rs](src/main.rs) | `cargo test && cargo build --release` |
+| modifying safety guardrails or path checks | [CONTEXT.md](CONTEXT.md#change-impact) & [src/safety.rs](src/safety.rs) | `cargo test safety` |
+| adding or editing a target framework | [CONTEXT.md](CONTEXT.md#change-impact) & [src/frameworks.rs](src/frameworks.rs) | `cargo test frameworks` |
+| changing HTML → Rust UI conversion | [CONTEXT.md](CONTEXT.md#change-impact) & [src/html_convert.rs](src/html_convert.rs) | `cargo test html_convert` |
+| changing project detection / ignore rules | [CONTEXT.md](CONTEXT.md#change-impact) & [src/scanner.rs](src/scanner.rs) | `cargo test scanner` |
+| changing scaffold output, manifest, or plan | [CONTEXT.md](CONTEXT.md#change-impact) & [src/porter.rs](src/porter.rs) | `cargo test && cargo build --release` |
+| moving/renaming root docs (`README.md`, `AGENTS.md`) | [.github/workflows/release.yml](.github/workflows/release.yml#L127) | Update both `release.yml` and `README.md` |
+
+## 2. Core Principles (Non-Negotiable)
+
+1. **Pure Rust, zero external dependencies:** keep `Cargo.toml` std-only unless explicitly approved by the repo owner.
+2. **Never mutate `--source`:** treat every input project directory as strictly read-only.
+3. **Always dry-run before writing:** execute `rustport port` with `--dry-run --json` first and inspect `written_files` and `skipped_files`.
+4. **Never pass `--force` without explicit user intent:** existing files in `--output` must be preserved by default.
+5. **Never run interactive commands without `--framework`:** non-interactive stdin fails fast with exit code `2`.
+6. **Respect branch protection:** do not push directly to `main`; use a feature branch and PR unless authorized.
+7. **Keep `AGENTS.md` at repo root:** `release.yml` bundles it into release archives and `README.md` links to it.
+
+## 3. Standard Agent Porting Workflow
+
+```bash
+# Prefer prebuilt binary from GitHub Releases on PATH; use ./target/release/rustport when developing locally
+BIN=$(command -v rustport || echo ./target/release/rustport)
+
+# 1. Discover frameworks, descriptions, pros, and cons
+$BIN frameworks --json
+
+# 2. Scan source project (read-only)
+$BIN scan --source /path/to/source --json
+
+# 3. Preview porting plan (zero filesystem writes)
+$BIN port --source /path/to/source --output /path/to/output \
+  --framework <chosen_id> --copy-assets --dry-run --json
+
+# 4. Execute scaffold once target path and framework are confirmed
+$BIN port --source /path/to/source --output /path/to/output \
+  --framework <chosen_id> --copy-assets --json
+```
+
+After Step 4: read `<output>/PORTING_MANIFEST.json` and `<output>/PORTING_PLAN.md`, port logic/state/API calls module by module, then run `cargo check` / `cargo test` inside `<output>`.
+
+## 4. CLI Contract & Exit Codes
+
+| Exit Code | Meaning | Agent Action |
+|---|---|---|
+| `0` | Success | Parse JSON stdout and proceed. |
+| `1` | Runtime error (I/O failure) | Log stderr, check permissions/disk space, stop. |
+| `2` | Usage or **safety block** | Do not bypass or retry blindly; fix arguments. |
+
+Safety blocks in [src/safety.rs](src/safety.rs):
+- Rejects `..` path traversal in `--output` and internal relative paths.
+- Rejects system directories (`/`, `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib64`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var`).
+- Rejects `--output` if it equals, is inside, or is a parent of `--source`.
+- Rejects symlink roots and skips symlinks during traversal and asset copy.
+- Skips heavy/generated dirs (`.git`, `node_modules`, `target`, `dist`, `build`, `.next`, `.nuxt`, `.svelte-kit`, `__pycache__`, `.venv`, `venv`, `.cache`, `coverage`).
+- Enforces `--max-files` (default `5000`) and `--max-bytes` (default `256 MiB`).
+
+## 5. Developing / Testing `rustport`
+
+Before committing any change, run `cargo test && cargo build --release`. Keep safety checks in `src/safety.rs` and HTML conversion in `src/html_convert.rs` covered by unit tests.

@@ -1,0 +1,138 @@
+name: CI
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  test-linux:
+    name: Test & Verify (Linux)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Setup Rust cache
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: '.'
+          shared-key: 'rustport-linux'
+          cache-on-failure: false
+
+      - name: Run unit tests
+        run: cargo test --locked 2>/dev/null || cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: CLI smoke test
+        run: |
+          ./target/release/rustport frameworks --json > /dev/null
+          ./target/release/rustport scan --source . --json > /dev/null
+          ./target/release/rustport port --source . --output /tmp/rustport-smoke --framework dioxus --dry-run --json > /dev/null
+
+  test-windows:
+    name: Test & Verify (Windows)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Setup Rust cache
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: '.'
+          shared-key: 'rustport-windows'
+          cache-on-failure: false
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Check release build
+        run: cargo check --release
+
+  test-macos:
+    name: Test & Verify (macOS)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Setup Rust cache
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: '.'
+          shared-key: 'rustport-macos'
+          cache-on-failure: false
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Check release build
+        run: cargo check --release
+
+  check-android:
+    name: Check Build (Android arm64)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Rust toolchain (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Check Android release build
+        run: cargo check --release --target aarch64-linux-android
+
+  check-ios:
+    name: Check Build (iOS arm64)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Rust toolchain (aarch64-apple-ios)
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Check iOS release build
+        run: cargo check --release --target aarch64-apple-ios
+
+  purge-cache:
+    name: Purge GitHub Actions Caches
+    needs: [test-linux, test-windows, test-macos, check-android, check-ios]
+    if: always()
+    permissions:
+      actions: write
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Purge GitHub Actions caches
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh cache delete --all --repo "${{ github.repository }}" 2>/dev/null || true
