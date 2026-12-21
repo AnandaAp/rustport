@@ -61,27 +61,10 @@ jobs:
             target: aarch64-pc-windows-msvc
             ext: ".exe"
             archive: zip
-          # macOS
-          - platform: macos-x86_64
-            os: macos-latest
-            target: x86_64-apple-darwin
-            ext: ""
-            archive: tar.gz
-          - platform: macos-aarch64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            ext: ""
-            archive: tar.gz
           # Android
           - platform: android-aarch64
             os: ubuntu-latest
             target: aarch64-linux-android
-            ext: ""
-            archive: tar.gz
-          # iOS
-          - platform: ios-aarch64
-            os: macos-latest
-            target: aarch64-apple-ios
             ext: ""
             archive: tar.gz
 
@@ -130,6 +113,7 @@ jobs:
           cp README.md AGENTS.md "dist/$PKG/"
           tar -C dist -czf "dist/${PKG}.tar.gz" "$PKG"
           rm -rf "dist/$PKG"
+          (cd dist && sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256")
 
       - name: Package release archive (Windows)
         if: matrix.archive == 'zip'
@@ -146,17 +130,68 @@ jobs:
           Copy-Item README.md, AGENTS.md "dist/$pkg/"
           Compress-Archive -Path "dist/$pkg/*" -DestinationPath "dist/$pkg.zip" -Force
           Remove-Item -Recurse -Force "dist/$pkg"
+          $hash = (Get-FileHash "dist/$pkg.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $pkg.zip" | Set-Content -Encoding ascii "dist/$pkg.zip.sha256"
 
       - name: Upload platform artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-${{ matrix.platform }}
           path: dist/*
           retention-days: 7
 
+  # Build all Apple targets on a single macos-latest runner to avoid queue contention.
+  build-apple:
+    name: Build (macOS x86_64, macOS aarch64, iOS aarch64)
+    needs: ci
+    if: success()
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: x86_64-apple-darwin,aarch64-apple-darwin,aarch64-apple-ios
+
+      - name: Build & package Apple release archives
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            TAG="v$(grep '^version' Cargo.toml | head -n1 | cut -d'"' -f2)"
+          fi
+          mkdir -p dist
+          for entry in \
+            "macos-x86_64:x86_64-apple-darwin" \
+            "macos-aarch64:aarch64-apple-darwin" \
+            "ios-aarch64:aarch64-apple-ios"; do
+            PLATFORM="${entry%%:*}"
+            TARGET="${entry##*:}"
+            echo "=== Building $PLATFORM ($TARGET) ==="
+            cargo build --release --target "$TARGET"
+            PKG="rustport-${TAG}-${PLATFORM}"
+            mkdir -p "dist/$PKG"
+            cp "target/${TARGET}/release/rustport" "dist/$PKG/"
+            cp README.md AGENTS.md "dist/$PKG/"
+            tar -C dist -czf "dist/${PKG}.tar.gz" "$PKG"
+            rm -rf "dist/$PKG"
+            (cd dist && sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256")
+          done
+          ls -lh dist
+
+      - name: Upload Apple artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-apple
+          path: dist/*
+          retention-days: 7
+
   release:
     name: Create GitHub Release
-    needs: build
+    needs: [build, build-apple]
     if: success()
     permissions:
       contents: write
@@ -168,7 +203,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Download all platform artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           path: release-assets
           merge-multiple: true
@@ -182,8 +217,13 @@ jobs:
             TAG="v$(grep '^version' Cargo.toml | head -n1 | cut -d'"' -f2)"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          IS_PRERELEASE="false"
+          if [[ "$TAG" == *-alpha* || "$TAG" == *-beta* || "$TAG" == *-rc* || "${{ github.event.inputs.prerelease }}" == "true" ]]; then
+            IS_PRERELEASE="true"
+          fi
+          echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
           cd release-assets
-          sha256sum rustport-* > SHA256SUMS.txt
+          sha256sum rustport-*.tar.gz rustport-*.zip > SHA256SUMS.txt
           ls -lh
 
       - name: Create GitHub Release & Upload Assets
@@ -194,7 +234,7 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: rustport ${{ steps.meta.outputs.tag }}
           draft: ${{ github.event.inputs.release_draft == true }}
-          prerelease: ${{ github.event.inputs.prerelease == true }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           body: |
             ### rustport ${{ steps.meta.outputs.tag }}
 
@@ -206,14 +246,14 @@ jobs:
             - **macOS:** `x86_64`, `aarch64` (`.tar.gz`)
             - **Android:** `aarch64` (`.tar.gz`, NDK API 24)
             - **iOS:** `aarch64` (`.tar.gz`, unsigned Mach-O CLI binary)
-            - **Checksums:** `SHA256SUMS.txt`
+            - **Checksums:** `SHA256SUMS.txt` plus per-archive `.sha256` sidecars
           files: |
             release-assets/rustport-*
             release-assets/SHA256SUMS.txt
 
   purge-cache:
     name: Purge GitHub Actions Caches
-    needs: [ci, build, release]
+    needs: [ci, build, build-apple, release]
     if: always()
     permissions:
       actions: write

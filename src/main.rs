@@ -5,34 +5,41 @@
 //!   1 = runtime error
 //!   2 = usage or agent-safety violation
 
-mod frameworks;
-mod html_convert;
-mod json;
-mod porter;
-mod safety;
-mod scanner;
-
 use std::env;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::frameworks::HtmlTarget;
-use crate::porter::PortOptions;
-use crate::safety::SafetyLimits;
+use rustport::completions;
+use rustport::doctor;
+use rustport::frameworks::{self, HtmlTarget};
+use rustport::html_convert;
+use rustport::jsx_convert;
+use rustport::porter::{self, PortOptions};
+use rustport::safety::{ErrorKind, SafetyError, SafetyLimits};
+use rustport::scanner;
 
-fn print_help() {
-    println!(
-        r#"rustport v0.1.0 — Agent-safe 100% Rust Web/Desktop -> Rust porting CLI
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Hard cap for `convert-html` / `convert-jsx` input (file or stdin).
+/// Exceeding it is a safety limit, so it exits 2 like other guardrails;
+/// plain read failures remain runtime errors (exit 1).
+const MAX_CONVERT_INPUT_BYTES: u64 = 8 * 1024 * 1024;
+
+fn print_help() -> ExitCode {
+    write_stdout(&format!(
+        r#"rustport v{VERSION} — Agent-safe 100% Rust Web/Desktop -> Rust porting CLI
 
 USAGE:
   rustport frameworks [--json]
   rustport scan --source <DIR> [--max-files N] [--max-bytes N] [--json]
   rustport convert-html [--input <FILE>] --target <dioxus|leptos|yew> [--component <NAME>]
   rustport port --source <DIR> --output <DIR> [--framework <ID>]
-                [--copy-assets] [--dry-run] [--force]
+                [--files-only] [--copy-assets] [--dry-run] [--force]
                 [--max-files N] [--max-bytes N] [--json]
+  rustport completions <bash|zsh|fish|powershell>
+  rustport doctor [--json]
 
 AGENT-SAFETY GUARANTEES:
   * Source directory is strictly read-only.
@@ -43,14 +50,16 @@ AGENT-SAFETY GUARANTEES:
   * Non-interactive stdin never blocks; pass --framework <ID> for agents.
   * Exit codes: 0 = ok, 1 = error, 2 = usage/safety block.
 "#
-    );
+    ))
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
-        print_help();
-        return ExitCode::SUCCESS;
+        return print_help();
+    }
+    if matches!(args[0].as_str(), "-V" | "--version" | "version") {
+        return write_stdout(&format!("rustport v{VERSION}\n"));
     }
 
     let cmd = args[0].as_str();
@@ -59,8 +68,11 @@ fn main() -> ExitCode {
     match cmd {
         "frameworks" => cmd_frameworks(rest),
         "scan" => cmd_scan(rest),
-        "convert-html" => cmd_convert_html(rest),
+        "convert-html" => cmd_convert(rest, false),
+        "convert-jsx" => cmd_convert(rest, true),
         "port" => cmd_port(rest),
+        "completions" => cmd_completions(rest),
+        "doctor" => cmd_doctor(rest),
         other => {
             eprintln!("error: unknown command '{other}' (try `rustport --help`)");
             ExitCode::from(2)
@@ -68,14 +80,51 @@ fn main() -> ExitCode {
     }
 }
 
-fn cmd_frameworks(args: &[String]) -> ExitCode {
-    let as_json = args.iter().any(|a| a == "--json");
-    if as_json {
-        println!("{}", frameworks::render_json());
-    } else {
-        frameworks::render_table_human();
+fn write_stdout(s: &str) -> ExitCode {
+    let mut out = io::stdout().lock();
+    match out.write_all(s.as_bytes()).and_then(|_| out.flush()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: failed to write stdout: {e}");
+            ExitCode::from(1)
+        }
     }
-    ExitCode::SUCCESS
+}
+
+fn cmd_frameworks(args: &[String]) -> ExitCode {
+    let mut as_json = false;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return print_help(),
+            "--json" => as_json = true,
+            flag => return usage_err(&format!("unknown flag '{flag}' for frameworks")),
+        }
+    }
+    if as_json {
+        write_stdout(&format!("{}\n", frameworks::render_json()))
+    } else {
+        write_stdout(&frameworks::format_table_human())
+    }
+}
+
+fn next_val<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str, ExitCode> {
+    *i += 1;
+    args.get(*i)
+        .map(String::as_str)
+        .ok_or_else(|| usage_err(&format!("missing value for {flag}")))
+}
+
+fn parse_limit_usize(args: &[String], i: &mut usize) -> Result<usize, ExitCode> {
+    let raw = next_val(args, i, "--max-files")?;
+    raw.parse::<usize>()
+        .map_err(|_| usage_err("invalid --max-files value"))
+}
+
+fn parse_limit_u64(args: &[String], i: &mut usize) -> Result<u64, ExitCode> {
+    let raw = next_val(args, i, "--max-bytes")?;
+    raw.parse::<u64>()
+        .map_err(|_| usage_err("invalid --max-bytes value"))
 }
 
 fn cmd_scan(args: &[String]) -> ExitCode {
@@ -86,24 +135,21 @@ fn cmd_scan(args: &[String]) -> ExitCode {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--source" | "-s" => {
-                i += 1;
-                source = args.get(i).map(PathBuf::from);
+            "-h" | "--help" => {
+                return print_help();
             }
-            "--max-files" => {
-                i += 1;
-                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
-                    Some(n) => limits.max_files = n,
-                    None => return usage_err("invalid --max-files value"),
-                }
-            }
-            "--max-bytes" => {
-                i += 1;
-                match args.get(i).and_then(|v| v.parse::<u64>().ok()) {
-                    Some(n) => limits.max_bytes = n,
-                    None => return usage_err("invalid --max-bytes value"),
-                }
-            }
+            "--source" | "-s" => match next_val(args, &mut i, "--source") {
+                Ok(v) => source = Some(PathBuf::from(v)),
+                Err(code) => return code,
+            },
+            "--max-files" => match parse_limit_usize(args, &mut i) {
+                Ok(n) => limits.max_files = n,
+                Err(code) => return code,
+            },
+            "--max-bytes" => match parse_limit_u64(args, &mut i) {
+                Ok(n) => limits.max_bytes = n,
+                Err(code) => return code,
+            },
             "--json" => as_json = true,
             flag => return usage_err(&format!("unknown flag '{flag}' for scan")),
         }
@@ -118,17 +164,17 @@ fn cmd_scan(args: &[String]) -> ExitCode {
     match scanner::scan_project(&source, &limits) {
         Ok(scan) => {
             if as_json {
-                println!("{}", scan.to_json());
+                write_stdout(&format!("{}\n", scan.to_json()))
             } else {
-                scan.render_human();
+                write_stdout(&scan.format_human())
             }
-            ExitCode::SUCCESS
         }
-        Err(e) => safety_err(&e.message),
+        Err(e) => handle_err(&e),
     }
 }
 
-fn cmd_convert_html(args: &[String]) -> ExitCode {
+fn cmd_convert(args: &[String], jsx: bool) -> ExitCode {
+    let cmd_name = if jsx { "convert-jsx" } else { "convert-html" };
     let mut input: Option<PathBuf> = None;
     let mut target: Option<String> = None;
     let mut component = "ConvertedPage".to_string();
@@ -136,22 +182,22 @@ fn cmd_convert_html(args: &[String]) -> ExitCode {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--input" | "-i" => {
-                i += 1;
-                input = args.get(i).map(PathBuf::from);
+            "-h" | "--help" => {
+                return print_help();
             }
-            "--target" | "-t" => {
-                i += 1;
-                target = args.get(i).cloned();
-            }
-            "--component" | "-c" => {
-                i += 1;
-                match args.get(i) {
-                    Some(c) => component = c.clone(),
-                    None => return usage_err("missing value for --component"),
-                }
-            }
-            flag => return usage_err(&format!("unknown flag '{flag}' for convert-html")),
+            "--input" | "-i" => match next_val(args, &mut i, "--input") {
+                Ok(v) => input = Some(PathBuf::from(v)),
+                Err(code) => return code,
+            },
+            "--target" | "-t" => match next_val(args, &mut i, "--target") {
+                Ok(v) => target = Some(v.to_string()),
+                Err(code) => return code,
+            },
+            "--component" | "-c" => match next_val(args, &mut i, "--component") {
+                Ok(v) => component = v.to_string(),
+                Err(code) => return code,
+            },
+            flag => return usage_err(&format!("unknown flag '{flag}' for {cmd_name}")),
         }
         i += 1;
     }
@@ -160,29 +206,53 @@ fn cmd_convert_html(args: &[String]) -> ExitCode {
         Some("dioxus") => HtmlTarget::DioxusRsx,
         Some("leptos") => HtmlTarget::LeptosView,
         Some("yew") => HtmlTarget::YewHtml,
-        _ => return usage_err("convert-html requires --target <dioxus|leptos|yew>"),
+        _ => return usage_err(&format!("{cmd_name} requires --target <dioxus|leptos|yew>")),
     };
 
-    let html_src = match input {
-        Some(path) => match fs::read_to_string(&path) {
-            Ok(s) => s,
+    let html_src = match read_convert_input(input.as_deref()) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+
+    if jsx {
+        write_stdout(&jsx_convert::convert_jsx(&html_src, html_target, &component))
+    } else {
+        write_stdout(&html_convert::convert_html(&html_src, html_target, &component))
+    }
+}
+
+/// Bounded read for convert commands: at most MAX_CONVERT_INPUT_BYTES.
+/// Oversize input is a safety block (exit 2); I/O failure is runtime (exit 1).
+fn read_convert_input(path: Option<&std::path::Path>) -> Result<String, ExitCode> {
+    let mut reader: Box<dyn Read> = match path {
+        Some(p) => match fs::File::open(p) {
+            Ok(f) => Box::new(f),
             Err(e) => {
-                eprintln!("error: failed to read '{}': {e}", path.display());
-                return ExitCode::from(1);
+                eprintln!("error: failed to read '{}': {e}", p.display());
+                return Err(ExitCode::from(1));
             }
         },
-        None => {
-            let mut buf = String::new();
-            if let Err(e) = io::stdin().read_to_string(&mut buf) {
-                eprintln!("error: failed to read stdin: {e}");
-                return ExitCode::from(1);
-            }
-            buf
-        }
+        None => Box::new(io::stdin()),
     };
-
-    print!("{}", html_convert::convert_html(&html_src, html_target, &component));
-    ExitCode::SUCCESS
+    let mut buf = String::new();
+    match reader
+        .by_ref()
+        .take(MAX_CONVERT_INPUT_BYTES + 1)
+        .read_to_string(&mut buf)
+    {
+        Ok(_) => {}
+        Err(e) => {
+            eprintln!("error: failed to read input: {e}");
+            return Err(ExitCode::from(1));
+        }
+    }
+    if buf.len() as u64 > MAX_CONVERT_INPUT_BYTES {
+        eprintln!(
+            "safety/error: input exceeds {MAX_CONVERT_INPUT_BYTES} byte convert limit"
+        );
+        return Err(ExitCode::from(2));
+    }
+    Ok(buf)
 }
 
 fn cmd_port(args: &[String]) -> ExitCode {
@@ -190,42 +260,41 @@ fn cmd_port(args: &[String]) -> ExitCode {
     let mut output: Option<PathBuf> = None;
     let mut fw_id: Option<String> = None;
     let mut copy_assets = false;
+    let mut files_only = false;
     let mut as_json = false;
     let mut limits = SafetyLimits::default();
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--source" | "-s" => {
-                i += 1;
-                source = args.get(i).map(PathBuf::from);
+            "-h" | "--help" => {
+                return print_help();
             }
-            "--output" | "-o" => {
-                i += 1;
-                output = args.get(i).map(PathBuf::from);
-            }
-            "--framework" | "-f" => {
-                i += 1;
-                fw_id = args.get(i).cloned();
-            }
+            "--source" | "-s" => match next_val(args, &mut i, "--source") {
+                Ok(v) => source = Some(PathBuf::from(v)),
+                Err(code) => return code,
+            },
+            "--output" | "-o" => match next_val(args, &mut i, "--output") {
+                Ok(v) => output = Some(PathBuf::from(v)),
+                Err(code) => return code,
+            },
+            "--framework" | "-f" => match next_val(args, &mut i, "--framework") {
+                Ok(v) => fw_id = Some(v.to_string()),
+                Err(code) => return code,
+            },
             "--copy-assets" => copy_assets = true,
+            "--files-only" => files_only = true,
             "--dry-run" => limits.dry_run = true,
             "--force" => limits.allow_overwrite = true,
             "--json" => as_json = true,
-            "--max-files" => {
-                i += 1;
-                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
-                    Some(n) => limits.max_files = n,
-                    None => return usage_err("invalid --max-files value"),
-                }
-            }
-            "--max-bytes" => {
-                i += 1;
-                match args.get(i).and_then(|v| v.parse::<u64>().ok()) {
-                    Some(n) => limits.max_bytes = n,
-                    None => return usage_err("invalid --max-bytes value"),
-                }
-            }
+            "--max-files" => match parse_limit_usize(args, &mut i) {
+                Ok(n) => limits.max_files = n,
+                Err(code) => return code,
+            },
+            "--max-bytes" => match parse_limit_u64(args, &mut i) {
+                Ok(n) => limits.max_bytes = n,
+                Err(code) => return code,
+            },
             flag => return usage_err(&format!("unknown flag '{flag}' for port")),
         }
         i += 1;
@@ -251,23 +320,63 @@ fn cmd_port(args: &[String]) -> ExitCode {
         },
     };
 
+    if files_only && copy_assets {
+        return usage_err("--files-only cannot be combined with --copy-assets");
+    }
+
     let opts = PortOptions {
         source,
         output,
         copy_assets,
+        files_only,
         limits,
     };
 
     match porter::run_port(&opts, fw) {
         Ok(report) => {
             if as_json {
-                println!("{}", report.to_json());
+                write_stdout(&format!("{}\n", report.to_json()))
             } else {
-                report.render_human();
+                write_stdout(&report.format_human())
             }
-            ExitCode::SUCCESS
         }
-        Err(e) => safety_err(&e.message),
+        Err(e) => handle_err(&e),
+    }
+}
+
+fn cmd_completions(args: &[String]) -> ExitCode {
+    match args {
+        [flag] if matches!(flag.as_str(), "-h" | "--help") => print_help(),
+        [shell] => match completions::completion_script(shell) {
+            Some(script) => write_stdout(&script),
+            None => usage_err(&format!(
+                "unknown shell '{shell}' (expected bash|zsh|fish|powershell)"
+            )),
+        },
+        [] => usage_err("completions requires a shell <bash|zsh|fish|powershell>"),
+        _ => usage_err("completions takes exactly one shell argument"),
+    }
+}
+
+fn cmd_doctor(args: &[String]) -> ExitCode {
+    let mut as_json = false;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return print_help(),
+            "--json" => as_json = true,
+            flag => return usage_err(&format!("unknown flag '{flag}' for doctor")),
+        }
+    }
+    let report = doctor::run_doctor();
+    let code = if as_json {
+        write_stdout(&format!("{}\n", report.to_json()))
+    } else {
+        write_stdout(&report.format_human())
+    };
+    if report.all_passed() {
+        code
+    } else {
+        ExitCode::from(1)
     }
 }
 
@@ -276,7 +385,15 @@ fn usage_err(msg: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn safety_err(msg: &str) -> ExitCode {
-    eprintln!("safety/error: {msg}");
-    ExitCode::from(2)
+fn handle_err(err: &SafetyError) -> ExitCode {
+    match err.kind {
+        ErrorKind::Safety => {
+            eprintln!("safety/error: {}", err.message);
+            ExitCode::from(2)
+        }
+        ErrorKind::Runtime => {
+            eprintln!("error: {}", err.message);
+            ExitCode::from(1)
+        }
+    }
 }
