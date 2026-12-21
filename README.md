@@ -1,4 +1,8 @@
-# rustport
+<p align="center">
+  <img src="./assets/logo.jpg" alt="rustport logo" width="160" />
+</p>
+
+<h1 align="center">rustport</h1>
 
 > **Agent-safe, 100% pure Rust CLI** for scanning and scaffolding **Web & Desktop** applications into Rust frameworks (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum`) — with **zero external dependencies** (standard library only).
 
