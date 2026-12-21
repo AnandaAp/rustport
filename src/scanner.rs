@@ -174,16 +174,15 @@ fn walk_dir(
             }
         };
 
-        for entry_res in entries {
+        let mut sorted_entries: Vec<fs::DirEntry> = entries.filter_map(Result::ok).collect();
+        sorted_entries.sort_by_key(|e| e.file_name());
+
+        for entry in sorted_entries {
             if scan.total_files >= limits.max_files || scan.total_bytes >= limits.max_bytes {
                 scan.truncated = true;
                 return Ok(());
             }
 
-            let entry = match entry_res {
-                Ok(e) => e,
-                Err(_) => continue,
-            };
             let path = entry.path();
             let meta = match fs::symlink_metadata(&path) {
                 Ok(m) => m,
