@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/logo.jpg" alt="rustport logo" width="160" />
+  <img src="./assets/logo.png" alt="rustport logo" width="160" />
 </p>
 
 <h1 align="center">rustport</h1>
