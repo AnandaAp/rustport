@@ -35,6 +35,7 @@ USAGE:
   rustport frameworks [--json]
   rustport scan --source <DIR> [--max-files N] [--max-bytes N] [--json]
   rustport convert-html [--input <FILE>] --target <dioxus|leptos|yew> [--component <NAME>]
+  rustport convert-jsx [--input <FILE>] --target <dioxus|leptos|yew> [--component <NAME>]
   rustport port --source <DIR> --output <DIR> [--framework <ID>]
                 [--files-only] [--copy-assets] [--dry-run] [--force]
                 [--max-files N] [--max-bytes N] [--json]
@@ -234,11 +235,11 @@ fn read_convert_input(path: Option<&std::path::Path>) -> Result<String, ExitCode
         },
         None => Box::new(io::stdin()),
     };
-    let mut buf = String::new();
+    let mut bytes = Vec::new();
     match reader
         .by_ref()
         .take(MAX_CONVERT_INPUT_BYTES + 1)
-        .read_to_string(&mut buf)
+        .read_to_end(&mut bytes)
     {
         Ok(_) => {}
         Err(e) => {
@@ -246,13 +247,16 @@ fn read_convert_input(path: Option<&std::path::Path>) -> Result<String, ExitCode
             return Err(ExitCode::from(1));
         }
     }
-    if buf.len() as u64 > MAX_CONVERT_INPUT_BYTES {
+    if bytes.len() as u64 > MAX_CONVERT_INPUT_BYTES {
         eprintln!(
             "safety/error: input exceeds {MAX_CONVERT_INPUT_BYTES} byte convert limit"
         );
         return Err(ExitCode::from(2));
     }
-    Ok(buf)
+    String::from_utf8(bytes).map_err(|e| {
+        eprintln!("error: input is not valid UTF-8: {e}");
+        ExitCode::from(1)
+    })
 }
 
 fn cmd_port(args: &[String]) -> ExitCode {

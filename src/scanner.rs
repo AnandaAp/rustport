@@ -240,11 +240,18 @@ fn walk_dir(
 }
 
 fn read_text_bounded(path: &Path, max_bytes: usize) -> Option<String> {
-    let meta = fs::metadata(path).ok()?;
-    if meta.len() as usize > max_bytes {
+    use std::io::Read;
+    let file = safety::open_file_nofollow(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if meta.len() > max_bytes as u64 {
         return None;
     }
-    fs::read_to_string(path).ok()
+    let mut buf = Vec::new();
+    file.take(max_bytes as u64 + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
 }
 
 fn detect_stacks(root: &Path, scan: &mut ProjectScan) {
@@ -444,7 +451,8 @@ mod tests {
 
     #[test]
     fn detects_angular_astro_nuxt_sveltekit() {
-        let cases: &[(&str, &[(&str, &str)], &str)] = &[
+        type StackCase<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+        let cases: &[StackCase<'_>] = &[
             (
                 "angular_pkg",
                 &[("package.json", r#"{"dependencies":{"@angular/core":"19.0.0"}}"#)],
@@ -523,5 +531,24 @@ mod tests {
         let scan = scan_project(&dir, &limits).unwrap();
         let _ = fs::remove_dir_all(&dir);
         assert!(scan.truncated);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_symlinked_manifest_files() {
+        let base = fixture_dir("symlink_manifest");
+        let external = base.join("external_pkg.json");
+        let src = base.join("app");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(&external, r#"{"dependencies":{"react":"19.0.0"}}"#).unwrap();
+        std::os::unix::fs::symlink(&external, src.join("package.json")).unwrap();
+
+        let scan = scan_project(&src, &SafetyLimits::default()).unwrap();
+        let _ = fs::remove_dir_all(&base);
+        assert!(
+            !scan.detected_stacks.iter().any(|s| s.contains("React")),
+            "symlinked package.json must not influence stack detection: {:?}",
+            scan.detected_stacks
+        );
     }
 }

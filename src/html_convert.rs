@@ -260,11 +260,13 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, quote_text: bo
             children,
             self_closing,
         } => {
-            let tag_name = if tag.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            let is_component = tag.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+            let tag_name = if is_component {
                 tag.rsplit('.').next().unwrap_or(tag).to_string()
             } else {
                 tag.to_ascii_lowercase()
             };
+            let is_void = !is_component && is_void_tag(&tag_name);
             let mut attr_str = String::new();
             for (k, v) in attrs {
                 match v {
@@ -276,8 +278,8 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, quote_text: bo
                     }
                 }
             }
-            if *self_closing || is_void_tag(&tag_name) || children.is_empty() {
-                if is_void_tag(&tag_name) {
+            if *self_closing || is_void || children.is_empty() {
+                if is_void {
                     out.push_str(&format!("{pad}<{tag_name}{attr_str} />\n"));
                 } else {
                     out.push_str(&format!("{pad}<{tag_name}{attr_str}></{tag_name}>\n"));

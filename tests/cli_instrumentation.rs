@@ -45,7 +45,9 @@ fn version_and_help_flags_exit_zero() {
     ] {
         let out = run(args);
         assert_eq!(out.status.code(), Some(0), "help failed for {args:?}");
-        assert!(String::from_utf8_lossy(&out.stdout).contains("USAGE:"));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("USAGE:"));
+        assert!(stdout.contains("convert-jsx"));
     }
 }
 

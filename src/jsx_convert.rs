@@ -353,8 +353,9 @@ impl<'a> JsxParser<'a> {
             attrs.push((map_attr_name(&raw_name), value));
         }
 
+        let is_component = tag.chars().next().is_some_and(|c| c.is_ascii_uppercase());
         let lower = tag.to_ascii_lowercase();
-        if self_closing || is_void_tag(&lower) {
+        if self_closing || (!is_component && is_void_tag(&lower)) {
             return Some(Node::Element {
                 tag,
                 attrs,
@@ -479,7 +480,7 @@ fn string_literal(expr: &str) -> Option<String> {
     if quote == '`' && inner.contains("${") {
         return None;
     }
-    if inner.contains(quote) && quote != '`' {
+    if inner.contains(quote) {
         return None;
     }
     Some(decode_entities(inner))
@@ -651,5 +652,33 @@ mod tests {
         let out = convert_jsx(src, HtmlTarget::DioxusRsx, "A");
         assert!(out.contains("// rustport-expr: items.map"), "{out}");
         assert!(!out.contains("li {"), "{out}");
+    }
+
+    #[test]
+    fn pascal_case_components_matching_void_tags_keep_children() {
+        let src = r#"
+            export const Nav = () => (
+                <nav>
+                    <Link href="/about">About</Link>
+                    <Meta>Info</Meta>
+                </nav>
+            );
+        "#;
+        let dioxus = convert_jsx(src, HtmlTarget::DioxusRsx, "Nav");
+        assert!(dioxus.contains("Link {"), "{dioxus}");
+        assert!(dioxus.contains("\"About\""), "{dioxus}");
+        assert!(dioxus.contains("Meta {"), "{dioxus}");
+        assert!(dioxus.contains("\"Info\""), "{dioxus}");
+
+        let leptos = convert_jsx(src, HtmlTarget::LeptosView, "Nav");
+        assert!(leptos.contains("<Link href=\"/about\">"), "{leptos}");
+        assert!(leptos.contains("</Link>"), "{leptos}");
+    }
+
+    #[test]
+    fn backtick_concatenation_is_placeholder_not_literal() {
+        let src = "const A = () => <div>{`a` + `b`}</div>;";
+        let out = convert_jsx(src, HtmlTarget::DioxusRsx, "A");
+        assert!(out.contains("// rustport-expr: `a` + `b`"), "{out}");
     }
 }

@@ -135,10 +135,14 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
             if converted_bytes.saturating_add(meta.len()) > opts.limits.max_bytes {
                 continue;
             }
-            let source_text = match fs::read_to_string(&src_path) {
-                Ok(t) => t,
+            let mut source_text = String::new();
+            let mut src_file = match safety::open_file_nofollow(&src_path) {
+                Ok(f) => f,
                 Err(_) => continue,
             };
+            if std::io::Read::read_to_string(&mut src_file, &mut source_text).is_err() {
+                continue;
+            }
             let stem = Path::new(rel_html)
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -315,26 +319,33 @@ fn copy_asset_guarded(
     safety::ensure_no_symlink_components(out_root, rel)?;
     let rel_str = rel.to_string_lossy().replace('\\', "/");
 
-    if fs::symlink_metadata(&target).is_ok() && !limits.allow_overwrite {
-        report.skipped_files.push(rel_str);
-        return Ok(false);
-    }
-
     if limits.dry_run {
+        if fs::symlink_metadata(&target).is_ok() && !limits.allow_overwrite {
+            report.skipped_files.push(rel_str);
+            return Ok(false);
+        }
         report.written_files.push(rel_str);
         return Ok(true);
     }
 
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            SafetyError::runtime(format!("cannot create directory ({}): {e}", parent.display()))
-        })?;
-    }
-    fs::copy(src_path, &target).map_err(|e| {
+    let mut src_file = safety::open_file_nofollow(src_path)?;
+    let rel_parent = rel.parent().unwrap_or_else(|| Path::new(""));
+    let canon_parent = safety::create_dir_all_no_symlink(out_root, rel_parent)?;
+    let file_name = rel.file_name().ok_or_else(|| {
+        SafetyError::new(format!("safety block: target path has no filename ({})", rel.display()))
+    })?;
+    let safe_target = canon_parent.join(file_name);
+
+    let Some(mut dst_file) = safety::open_write_nofollow(&safe_target, limits.allow_overwrite)?
+    else {
+        report.skipped_files.push(rel_str);
+        return Ok(false);
+    };
+    std::io::copy(&mut src_file, &mut dst_file).map_err(|e| {
         SafetyError::runtime(format!(
             "cannot copy asset ({} -> {}): {e}",
             src_path.display(),
-            target.display()
+            safe_target.display()
         ))
     })?;
     report.written_files.push(rel_str);
@@ -352,23 +363,28 @@ fn write_guarded(
     safety::ensure_no_symlink_components(out_root, rel)?;
     let rel_str = rel.to_string_lossy().replace('\\', "/");
 
-    if fs::symlink_metadata(&target).is_ok() && !limits.allow_overwrite {
-        report.skipped_files.push(rel_str);
-        return Ok(false);
-    }
-
     if limits.dry_run {
+        if fs::symlink_metadata(&target).is_ok() && !limits.allow_overwrite {
+            report.skipped_files.push(rel_str);
+            return Ok(false);
+        }
         report.written_files.push(rel_str);
         return Ok(true);
     }
 
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            SafetyError::runtime(format!("cannot create directory ({}): {e}", parent.display()))
-        })?;
-    }
-    fs::write(&target, bytes).map_err(|e| {
-        SafetyError::runtime(format!("cannot write file ({}): {e}", target.display()))
+    let rel_parent = rel.parent().unwrap_or_else(|| Path::new(""));
+    let canon_parent = safety::create_dir_all_no_symlink(out_root, rel_parent)?;
+    let file_name = rel.file_name().ok_or_else(|| {
+        SafetyError::new(format!("safety block: target path has no filename ({})", rel.display()))
+    })?;
+    let safe_target = canon_parent.join(file_name);
+
+    let Some(mut file) = safety::open_write_nofollow(&safe_target, limits.allow_overwrite)? else {
+        report.skipped_files.push(rel_str);
+        return Ok(false);
+    };
+    std::io::Write::write_all(&mut file, bytes).map_err(|e| {
+        SafetyError::runtime(format!("cannot write file ({}): {e}", safe_target.display()))
     })?;
     report.written_files.push(rel_str);
     Ok(true)

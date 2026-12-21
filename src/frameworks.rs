@@ -53,7 +53,7 @@ impl FrameworkInfo {
             json::str_array(self.cons),
             json::escape(self.best_for),
             json::escape(self.maturity),
-            matches!(self.html_target, HtmlTarget::None) == false,
+            !matches!(self.html_target, HtmlTarget::None),
         )
     }
 

@@ -88,6 +88,8 @@ fn doctor_base() -> Option<PathBuf> {
         .unwrap_or(0);
     let leaf = format!("rustport-doctor-{}-{nanos}", std::process::id());
     let mut candidates = vec![std::env::temp_dir()];
+    #[cfg(unix)]
+    candidates.push(PathBuf::from("/tmp"));
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd);
     }
