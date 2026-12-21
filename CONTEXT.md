@@ -1,6 +1,6 @@
 # rustport — System Map & Context
 
-Single-file map of `rustport` (sized intentionally for a 7-module crate; no `objects/`/`processes/`/`effects/` split needed). Source of truth is always the code in `src/`.
+Single-file map of `rustport` (sized intentionally for a 10-file modular crate; no `objects/`/`processes/`/`effects/` split needed). Source of truth is always the code in `src/`.
 
 ## CLI Flow
 
@@ -15,11 +15,14 @@ Entrypoint: [src/main.rs](src/main.rs#L49) (`main()` dispatches 4 commands; exit
 
 | File | Lines | Owns | Direct `crate::` imports | Unit tests |
 |---|---|---|---|---|
-| [src/main.rs](src/main.rs) | 282 | CLI arg parsing, help text, exit codes | `frameworks`, `porter`, `safety`, `scanner`, `html_convert` | none (covered by [tests/porting_matrix.rs](tests/porting_matrix.rs) and CI smoke test) |
-| [src/frameworks.rs](src/frameworks.rs) | 580 | `HtmlTarget`, `FrameworkInfo`, `FRAMEWORKS`, human/JSON render, interactive prompt, scaffold templates (escaped `app_title`) | `json`, `safety` | yes ([line 560](src/frameworks.rs#L560)) |
-| [src/html_convert.rs](src/html_convert.rs) | 567 | `convert_html` for `dioxus` / `leptos` / `yew`, component-name and comment sanitizing | `frameworks::HtmlTarget`, `safety` | yes ([line 518](src/html_convert.rs#L518)) |
+| [src/lib.rs](src/lib.rs) | 10 | Public library module exports shared by CLI and integration tests | *(re-exports)* | unit tests run via `cargo test --lib` |
+| [src/main.rs](src/main.rs) | 318 | Thin CLI entrypoint, arg parsing helpers, `--version`/`--help`, `BrokenPipe`-safe stdout, exit codes | `rustport::*` | covered by [tests/cli_instrumentation.rs](tests/cli_instrumentation.rs) |
+| [src/frameworks.rs](src/frameworks.rs) | 320 | `HtmlTarget`, `FrameworkInfo`, `FRAMEWORKS`, human/JSON render, interactive prompt | `json`, `templates` | yes ([line 300](src/frameworks.rs#L300)) |
+| [src/templates.rs](src/templates.rs) | 271 | `cargo_toml()` and `main_rs()` scaffold templates (escaped `app_title`) | `safety` | covered via `frameworks` & `porter` tests |
+| [src/html_parser.rs](src/html_parser.rs) | 279 | Pure-Rust bounded-depth (`MAX_HTML_DEPTH = 128`) HTML tokenizer/parser, zero-alloc lookahead, `Node`, `is_void_tag` | *(leaf)* | yes ([line 244](src/html_parser.rs#L244)) |
+| [src/html_convert.rs](src/html_convert.rs) | 328 | `convert_html` for `dioxus` / `leptos` / `yew`, SVG attr mapping, component/comment/RSX sanitizing | `frameworks::HtmlTarget`, `html_parser`, `safety` | yes ([line 271](src/html_convert.rs#L271)) |
 | [src/json.rs](src/json.rs) | 49 | `escape`, `str_array`, `string_array` | *(leaf)* | yes ([line 35](src/json.rs#L35)) |
-| [src/porter.rs](src/porter.rs) | 332 | `PortOptions`, `PortReport`, `run_port`, `write_guarded`, `PORTING_PLAN.md` & `PORTING_MANIFEST.json` | `frameworks`, `html_convert`, `json`, `safety`, `scanner` | none (covered by [tests/porting_matrix.rs](tests/porting_matrix.rs)) |
+| [src/porter.rs](src/porter.rs) | 450 | `PortOptions` (`files_only`), `PortReport` (`schema_version`), `run_port`, `copy_asset_guarded`, `write_guarded`, `PORTING_PLAN.md` & `PORTING_MANIFEST.json` | `frameworks`, `html_convert`, `json`, `safety`, `scanner` | yes ([line 368](src/porter.rs#L368)) |
 | [src/safety.rs](src/safety.rs) | 443 | `SafetyLimits`, `SafetyError`, path normalization, traversal/overlap/system-dir/symlink checks, `safe_join`, `ensure_no_symlink_components`, Rust string escaping, `is_ignored_dir`, `sanitize_ident` | *(leaf)* | yes ([line 370](src/safety.rs#L370)) |
 | [src/scanner.rs](src/scanner.rs) | 361 | `ProjectScan`, `scan_project` (read-only stack detection & file classification) | `json`, `safety` | yes ([line 333](src/scanner.rs#L333)) |
 
@@ -43,7 +46,7 @@ First-order only. Check outside referrers before renaming root docs or CLI flags
 ## Verification & Checks
 
 - Local check: `cargo test && cargo build --release`
-- Integration suite: [tests/porting_matrix.rs](tests/porting_matrix.rs) (12 supported stacks/languages, HTML conversion for `dioxus`/`leptos`/`yew`, and safety exit code `2` checks). Fixtures live under `target/rustport-matrix/` so macOS `/var/folders` does not trip the `/var` safety block. Recorded output: [docs/TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md).
+- Integration & instrumentation suites: [tests/porting_matrix.rs](tests/porting_matrix.rs) (12 supported stacks/languages, `--files-only` standalone `.rs` mode, HTML conversion for `dioxus`/`leptos`/`yew`, and safety exit code `2` checks) and [tests/cli_instrumentation.rs](tests/cli_instrumentation.rs) (`--version`/`--help`, invalid usage/limits, JSON `schema_version`, stdin sanitization, symlink root rejection, malicious project-name escaping). Fixtures live under `target/` so macOS `/var/folders` does not trip the `/var` safety block. Recorded output: [docs/TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md).
 - CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)): tests on Linux, Windows, macOS; `cargo check --release` on Android arm64 and iOS arm64; CLI smoke test runs `frameworks --json`, `scan --source . --json`, and `port --dry-run --json` on Linux.
 - Known test gap: `src/porter.rs` and `src/main.rs` have no inline `#[cfg(test)]` unit tests (covered indirectly via `tests/porting_matrix.rs`).
 

@@ -53,6 +53,8 @@ Rules that matter every time:
 
 Only `dioxus`, `leptos`, and `yew` get HTML converted automatically. For one HTML file:
 `$BIN convert-html --input page.html --target dioxus --component Page`.
+For standalone `.rs` file(s) from a folder (no `Cargo.toml`, `assets/`, manifest, or plan):
+`$BIN port --source <SRC> --output <OUT> --framework <id> --files-only --json` (cannot combine with `--copy-assets`).
 
 ## 4. Self-awareness & evolution
 

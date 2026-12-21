@@ -14,12 +14,14 @@ pub struct PortOptions {
     pub source: PathBuf,
     pub output: PathBuf,
     pub copy_assets: bool,
+    pub files_only: bool,
     pub limits: SafetyLimits,
 }
 
 #[derive(Debug, Clone)]
 pub struct PortReport {
     pub dry_run: bool,
+    pub files_only: bool,
     pub framework_id: String,
     pub output_dir: PathBuf,
     pub scan: ProjectScan,
@@ -34,7 +36,9 @@ impl PortReport {
         format!(
             concat!(
                 "{{\n",
+                "  \"schema_version\": 1,\n",
                 "  \"dry_run\": {},\n",
+                "  \"files_only\": {},\n",
                 "  \"framework\": {},\n",
                 "  \"output_dir\": {},\n",
                 "  \"detected_stacks\": {},\n",
@@ -45,6 +49,7 @@ impl PortReport {
                 "}}"
             ),
             self.dry_run,
+            self.files_only,
             json::escape(&self.framework_id),
             json::escape(&self.output_dir.display().to_string()),
             json::string_array(&self.scan.detected_stacks),
@@ -56,7 +61,12 @@ impl PortReport {
     }
 
     pub fn render_human(&self) {
-        let mode = if self.dry_run { "DRY-RUN (no files written)" } else { "PORTED" };
+        let mode = match (self.dry_run, self.files_only) {
+            (true, true) => "DRY-RUN files-only (no files written)",
+            (true, false) => "DRY-RUN (no files written)",
+            (false, true) => "PORTED (files-only .rs)",
+            (false, false) => "PORTED",
+        };
         println!("Status         : {mode}");
         println!("Framework      : {}", self.framework_id);
         println!("Source         : {}", self.scan.root.display());
@@ -83,6 +93,7 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
 
     let mut report = PortReport {
         dry_run: opts.limits.dry_run,
+        files_only: opts.files_only,
         framework_id: fw.id.to_string(),
         output_dir: out_root.clone(),
         scan: scan.clone(),
@@ -127,13 +138,17 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
 
             let component_name = to_pascal_case(&mod_name);
             let converted = html_convert::convert_html(&html_text, fw.html_target, &component_name);
-            let rel_target = PathBuf::from("src/converted").join(format!("{mod_name}.rs"));
+            let rel_target = if opts.files_only {
+                PathBuf::from(format!("{mod_name}.rs"))
+            } else {
+                PathBuf::from("src/converted").join(format!("{mod_name}.rs"))
+            };
             write_guarded(&out_root, &rel_target, converted.as_bytes(), &opts.limits, &mut report)?;
             converted_mods.push(mod_name);
             report.converted_html_count += 1;
         }
 
-        if !converted_mods.is_empty() {
+        if !opts.files_only && !converted_mods.is_empty() {
             let mut mod_rs = String::from("// Auto-generated converted HTML modules.\n");
             for m in &converted_mods {
                 mod_rs.push_str(&format!("pub mod {m};\n"));
@@ -146,6 +161,21 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
                 &mut report,
             )?;
         }
+    }
+
+    // --files-only stops after writing standalone .rs files (no Cargo.toml, assets, manifest, or plan).
+    if opts.files_only {
+        if converted_mods.is_empty() {
+            let rel_target = PathBuf::from(format!("{pkg_name}.rs"));
+            write_guarded(
+                &out_root,
+                &rel_target,
+                fw.main_rs(&scan.project_name, &[]).as_bytes(),
+                &opts.limits,
+                &mut report,
+            )?;
+        }
+        return Ok(report);
     }
 
     // 2. Write Cargo.toml and src/main.rs.
@@ -169,26 +199,24 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
         &mut report,
     )?;
 
-    // 3. Optionally copy CSS and static assets safely.
+    // 3. Optionally copy CSS and static assets safely (streaming via fs::copy, zero read on dry-run/skip).
     if opts.copy_assets {
-        let mut copy_list = Vec::new();
+        let mut copy_list = Vec::with_capacity(scan.css_files.len() + scan.asset_files.len());
         copy_list.extend(scan.css_files.iter());
         copy_list.extend(scan.asset_files.iter());
+        let mut copied_bytes: u64 = 0;
         for rel in copy_list {
             let src_path = scan.root.join(rel);
             let meta = match fs::symlink_metadata(&src_path) {
                 Ok(m) if !m.file_type().is_symlink() && m.is_file() => m,
                 _ => continue,
             };
-            if meta.len() > opts.limits.max_bytes {
+            if copied_bytes.saturating_add(meta.len()) > opts.limits.max_bytes {
                 continue;
             }
             let rel_target = PathBuf::from("assets").join(rel);
-            let bytes = match fs::read(&src_path) {
-                Ok(b) => b,
-                Err(_) => continue,
-            };
-            if write_guarded(&out_root, &rel_target, &bytes, &opts.limits, &mut report)? {
+            if copy_asset_guarded(&out_root, &src_path, &rel_target, &opts.limits, &mut report)? {
+                copied_bytes = copied_bytes.saturating_add(meta.len());
                 report.copied_assets_count += 1;
             }
         }
@@ -198,6 +226,7 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
     let manifest_json = format!(
         concat!(
             "{{\n",
+            "  \"schema_version\": 1,\n",
             "  \"tool\": \"rustport\",\n",
             "  \"source_root\": {},\n",
             "  \"framework\": {},\n",
@@ -234,6 +263,43 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
     )?;
 
     Ok(report)
+}
+
+fn copy_asset_guarded(
+    out_root: &Path,
+    src_path: &Path,
+    rel: &Path,
+    limits: &SafetyLimits,
+    report: &mut PortReport,
+) -> Result<bool, SafetyError> {
+    let target = safety::safe_join(out_root, rel)?;
+    safety::ensure_no_symlink_components(out_root, rel)?;
+    let rel_str = rel.to_string_lossy().replace('\\', "/");
+
+    if fs::symlink_metadata(&target).is_ok() && !limits.allow_overwrite {
+        report.skipped_files.push(rel_str);
+        return Ok(false);
+    }
+
+    if limits.dry_run {
+        report.written_files.push(rel_str);
+        return Ok(true);
+    }
+
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| {
+            SafetyError::new(format!("cannot create directory ({}): {e}", parent.display()))
+        })?;
+    }
+    fs::copy(src_path, &target).map_err(|e| {
+        SafetyError::new(format!(
+            "cannot copy asset ({} -> {}): {e}",
+            src_path.display(),
+            target.display()
+        ))
+    })?;
+    report.written_files.push(rel_str);
+    Ok(true)
 }
 
 fn write_guarded(
@@ -329,4 +395,91 @@ fn build_porting_plan(scan: &ProjectScan, fw: &FrameworkInfo, converted_mods: &[
     md.push_str("3. Reuse CSS/assets from `assets/` if copied with `--copy-assets`.\n");
     md.push_str("4. Run `cargo check` and verify feature parity against the original app.\n");
     md
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frameworks;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("rustport-porter-tests")
+            .join(format!("{label}_{}_{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn converts_idents_to_pascal_case() {
+        assert_eq!(to_pascal_case("index"), "Index");
+        assert_eq!(to_pascal_case("home_page"), "HomePage");
+        assert_eq!(to_pascal_case(""), "Page");
+    }
+
+    #[test]
+    fn skips_existing_files_without_force_and_enforces_cumulative_max_bytes() {
+        let base = test_dir("guards");
+        let src = base.join("src");
+        let out = base.join("out");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        fs::write(src.join("a.css"), "1234567890").unwrap();
+        fs::write(src.join("b.css"), "1234567890").unwrap();
+        fs::write(out.join("Cargo.toml"), "KEEP_ME").unwrap();
+
+        let fw = frameworks::find("dioxus").unwrap();
+        let opts = PortOptions {
+            source: src,
+            output: out.clone(),
+            copy_assets: true,
+            files_only: false,
+            limits: SafetyLimits {
+                max_files: 100,
+                max_bytes: 15,
+                allow_overwrite: false,
+                dry_run: false,
+            },
+        };
+        let report = run_port(&opts, fw).unwrap();
+        assert_eq!(fs::read_to_string(out.join("Cargo.toml")).unwrap(), "KEEP_ME");
+        assert!(report.skipped_files.iter().any(|f| f == "Cargo.toml"));
+        assert!(report.copied_assets_count <= 1);
+        assert!(report.to_json().contains("\"schema_version\": 1"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn dry_run_copy_assets_writes_nothing() {
+        let base = test_dir("dry_assets");
+        let src = base.join("src");
+        let out = base.join("out");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("style.css"), "body{}").unwrap();
+
+        let fw = frameworks::find("axum").unwrap();
+        let opts = PortOptions {
+            source: src,
+            output: out.clone(),
+            copy_assets: true,
+            files_only: false,
+            limits: SafetyLimits {
+                dry_run: true,
+                ..SafetyLimits::default()
+            },
+        };
+        let report = run_port(&opts, fw).unwrap();
+        assert!(!out.exists());
+        assert_eq!(report.copied_assets_count, 1);
+        assert!(report.written_files.iter().any(|f| f == "assets/style.css"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

@@ -9,8 +9,8 @@ Pure-Rust, zero-dependency CLI for scanning and scaffolding Web & Desktop projec
 | [CONTEXT.md](CONTEXT.md) | Repo map: module graph, CLI flow, change-impact (`Hits` / `Does not hit`), test gaps |
 | [README.md](README.md) | Human overview, usage examples, and supported frameworks |
 | [Cargo.toml](Cargo.toml) | Zero-dependency package manifest and release profile |
-| `src/` | All 7 Rust modules (2,614 lines total); see [CONTEXT.md](CONTEXT.md#modules) |
-| `tests/` | [porting_matrix.rs](tests/porting_matrix.rs): end-to-end scan/port/convert/safety integration matrix for 12 stacks |
+| `src/` | All 10 modular Rust files (`lib.rs` + `main.rs` + 8 core modules); see [CONTEXT.md](CONTEXT.md#modules) |
+| `tests/` | [porting_matrix.rs](tests/porting_matrix.rs) (12-stack matrix) and [cli_instrumentation.rs](tests/cli_instrumentation.rs) (CLI flags, schema, symlink/injection guards) |
 | `docs/` | [TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md): recorded test matrix and raw `cargo test` output (linked from `README.md`) |
 | `skills/` | [skills/rustport/SKILL.md](skills/rustport/SKILL.md): reusable agent skill for running `rustport` |
 | `_tools/` | [sync_check.py](_tools/sync_check.py): zero-dependency drift check for manifests, `src/`, frameworks, and `AGENTS.md` |
@@ -59,6 +59,10 @@ $BIN port --source /path/to/source --output /path/to/output \
 # 4. Execute scaffold once target path and framework are confirmed
 $BIN port --source /path/to/source --output /path/to/output \
   --framework <chosen_id> --copy-assets --json
+
+# Optional: generate standalone .rs file(s) only (no Cargo.toml/manifest/plan; cannot combine with --copy-assets)
+$BIN port --source /path/to/source --output /path/to/output \
+  --framework <chosen_id> --files-only --json
 ```
 
 After Step 4: read `<output>/PORTING_MANIFEST.json` and `<output>/PORTING_PLAN.md`, port logic/state/API calls module by module, then run `cargo check` / `cargo test` inside `<output>`.

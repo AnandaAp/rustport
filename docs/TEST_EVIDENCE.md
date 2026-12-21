@@ -1,6 +1,6 @@
 # Test Evidence — Multi-Language Porting Matrix
 
-Verification output from running `cargo test` against the compiled `rustport` v0.1.0 binary on **Linux (`x86_64`)** via [tests/porting_matrix.rs](../tests/porting_matrix.rs).
+Verification output from running `cargo test` against the compiled `rustport` v0.1.1-alpha01 binary on **Linux (`x86_64`)** via [tests/porting_matrix.rs](../tests/porting_matrix.rs).
 
 Every case runs three end-to-end steps against a temporary fixture under `target/rustport-matrix/` (cleaned up after each run; avoids macOS `/var/folders` hitting the `/var` safety block):
 1. `rustport scan --source <dir> --json` (read-only stack detection & framework recommendations)
@@ -29,22 +29,23 @@ Every case runs three end-to-end steps against a temporary fixture under `target
 ## HTML Markup Conversion & Safety Verification
 
 - `convert_html_supports_all_markup_targets`: PASS (`dioxus` outputs `rsx!` with `view_box`, `leptos` outputs `view!`, `yew` outputs `html!` with snake_case `pub fn sample_page() -> Html`).
+- `port_files_only_generates_only_rs_files`: PASS (`--files-only` writes only `<page>.rs` for HTML targets or `<pkg_name>.rs` for non-HTML targets with no `Cargo.toml`/`src/`/manifest/plan; `--files-only --dry-run` writes nothing; `--files-only --copy-assets` exits `2`).
 - `enforces_safety_blocks_with_exit_code_2`: PASS (`--output` overlapping `--source` and `../unsafe-out` traversal both exit `2`).
 
 ## Raw `cargo test` Summary
 
 ```text
-running 15 tests
-test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs
+running 22 tests
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cli_instrumentation.rs
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
 
      Running tests/porting_matrix.rs
-
-running 3 tests
-test enforces_safety_blocks_with_exit_code_2 ... ok
-test convert_html_supports_all_markup_targets ... ok
-test scans_and_ports_all_supported_languages_and_stacks ... ok
-
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
 ```
 
 ## Reproduce Locally

@@ -36,6 +36,7 @@ impl ProjectScan {
         format!(
             concat!(
                 "{{\n",
+                "  \"schema_version\": 1,\n",
                 "  \"root\": {},\n",
                 "  \"project_name\": {},\n",
                 "  \"detected_stacks\": {},\n",
@@ -122,7 +123,7 @@ pub fn scan_project(source: &Path, limits: &SafetyLimits) -> Result<ProjectScan,
         code_files: Vec::new(),
     };
 
-    walk_dir(&root, &root, limits, &mut scan)?;
+    walk_dir(&root, limits, &mut scan)?;
     detect_stacks(&root, &mut scan);
     recommend_frameworks(&mut scan);
 
@@ -136,68 +137,72 @@ pub fn scan_project(source: &Path, limits: &SafetyLimits) -> Result<ProjectScan,
 
 fn walk_dir(
     root: &Path,
-    dir: &Path,
     limits: &SafetyLimits,
     scan: &mut ProjectScan,
 ) -> Result<(), SafetyError> {
-    let entries = fs::read_dir(dir)
-        .map_err(|e| SafetyError::new(format!("cannot read directory ({}): {e}", dir.display())))?;
+    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
 
-    for entry_res in entries {
-        if scan.total_files >= limits.max_files || scan.total_bytes >= limits.max_bytes {
-            scan.truncated = true;
-            return Ok(());
-        }
+    while let Some(dir) = stack.pop() {
+        let entries = fs::read_dir(&dir).map_err(|e| {
+            SafetyError::new(format!("cannot read directory ({}): {e}", dir.display()))
+        })?;
 
-        let entry = match entry_res {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        let path = entry.path();
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-        if meta.file_type().is_symlink() {
-            scan.skipped_symlinks += 1;
-            continue;
-        }
-        if meta.is_dir() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if safety::is_ignored_dir(&name) {
-                scan.skipped_dirs += 1;
+        for entry_res in entries {
+            if scan.total_files >= limits.max_files || scan.total_bytes >= limits.max_bytes {
+                scan.truncated = true;
+                return Ok(());
+            }
+
+            let entry = match entry_res {
+                Ok(e) => e,
+                Err(_) => continue,
+            };
+            let path = entry.path();
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if meta.file_type().is_symlink() {
+                scan.skipped_symlinks += 1;
                 continue;
             }
-            walk_dir(root, &path, limits, scan)?;
-            continue;
-        }
-        if !meta.is_file() {
-            continue;
-        }
+            if meta.is_dir() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if safety::is_ignored_dir(&name) {
+                    scan.skipped_dirs += 1;
+                    continue;
+                }
+                stack.push(path);
+                continue;
+            }
+            if !meta.is_file() {
+                continue;
+            }
 
-        let rel = match path.strip_prefix(root) {
-            Ok(r) => r.to_string_lossy().replace('\\', "/"),
-            Err(_) => continue,
-        };
+            let rel = match path.strip_prefix(root) {
+                Ok(r) => r.to_string_lossy().replace('\\', "/"),
+                Err(_) => continue,
+            };
 
-        scan.total_files += 1;
-        scan.total_bytes = scan.total_bytes.saturating_add(meta.len());
+            scan.total_files += 1;
+            scan.total_bytes = scan.total_bytes.saturating_add(meta.len());
 
-        let ext = path
-            .extension()
-            .map(|e| format!(".{}", e.to_string_lossy().to_ascii_lowercase()))
-            .unwrap_or_else(|| "(no-ext)".to_string());
-        *scan.by_extension.entry(ext.clone()).or_insert(0) += 1;
+            let ext = path
+                .extension()
+                .map(|e| format!(".{}", e.to_string_lossy().to_ascii_lowercase()))
+                .unwrap_or_else(|| "(no-ext)".to_string());
+            *scan.by_extension.entry(ext.clone()).or_insert(0) += 1;
 
-        match ext.as_str() {
-            ".html" | ".htm" => scan.html_files.push(rel),
-            ".css" | ".scss" | ".sass" | ".less" => scan.css_files.push(rel),
-            ".png" | ".jpg" | ".jpeg" | ".gif" | ".svg" | ".webp" | ".ico" | ".woff"
-            | ".woff2" | ".ttf" | ".otf" => scan.asset_files.push(rel),
-            ".js" | ".jsx" | ".ts" | ".tsx" | ".mjs" | ".cjs" | ".vue" | ".svelte" | ".py"
-            | ".go" | ".c" | ".h" | ".cpp" | ".cc" | ".hpp" | ".cs" | ".java" | ".kt"
-            | ".php" | ".rb" | ".rs" => scan.code_files.push(rel),
-            _ => {}
+            match ext.as_str() {
+                ".html" | ".htm" => scan.html_files.push(rel),
+                ".css" | ".scss" | ".sass" | ".less" => scan.css_files.push(rel),
+                ".png" | ".jpg" | ".jpeg" | ".gif" | ".svg" | ".webp" | ".ico" | ".woff"
+                | ".woff2" | ".ttf" | ".otf" => scan.asset_files.push(rel),
+                ".js" | ".jsx" | ".ts" | ".tsx" | ".mjs" | ".cjs" | ".vue" | ".svelte" | ".py"
+                | ".go" | ".c" | ".h" | ".cpp" | ".cc" | ".hpp" | ".cs" | ".java" | ".kt"
+                | ".php" | ".rb" | ".rs" => scan.code_files.push(rel),
+                _ => {}
+            }
         }
     }
     Ok(())

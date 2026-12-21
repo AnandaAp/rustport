@@ -15,12 +15,22 @@
 
 ## Why `rustport`?
 
-There is no magic 1-click converter that turns an arbitrary Web/Desktop codebase into idiomatic production Rust. What developers and AI coding agents actually need is a **safe, deterministic, inspectable starting point**:
+`rustport` is **not** a magic 1-click syntax transpiler. Early Rust migration tools (`Corrode`, `C2Rust`, and later safety/de-unsafing efforts like `Laertes`, `Crown`, `CRustS`, and `DARPA TRACTOR`) focused on mechanically translating C into Rust. Today, no single tool reliably turns an arbitrary codebase into safe, idiomatic Rust without human review and tests.
+
+What developers and AI coding agents actually need for **Web & Desktop** apps is a **safe, deterministic, inspectable starting point**:
 
 1. **Read-only project discovery** (`scan`) — detects stacks (React, Next.js, Vite, Vue, Svelte, Electron, Tauri, Python Qt/Tk/FastAPI/Flask, Go, C/C++, C#), skips heavy build dirs, and recommends Rust targets.
 2. **Framework selector with trade-offs** (`frameworks`) — every supported Rust target includes a clear description, **pros**, **cons**, targets, and maturity.
 3. **Pure-Rust HTML → Rust UI conversion** (`convert-html`) — converts HTML into `Dioxus rsx!`, `Leptos view!`, or `Yew html!` automatically.
 4. **Non-destructive project scaffolding** (`port`) — generates `Cargo.toml`, `src/main.rs`, converted UI modules, copied static assets (optional), `PORTING_MANIFEST.json`, and `PORTING_PLAN.md` into an isolated `--output` directory.
+
+### How `rustport` Compares
+
+| Approach | Primary Focus | Output | Safety & Determinism |
+|---|---|---|---|
+| **C → Rust transpilers** (`Corrode`, `C2Rust`, `DARPA TRACTOR`) | Low-level C codebases | Mechanical/AST translation (often `unsafe`-heavy before refactoring) | High fidelity for C semantics; does not target Web/Desktop frameworks |
+| **LLM-only migration** | Arbitrary codebases via prompts | Ad-hoc generated code | Non-deterministic; risks silent overwrites, missed files, or hallucinated structure |
+| **`rustport`** | **Web & Desktop → Rust frameworks** | Deterministic scaffold, converted UI (`rsx!`/`view!`/`html!`), `PORTING_MANIFEST.json`, `PORTING_PLAN.md` | **Agent-safe** (read-only `--source`, `--dry-run`, no silent overwrites, zero external deps) — built as the starting point for humans and AI agents |
 
 ---
 
@@ -134,7 +144,13 @@ rustport port --source ./my-app --output ./my-app-rust \
 # Execute scaffold (never overwrites existing files unless --force is passed)
 rustport port --source ./my-app --output ./my-app-rust \
   --framework dioxus --copy-assets --json
+
+# Generate standalone .rs file(s) only (no Cargo.toml, assets, manifest, or plan)
+rustport port --source ./my-app --output ./my-app-rs \
+  --framework dioxus --files-only --json
 ```
+
+> Note: `--files-only` cannot be combined with `--copy-assets`. For HTML-convertible frameworks (`dioxus`, `leptos`, `yew`) with `.html` files, it writes each converted `<page>.rs` directly into `--output`. For non-HTML frameworks (or when no `.html` files exist), it writes `<project_name>.rs` from the framework template.
 
 ---
 
@@ -157,7 +173,7 @@ rustport port --source ./my-app --output ./my-app-rust \
 
 ## Testing & Evidence
 
-`cargo test` runs 15 unit tests plus an end-to-end integration matrix ([tests/porting_matrix.rs](./tests/porting_matrix.rs)) that scans, dry-runs, and scaffolds fixtures for every supported language/stack, converts HTML for `dioxus`/`leptos`/`yew`, and checks that safety violations exit with code `2`.
+`cargo test` runs **22 unit tests** plus **10 integration & CLI instrumentation tests** ([tests/porting_matrix.rs](./tests/porting_matrix.rs) and [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs)) covering all supported languages/stacks, `--files-only`, `--version`/`--help`, JSON `schema_version`, symlink root blocks, and injection escaping.
 
 | Stack / Language | Recommended Target | Result |
 |---|---|---|
