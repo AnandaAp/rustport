@@ -1,6 +1,6 @@
 # Test Evidence — Multi-Language Porting Matrix
 
-Verification output from running `cargo test` on **Linux (`x86_64`)** for `rustport` v0.1.1-alpha02, covering library unit tests (`src/lib.rs`) and CLI integration suites ([tests/cli_instrumentation.rs](../tests/cli_instrumentation.rs) and [tests/porting_matrix.rs](../tests/porting_matrix.rs)).
+Verification output from running `cargo test` on **Linux (`x86_64`)** for `rustport` v0.1.1, covering library unit tests (`src/lib.rs`) and CLI integration suites ([tests/cli_instrumentation.rs](../tests/cli_instrumentation.rs) and [tests/porting_matrix.rs](../tests/porting_matrix.rs)).
 
 Every case runs three end-to-end steps against a temporary fixture under `target/rustport-matrix/` (cleaned up after each run; avoids macOS `/var/folders` hitting the `/var` safety block):
 
