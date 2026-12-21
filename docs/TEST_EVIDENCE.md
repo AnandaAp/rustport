@@ -1,8 +1,9 @@
 # Test Evidence — Multi-Language Porting Matrix
 
-Verification output from running `cargo test` against the compiled `rustport` v0.1.1-alpha01 binary on **Linux (`x86_64`)** covering unit tests (`src/lib.rs`), [tests/cli_instrumentation.rs](../tests/cli_instrumentation.rs), and [tests/porting_matrix.rs](../tests/porting_matrix.rs).
+Verification output from running `cargo test` on **Linux (`x86_64`)** for `rustport` v0.1.1-alpha01, covering library unit tests (`src/lib.rs`) and CLI integration suites ([tests/cli_instrumentation.rs](../tests/cli_instrumentation.rs) and [tests/porting_matrix.rs](../tests/porting_matrix.rs)).
 
 Every case runs three end-to-end steps against a temporary fixture under `target/rustport-matrix/` (cleaned up after each run; avoids macOS `/var/folders` hitting the `/var` safety block):
+
 1. `rustport scan --source <dir> --json` (read-only stack detection & framework recommendations)
 2. `rustport port --dry-run --copy-assets --json` (asserts exit `0` and **zero** files written)
 3. `rustport port --copy-assets --json` (asserts `Cargo.toml`, `src/main.rs`, `PORTING_MANIFEST.json`, `PORTING_PLAN.md`, and `src/converted/*.rs` when applicable)
@@ -42,13 +43,13 @@ test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
      Running tests/cli_instrumentation.rs
 running 6 tests
 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
-# Covers --version/--help, invalid usage/limits, JSON schema_version: 1, stdin sanitization,
-# symlink root rejection, and malicious project-name escaping.
 
      Running tests/porting_matrix.rs
 running 4 tests
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
 ```
+
+*(Tests in `tests/cli_instrumentation.rs` cover `--version`/`--help`, invalid usage/limits, JSON `schema_version: 1`, stdin sanitization, symlink root rejection, and malicious project-name escaping.)*
 
 ## Reproduce Locally
 

@@ -20,7 +20,7 @@
 For **Web & Desktop** apps, `rustport` provides a **deterministic, inspectable starting point**:
 
 1. **Read-only project discovery** (`scan`) — detects stacks (React, Next.js, Vite, Vue, Svelte, Electron, Tauri, Python Qt/Tk/FastAPI/Flask, Go, C/C++, C#), skips generated/dependency dirs (e.g., `.git`, `node_modules`, `target`), and recommends Rust targets.
-2. **Framework selector with trade-offs** (`frameworks`) — every supported Rust target includes a clear description, **pros**, **cons**, targets, and maturity.
+2. **Framework selector with trade-offs** (`frameworks`) — every supported Rust target includes a description, **pros**, **cons**, targets, and maturity.
 3. **Pure-Rust HTML → Rust UI conversion** (`convert-html`) — converts HTML markup into `Dioxus rsx!`, `Leptos view!`, or `Yew html!` (business logic is ported separately).
 4. **Non-destructive project scaffolding** (`port`) — generates `Cargo.toml`, `src/main.rs`, converted UI modules, copied static assets (optional), `PORTING_MANIFEST.json`, and `PORTING_PLAN.md` into an isolated `--output` directory.
 
@@ -38,7 +38,7 @@ For **Web & Desktop** apps, `rustport` provides a **deterministic, inspectable s
 
 `rustport` is written using **only the Rust standard library (`std`)**:
 - No external crate downloads during compilation.
-- Small stripped release binary (varies by target platform).
+- Stripped release binary with no bundled runtime dependencies (size varies by target platform).
 - No third-party crate dependencies to audit.
 
 ---
@@ -52,7 +52,7 @@ Commands enforce the following filesystem and CLI guardrails (see [AGENTS.md](./
 - **Symlink protection:** symlinks are skipped during scanning and asset copying; symlink source/output roots are rejected.
 - **No silent overwrites:** existing files in `--output` are skipped unless `--force` is explicitly passed.
 - **Preview mode:** `--dry-run` prints every planned action without touching the filesystem.
-- **Never hangs on stdin:** if stdin is non-interactive and `--framework` is omitted, exits cleanly with code `2`.
+- **Never hangs on stdin:** if stdin is non-interactive and `--framework` is omitted, exits with code `2`.
 - **Bounded limits:** `--max-files` (default `5000`) and `--max-bytes` (default `256 MiB`).
 - **Deterministic exit codes:** `0` = success, `1` = runtime error, `2` = usage or safety violation.
 - **Machine-readable output:** `--json` supported on `frameworks`, `scan`, and `port`.
@@ -113,18 +113,21 @@ The compiled binary will be at `target/release/rustport`.
 ## Usage
 
 ### 1. List frameworks (with pros & cons)
+
 ```bash
 rustport frameworks
 rustport frameworks --json
 ```
 
 ### 2. Scan an existing Web or Desktop project (read-only)
+
 ```bash
 rustport scan --source ./my-web-app
 rustport scan --source ./my-web-app --json
 ```
 
 ### 3. Convert HTML to Rust UI markup
+
 ```bash
 rustport convert-html --input ./index.html --target dioxus --component HomePage
 rustport convert-html --input ./index.html --target leptos --component HomePage
@@ -133,6 +136,7 @@ cat ./index.html | rustport convert-html --target dioxus --component HomePage
 ```
 
 ### 4. Port / scaffold into a new Rust project
+
 ```bash
 # Interactive mode (human chooses framework with full pros/cons menu)
 rustport port --source ./my-app --output ./my-app-rust --copy-assets
@@ -197,6 +201,8 @@ cargo test                          # unit + integration tests
 cargo test --test porting_matrix    # language/stack matrix only
 ```
 
+---
+
 ## Documentation
 
 - [AGENTS.md](./AGENTS.md) — Repo entry guide, operational contract, and safe workflow for AI coding agents.
@@ -218,6 +224,8 @@ This repository ships thin manifests/pointers that all route to [AGENTS.md](./AG
 | **Grok** | `.grok-plugin/marketplace.json` |
 | **Kimi** | `.kimi-plugin/plugin.json` |
 | **Cursor / Windsurf / Copilot** | `.cursor/rules/rustport.mdc`, [.windsurf/rules/rustport.md](./.windsurf/rules/rustport.md), [.github/copilot-instructions.md](./.github/copilot-instructions.md) |
+
+---
 
 ## License
 

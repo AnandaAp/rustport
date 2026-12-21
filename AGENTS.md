@@ -9,13 +9,15 @@ Pure-Rust, zero-dependency CLI for scanning and scaffolding Web & Desktop projec
 | [CONTEXT.md](CONTEXT.md) | Repo map: module graph, CLI flow, change-impact (`Hits` / `Does not hit`), test gaps |
 | [README.md](README.md) | Human overview, usage examples, and supported frameworks |
 | [Cargo.toml](Cargo.toml) | Zero-dependency package manifest and release profile |
-| `src/` | All 10 modular Rust files (`lib.rs` + `main.rs` + 8 core modules); see [CONTEXT.md](CONTEXT.md#modules) |
+| `src/` | All 10 Rust source files (`lib.rs` + `main.rs` + 8 core modules); see [CONTEXT.md](CONTEXT.md#modules) |
 | `tests/` | [porting_matrix.rs](tests/porting_matrix.rs) (12-stack matrix) and [cli_instrumentation.rs](tests/cli_instrumentation.rs) (CLI flags, schema, symlink/injection guards) |
 | `docs/` | [TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md): recorded test matrix and raw `cargo test` output (linked from `README.md`) |
 | `skills/` | [skills/rustport/SKILL.md](skills/rustport/SKILL.md): reusable agent skill for running `rustport` |
 | `_tools/` | [sync_check.py](_tools/sync_check.py): zero-dependency drift check for manifests, `src/`, frameworks, and `AGENTS.md` |
 | Plugin manifests | `plugin.json` (AGY), `gemini-extension.json` (Gemini), `opencode.json` (OpenCode), `.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/`, `.grok-plugin/`, `.kimi-plugin/`, `.cursor/rules/`, `.windsurf/rules/`, `.github/copilot-instructions.md` (all route back to `AGENTS.md`) |
 | `.github/workflows/` | `ci.yml` (5-platform checks) and `release.yml` (8-target release archives) |
+
+### Task Routing
 
 | If you are... | Open | Then verify |
 |---|---|---|

@@ -10,7 +10,7 @@ description: >
 # rustport — agent-safe porting workflow
 
 `rustport` is a std-only Rust CLI. It scans a source project read-only, then writes a new
-Rust project (Cargo.toml, `src/main.rs`, converted UI modules, assets, manifest, plan) into a
+Rust project (`Cargo.toml`, `src/main.rs`, converted UI modules, assets, manifest, plan) into a
 separate output directory. It does not port business logic: that is the next step, done by you.
 
 Contract and safety rules live in [AGENTS.md](../../AGENTS.md) (sections 2 and 4). Do not restate
@@ -23,7 +23,7 @@ BIN=$(command -v rustport || echo ./target/release/rustport)
 ```
 
 If `rustport` is not on `PATH`, download the archive for this OS from
-https://github.com/AnandaAp/rustport/releases/latest, check it against `SHA256SUMS.txt`, and put
+[GitHub Releases](https://github.com/AnandaAp/rustport/releases/latest), check it against `SHA256SUMS.txt`, and put
 `rustport` on `PATH`. Build from source only when changing rustport itself.
 
 ## 2. Port a project
@@ -35,7 +35,7 @@ $BIN port --source <SRC> --output <OUT> --framework <id> --copy-assets --dry-run
 $BIN port --source <SRC> --output <OUT> --framework <id> --copy-assets --json
 ```
 
-Follow the non-negotiable safety rules and exit-code contract in [AGENTS.md](../../AGENTS.md) sections 2 and 4 (always dry-run first, pass `--framework`, avoid `--force` unless requested, and keep `<OUT>` outside `<SRC>`).
+Follow the safety rules and exit-code contract in [AGENTS.md](../../AGENTS.md) sections 2 and 4.
 
 ## 3. After the scaffold
 
@@ -56,6 +56,6 @@ release versions**, update the matching docs/manifests in the same change before
 
 1. Module added/removed/changed → update [CONTEXT.md](../../CONTEXT.md) (`Modules` & `Change Impact`).
 2. Framework, CLI flag, safety rule, or core rule changed → update [AGENTS.md](../../AGENTS.md) and [README.md](../../README.md).
-3. `Cargo.toml` version bumped → sync `"version"` in `plugin.json`, `gemini-extension.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`.
+3. `Cargo.toml` version bumped → sync `"version"` in `plugin.json`, `gemini-extension.json`, `.claude-plugin/plugin.json`, and `.codex-plugin/plugin.json`, plus literal version strings in `src/main.rs:24`, `README.md` download example, and `docs/TEST_EVIDENCE.md`.
 4. Porting workflow or agent contract changed → update this `SKILL.md` (keep facts pointed at `AGENTS.md`, never copied).
 5. Run `python3 _tools/sync_check.py` (also enforced in CI). If it fails, fix the drift before committing.
