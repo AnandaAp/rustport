@@ -14,14 +14,14 @@ use std::process::ExitCode;
 use rustport::frameworks::{self, HtmlTarget};
 use rustport::html_convert;
 use rustport::porter::{self, PortOptions};
-use rustport::safety::SafetyLimits;
+use rustport::safety::{ErrorKind, SafetyError, SafetyLimits};
 use rustport::scanner;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn print_help() {
-    println!(
-        r#"rustport v0.1.1-alpha01 — Agent-safe 100% Rust Web/Desktop -> Rust porting CLI
+fn print_help() -> ExitCode {
+    write_stdout(&format!(
+        r#"rustport v{VERSION} — Agent-safe 100% Rust Web/Desktop -> Rust porting CLI
 
 USAGE:
   rustport frameworks [--json]
@@ -40,14 +40,13 @@ AGENT-SAFETY GUARANTEES:
   * Non-interactive stdin never blocks; pass --framework <ID> for agents.
   * Exit codes: 0 = ok, 1 = error, 2 = usage/safety block.
 "#
-    );
+    ))
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
-        print_help();
-        return ExitCode::SUCCESS;
+        return print_help();
     }
     if matches!(args[0].as_str(), "-V" | "--version" | "version") {
         return write_stdout(&format!("rustport v{VERSION}\n"));
@@ -81,16 +80,18 @@ fn write_stdout(s: &str) -> ExitCode {
 }
 
 fn cmd_frameworks(args: &[String]) -> ExitCode {
-    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
-        print_help();
-        return ExitCode::SUCCESS;
+    let mut as_json = false;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return print_help(),
+            "--json" => as_json = true,
+            flag => return usage_err(&format!("unknown flag '{flag}' for frameworks")),
+        }
     }
-    let as_json = args.iter().any(|a| a == "--json");
     if as_json {
         write_stdout(&format!("{}\n", frameworks::render_json()))
     } else {
-        frameworks::render_table_human();
-        ExitCode::SUCCESS
+        write_stdout(&frameworks::format_table_human())
     }
 }
 
@@ -122,8 +123,7 @@ fn cmd_scan(args: &[String]) -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
-                print_help();
-                return ExitCode::SUCCESS;
+                return print_help();
             }
             "--source" | "-s" => match next_val(args, &mut i, "--source") {
                 Ok(v) => source = Some(PathBuf::from(v)),
@@ -153,11 +153,10 @@ fn cmd_scan(args: &[String]) -> ExitCode {
             if as_json {
                 write_stdout(&format!("{}\n", scan.to_json()))
             } else {
-                scan.render_human();
-                ExitCode::SUCCESS
+                write_stdout(&scan.format_human())
             }
         }
-        Err(e) => safety_err(&e.message),
+        Err(e) => handle_err(&e),
     }
 }
 
@@ -170,24 +169,20 @@ fn cmd_convert_html(args: &[String]) -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
-                print_help();
-                return ExitCode::SUCCESS;
+                return print_help();
             }
-            "--input" | "-i" => {
-                i += 1;
-                input = args.get(i).map(PathBuf::from);
-            }
-            "--target" | "-t" => {
-                i += 1;
-                target = args.get(i).cloned();
-            }
-            "--component" | "-c" => {
-                i += 1;
-                match args.get(i) {
-                    Some(c) => component = c.clone(),
-                    None => return usage_err("missing value for --component"),
-                }
-            }
+            "--input" | "-i" => match next_val(args, &mut i, "--input") {
+                Ok(v) => input = Some(PathBuf::from(v)),
+                Err(code) => return code,
+            },
+            "--target" | "-t" => match next_val(args, &mut i, "--target") {
+                Ok(v) => target = Some(v.to_string()),
+                Err(code) => return code,
+            },
+            "--component" | "-c" => match next_val(args, &mut i, "--component") {
+                Ok(v) => component = v.to_string(),
+                Err(code) => return code,
+            },
             flag => return usage_err(&format!("unknown flag '{flag}' for convert-html")),
         }
         i += 1;
@@ -234,8 +229,7 @@ fn cmd_port(args: &[String]) -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
-                print_help();
-                return ExitCode::SUCCESS;
+                return print_help();
             }
             "--source" | "-s" => match next_val(args, &mut i, "--source") {
                 Ok(v) => source = Some(PathBuf::from(v)),
@@ -304,11 +298,10 @@ fn cmd_port(args: &[String]) -> ExitCode {
             if as_json {
                 write_stdout(&format!("{}\n", report.to_json()))
             } else {
-                report.render_human();
-                ExitCode::SUCCESS
+                write_stdout(&report.format_human())
             }
         }
-        Err(e) => safety_err(&e.message),
+        Err(e) => handle_err(&e),
     }
 }
 
@@ -317,7 +310,15 @@ fn usage_err(msg: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn safety_err(msg: &str) -> ExitCode {
-    eprintln!("safety/error: {msg}");
-    ExitCode::from(2)
+fn handle_err(err: &SafetyError) -> ExitCode {
+    match err.kind {
+        ErrorKind::Safety => {
+            eprintln!("safety/error: {}", err.message);
+            ExitCode::from(2)
+        }
+        ErrorKind::Runtime => {
+            eprintln!("error: {}", err.message);
+            ExitCode::from(1)
+        }
+    }
 }
