@@ -16,7 +16,7 @@ separate output directory. It does not port business logic: that is the next ste
 Contract and safety rules live in [AGENTS.md](../../AGENTS.md) (sections 2 and 4). Do not restate
 them here; read them if a command exits with code `2`.
 
-## 1. Get the binary (do not clone the repo)
+## 1. Get the binary
 
 ```bash
 BIN=$(command -v rustport || echo ./target/release/rustport)
@@ -35,14 +35,7 @@ $BIN port --source <SRC> --output <OUT> --framework <id> --copy-assets --dry-run
 $BIN port --source <SRC> --output <OUT> --framework <id> --copy-assets --json
 ```
 
-Rules that matter every time:
-
-1. Always run the `--dry-run --json` step first and read `written_files` and `skipped_files`.
-2. Always pass `--framework <id>`. Without it the CLI prompts, and non-interactive stdin exits `2`.
-3. Never pass `--force` unless the user asked to overwrite existing files in `<OUT>`.
-4. `<OUT>` must be outside `<SRC>` and must not contain `..`. Never point it at a system directory.
-5. Exit `0` means go on, `1` is an I/O error (stop and report), `2` is a usage or safety block
-   (fix the arguments; do not retry blindly or look for a bypass).
+Follow the non-negotiable safety rules and exit-code contract in [AGENTS.md](../../AGENTS.md) sections 2 and 4 (always dry-run first, pass `--framework`, avoid `--force` unless requested, and keep `<OUT>` outside `<SRC>`).
 
 ## 3. After the scaffold
 

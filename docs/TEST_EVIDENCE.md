@@ -1,6 +1,6 @@
 # Test Evidence — Multi-Language Porting Matrix
 
-Verification output from running `cargo test` against the compiled `rustport` v0.1.1-alpha01 binary on **Linux (`x86_64`)** via [tests/porting_matrix.rs](../tests/porting_matrix.rs).
+Verification output from running `cargo test` against the compiled `rustport` v0.1.1-alpha01 binary on **Linux (`x86_64`)** covering unit tests (`src/lib.rs`), [tests/cli_instrumentation.rs](../tests/cli_instrumentation.rs), and [tests/porting_matrix.rs](../tests/porting_matrix.rs).
 
 Every case runs three end-to-end steps against a temporary fixture under `target/rustport-matrix/` (cleaned up after each run; avoids macOS `/var/folders` hitting the `/var` safety block):
 1. `rustport scan --source <dir> --json` (read-only stack detection & framework recommendations)
@@ -42,6 +42,8 @@ test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
      Running tests/cli_instrumentation.rs
 running 6 tests
 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+# Covers --version/--help, invalid usage/limits, JSON schema_version: 1, stdin sanitization,
+# symlink root rejection, and malicious project-name escaping.
 
      Running tests/porting_matrix.rs
 running 4 tests

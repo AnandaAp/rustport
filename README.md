@@ -4,7 +4,7 @@
 
 <h1 align="center">rustport</h1>
 
-> **Agent-safe, 100% pure Rust CLI** for scanning and scaffolding **Web & Desktop** applications into Rust frameworks (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum`) — with **zero external dependencies** (standard library only).
+> **Agent-safe, pure Rust CLI** for scanning and scaffolding **Web & Desktop** applications into Rust frameworks (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum`) — with **zero external dependencies** (standard library only).
 
 [![Rust](https://img.shields.io/badge/rust-100%25%20std-orange?logo=rust)](https://www.rust-lang.org/)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](#why-zero-dependencies)
@@ -15,20 +15,20 @@
 
 ## Why `rustport`?
 
-`rustport` is **not** a magic 1-click syntax transpiler. Early Rust migration tools (`Corrode`, `C2Rust`, and later safety/de-unsafing efforts like `Laertes`, `Crown`, `CRustS`, and `DARPA TRACTOR`) focused on mechanically translating C into Rust. Today, no single tool reliably turns an arbitrary codebase into safe, idiomatic Rust without human review and tests.
+`rustport` is **not** a single-command syntax transpiler. Early Rust migration tools (`Corrode`, `C2Rust`) and later safety/de-unsafing efforts (`Laertes`, `Crown`, `CRustS`, `DARPA TRACTOR`) focused on mechanically translating C into Rust. Today, no single tool reliably turns an arbitrary codebase into safe, idiomatic Rust without human review and tests.
 
-What developers and AI coding agents actually need for **Web & Desktop** apps is a **safe, deterministic, inspectable starting point**:
+For **Web & Desktop** apps, `rustport` provides a **deterministic, inspectable starting point**:
 
-1. **Read-only project discovery** (`scan`) — detects stacks (React, Next.js, Vite, Vue, Svelte, Electron, Tauri, Python Qt/Tk/FastAPI/Flask, Go, C/C++, C#), skips heavy build dirs, and recommends Rust targets.
+1. **Read-only project discovery** (`scan`) — detects stacks (React, Next.js, Vite, Vue, Svelte, Electron, Tauri, Python Qt/Tk/FastAPI/Flask, Go, C/C++, C#), skips generated/dependency dirs (e.g., `.git`, `node_modules`, `target`), and recommends Rust targets.
 2. **Framework selector with trade-offs** (`frameworks`) — every supported Rust target includes a clear description, **pros**, **cons**, targets, and maturity.
-3. **Pure-Rust HTML → Rust UI conversion** (`convert-html`) — converts HTML into `Dioxus rsx!`, `Leptos view!`, or `Yew html!` automatically.
+3. **Pure-Rust HTML → Rust UI conversion** (`convert-html`) — converts HTML markup into `Dioxus rsx!`, `Leptos view!`, or `Yew html!` (business logic is ported separately).
 4. **Non-destructive project scaffolding** (`port`) — generates `Cargo.toml`, `src/main.rs`, converted UI modules, copied static assets (optional), `PORTING_MANIFEST.json`, and `PORTING_PLAN.md` into an isolated `--output` directory.
 
 ### How `rustport` Compares
 
 | Approach | Primary Focus | Output | Safety & Determinism |
 |---|---|---|---|
-| **C → Rust transpilers** (`Corrode`, `C2Rust`, `DARPA TRACTOR`) | Low-level C codebases | Mechanical/AST translation (often `unsafe`-heavy before refactoring) | High fidelity for C semantics; does not target Web/Desktop frameworks |
+| **C → Rust transpilers & de-unsafing** (`Corrode`, `C2Rust`, `Laertes`, `Crown`, `CRustS`, `DARPA TRACTOR`) | Low-level C codebases | Automated C-to-Rust translation (safety/de-unsafing passes follow separately) | Targets low-level C, not Web/Desktop frameworks |
 | **LLM-only migration** | Arbitrary codebases via prompts | Ad-hoc generated code | Non-deterministic; risks silent overwrites, missed files, or hallucinated structure |
 | **`rustport`** | **Web & Desktop → Rust frameworks** | Deterministic scaffold, converted UI (`rsx!`/`view!`/`html!`), `PORTING_MANIFEST.json`, `PORTING_PLAN.md` | **Agent-safe** (read-only `--source`, `--dry-run`, no silent overwrites, zero external deps) — built as the starting point for humans and AI agents |
 
@@ -37,18 +37,18 @@ What developers and AI coding agents actually need for **Web & Desktop** apps is
 ## Why Zero Dependencies?
 
 `rustport` is written using **only the Rust standard library (`std`)**:
-- Compiles from scratch in seconds with zero crate downloads.
-- Tiny stripped release binary (~420 KB).
-- Zero third-party supply-chain risk — ideal for **agent-safe** automation environments.
+- No external crate downloads during compilation.
+- Small stripped release binary (varies by target platform).
+- No third-party crate dependencies to audit.
 
 ---
 
 ## Agent-Safety Guarantees
 
-Every command is built to be safe when executed by autonomous AI agents (see [AGENTS.md](./AGENTS.md) for the full agent contract):
+Commands enforce the following filesystem and CLI guardrails (see [AGENTS.md](./AGENTS.md) for the full agent contract):
 
 - **Read-only source:** `--source` is never modified or deleted.
-- **Strict output boundary:** `--output` must be explicit, cannot contain `..` traversal, cannot target protected system directories (`/`, `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib64`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var`), and cannot overlap `--source` (same dir, child, or parent).
+- **Strict output boundary:** `--output` must be explicit, cannot contain `..` traversal, cannot target protected system directories (Unix: `/`, `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib64`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var`; Windows: drive roots such as `C:\`, `C:\Windows`, `C:\Program Files`, `C:\Program Files (x86)`, `C:\ProgramData`), and cannot overlap `--source` (same dir, child, or parent).
 - **Symlink protection:** symlinks are skipped during scanning and asset copying; symlink source/output roots are rejected.
 - **No silent overwrites:** existing files in `--output` are skipped unless `--force` is explicitly passed.
 - **Preview mode:** `--dry-run` prints every planned action without touching the filesystem.
@@ -88,10 +88,10 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 - **Android / iOS:** `aarch64` (`.tar.gz`)
 
 ```bash
-# Example (Linux x86_64)
-curl -fsSL https://github.com/AnandaAp/rustport/releases/latest/download/rustport-v0.1.0-linux-x86_64.tar.gz \
+# Example (Linux x86_64, current prerelease v0.1.1-alpha01)
+curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.1.1-alpha01/rustport-v0.1.1-alpha01-linux-x86_64.tar.gz \
   | tar -xz
-sudo mv rustport-v0.1.0-linux-x86_64/rustport /usr/local/bin/
+sudo mv rustport-v0.1.1-alpha01-linux-x86_64/rustport /usr/local/bin/
 rustport --help
 ```
 
@@ -134,7 +134,7 @@ cat ./index.html | rustport convert-html --target dioxus --component HomePage
 
 ### 4. Port / scaffold into a new Rust project
 ```bash
-# Interactive mode (human chooses framework with full plus/minus menu)
+# Interactive mode (human chooses framework with full pros/cons menu)
 rustport port --source ./my-app --output ./my-app-rust --copy-assets
 
 # Agent-safe preview (zero writes)
@@ -150,7 +150,7 @@ rustport port --source ./my-app --output ./my-app-rs \
   --framework dioxus --files-only --json
 ```
 
-> Note: `--files-only` cannot be combined with `--copy-assets`. For HTML-convertible frameworks (`dioxus`, `leptos`, `yew`) with `.html` files, it writes each converted `<page>.rs` directly into `--output`. For non-HTML frameworks (or when no `.html` files exist), it writes `<project_name>.rs` from the framework template.
+> Note: `--files-only` cannot be combined with `--copy-assets`. For HTML-convertible frameworks (`dioxus`, `leptos`, `yew`) with `.html` files, it writes each converted `<page>.rs` directly into `--output`. For non-HTML frameworks (or when no `.html` files exist), it writes `<pkg_name>.rs` from the framework template.
 
 ---
 
@@ -173,21 +173,21 @@ rustport port --source ./my-app --output ./my-app-rs \
 
 ## Testing & Evidence
 
-`cargo test` runs **22 unit tests** plus **10 integration & CLI instrumentation tests** ([tests/porting_matrix.rs](./tests/porting_matrix.rs) and [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs)) covering all supported languages/stacks, `--files-only`, `--version`/`--help`, JSON `schema_version`, symlink root blocks, and injection escaping.
+`cargo test` runs **22 unit tests** plus **10 integration & CLI instrumentation tests** ([tests/porting_matrix.rs](./tests/porting_matrix.rs) and [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs)) covering the 12 scaffold matrix fixtures, `--files-only`, `--version`/`--help`, JSON `schema_version: 1`, symlink root blocks, and injection escaping.
 
-| Stack / Language | Recommended Target | Result |
+| Stack / Language | Recommended Target | Scaffold Test |
 |---|---|---|
-| Static HTML/CSS/JS | `dioxus` | PASS |
-| React (TSX) + Vite | `dioxus` | PASS |
-| Next.js (TSX) | `leptos` | PASS |
-| Vue | `yew` | PASS |
-| Svelte | `dioxus` | PASS |
-| Electron (JS) | `tauri` | PASS |
-| Node.js Backend (Express) | `axum` | PASS |
-| Python Desktop (PyQt) | `egui` | PASS |
-| Python Web Backend (FastAPI) | `axum` | PASS |
+| Static HTML/CSS/JS (Web) | `dioxus` | PASS |
+| React (Web) | `dioxus` | PASS |
+| Next.js (Web) | `leptos` | PASS |
+| Vue (Web) | `yew` | PASS |
+| Svelte (Web) | `dioxus` | PASS |
+| Electron (Desktop) | `tauri` | PASS |
+| Node.js Backend | `axum` | PASS |
+| Python Desktop (Qt/Tk) | `egui` | PASS |
+| Python Web Backend | `axum` | PASS |
 | Go | `axum` | PASS |
-| C/C++ (CMake) | `slint` | PASS |
+| C/C++ | `slint` | PASS |
 | C#/.NET | `iced` | PASS |
 
 Full matrix, fixtures, and raw `cargo test` output: [docs/TEST_EVIDENCE.md](./docs/TEST_EVIDENCE.md).
@@ -217,7 +217,7 @@ This repository ships thin manifests/pointers that all route to [AGENTS.md](./AG
 | **OpenCode** | `opencode.json` |
 | **Grok** | `.grok-plugin/marketplace.json` |
 | **Kimi** | `.kimi-plugin/plugin.json` |
-| **Cursor / Windsurf / Copilot** | `.cursor/rules/rustport.mdc`, `.windsurf/rules/rustport.md`, `.github/copilot-instructions.md` |
+| **Cursor / Windsurf / Copilot** | `.cursor/rules/rustport.mdc`, [.windsurf/rules/rustport.md](./.windsurf/rules/rustport.md), [.github/copilot-instructions.md](./.github/copilot-instructions.md) |
 
 ## License
 

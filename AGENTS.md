@@ -27,8 +27,8 @@ Pure-Rust, zero-dependency CLI for scanning and scaffolding Web & Desktop projec
 | changing project detection / ignore rules | [CONTEXT.md](CONTEXT.md#change-impact) & [src/scanner.rs](src/scanner.rs) | `cargo test scanner` |
 | changing scaffold output, manifest, or plan | [CONTEXT.md](CONTEXT.md#change-impact) & [src/porter.rs](src/porter.rs) | `cargo test && cargo build --release` |
 | adding or changing a supported language/stack or test fixture | [tests/porting_matrix.rs](tests/porting_matrix.rs) & [docs/TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md) | `cargo test --test porting_matrix`, then update the table in `docs/TEST_EVIDENCE.md` and `README.md` |
-| updating agent plugin manifests or skill instructions | [skills/rustport/SKILL.md](skills/rustport/SKILL.md) & root/hidden plugin JSONs | `python3 _tools/sync_check.py` & `links.py` |
-| moving/renaming root docs (`README.md`, `AGENTS.md`) | [.github/workflows/release.yml](.github/workflows/release.yml#L127) | Update both `release.yml` and `README.md` |
+| updating agent plugin manifests or skill instructions | [skills/rustport/SKILL.md](skills/rustport/SKILL.md) & root/hidden plugin JSONs | `python3 _tools/sync_check.py` |
+| moving/renaming root docs (`README.md`, `AGENTS.md`) | [.github/workflows/release.yml](.github/workflows/release.yml#L130) (Unix) & [#L146](.github/workflows/release.yml#L146) (Windows) | Update both `release.yml` and `README.md` |
 
 ## 2. Core Principles (Non-Negotiable)
 
@@ -77,10 +77,10 @@ After Step 4: read `<output>/PORTING_MANIFEST.json` and `<output>/PORTING_PLAN.m
 
 Safety blocks in [src/safety.rs](src/safety.rs):
 - Rejects `..` path traversal in `--output` and internal relative paths.
-- Rejects system directories (`/`, `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib64`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var`).
+- Rejects system directories (Unix: `/`, `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib64`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var`; Windows: drive roots such as `C:\`, `C:\Windows`, `C:\Program Files`, `C:\Program Files (x86)`, `C:\ProgramData`).
 - Rejects `--output` if it equals, is inside, or is a parent of `--source`.
 - Rejects symlink roots and skips symlinks during traversal and asset copy.
-- Skips heavy/generated dirs (`.git`, `node_modules`, `target`, `dist`, `build`, `.next`, `.nuxt`, `.svelte-kit`, `__pycache__`, `.venv`, `venv`, `.cache`, `coverage`).
+- Skips generated/dependency dirs (`.git`, `.hg`, `.svn`, `node_modules`, `target`, `dist`, `build`, `.output`, `.next`, `.nuxt`, `.svelte-kit`, `__pycache__`, `.venv`, `venv`, `.cache`, `coverage`).
 - Enforces `--max-files` (default `5000`) and `--max-bytes` (default `256 MiB`).
 
 ## 5. Developing / Testing `rustport`
