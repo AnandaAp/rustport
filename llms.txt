@@ -1,0 +1,33 @@
+# rustport
+
+> Agent-safe CLI and MCP server that scans Web/Desktop apps (React, Next.js, Vue,
+> Svelte, SvelteKit, Astro, Angular, Nuxt, Electron, Tauri) and scaffolds ports to
+> Rust frameworks (Dioxus, Leptos, Yew, egui, iced, Slint, Tauri v2, Axum).
+> Pure Rust, zero external dependencies.
+
+## When to use it
+- A user asks to port or migrate a React/Vue/Svelte/Astro app to Dioxus, Leptos or Yew.
+- An agent needs a deterministic, inspectable migration scaffold instead of
+  hand-writing every file: converted UI modules, PORTING_MANIFEST.json,
+  PORTING_STATE.json (resume state) and PORTING_PLAN.md.
+- Safety matters: the source tree is read-only, output is explicit and
+  non-overlapping, nothing is overwritten without --force, and every scanned
+  file is accounted for (converted, copied, or skipped with a reason).
+
+## Install
+- cargo install rustport
+- Prebuilt binaries: https://github.com/AnandaAp/rustport/releases/latest
+
+## Agent interfaces
+- MCP server: `rustport mcp` (stdio, JSON-RPC 2.0). Tools: scan, frameworks,
+  doctor, convert_html, convert_jsx, convert_sfc, port. Port is dry-run by
+  default; a real write requires dry_run=false and confirm=true.
+- CLI with --json on scan, frameworks, port, doctor. Exit codes: 0 ok,
+  1 runtime error, 2 usage or safety violation.
+- Skill and contract: skills/rustport/SKILL.md and AGENTS.md in the repo.
+
+## Honest limits
+- Generated code is a scaffold, not a finished app. Common patterns (useState,
+  handlers, .map lists, conditionals) map to target idioms; complex expressions
+  become clearly marked placeholders for a human or agent to finish.
+- Business logic is ported separately; rustport converts UI structure.

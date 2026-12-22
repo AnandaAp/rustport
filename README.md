@@ -13,6 +13,69 @@
 
 ---
 
+## Quick start
+
+```bash
+cargo install rustport
+rustport scan --source ./my-react-app
+rustport port --source ./my-react-app --output ./my-dioxus-app --framework dioxus --dry-run
+```
+
+Or let your coding agent drive it over MCP: `rustport mcp` exposes scan, convert
+and port as native tools, with writes gated behind an explicit confirm.
+
+### Before / after
+
+React in:
+
+```tsx
+export function TaskCard({ title, done, onToggle }: Props) {
+  return (
+    <li className={done ? "task done" : "task"}>
+      <label>
+        <input type="checkbox" checked={done} onChange={onToggle} />
+        <span>{title}</span>
+      </label>
+      {done && <span className="badge">done</span>}
+    </li>
+  );
+}
+```
+
+Dioxus out (real `convert-jsx` output; expressions it cannot map yet stay as
+visible placeholders, never silently dropped):
+
+```rust
+use dioxus::prelude::*;
+
+#[component]
+pub fn TaskCard() -> Element {
+    rsx! {
+        li {
+            class: "{{rustport: done ? \"task done\" : \"task\"}}",
+            label {
+                input {
+                    r#type: "checkbox",
+                    checked: "{{rustport: done}}",
+                    onchange: move |_| { /* TODO port handler: onToggle */ },
+                }
+                span {
+                    "{title}"
+                }
+            }
+            if done {
+                span {
+                    class: "badge",
+                    "done"
+                }
+            }
+        }
+    }
+}
+```
+
+---
+
 ## Why `rustport`?
 
 `rustport` is **not** a single-command syntax transpiler. Early Rust migration tools (`Corrode`, `C2Rust`) and later safety/de-unsafing efforts (`Laertes`, `Crown`, `CRustS`, `DARPA TRACTOR`) focused on mechanically translating C into Rust. Today, no single tool reliably turns an arbitrary codebase into safe, idiomatic Rust without human review and tests.
