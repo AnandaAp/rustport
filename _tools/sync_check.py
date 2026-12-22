@@ -23,6 +23,7 @@ MANIFESTS = [
     "opencode.json",
     ".claude-plugin/plugin.json",
     ".claude-plugin/marketplace.json",
+    ".muse-plugin/plugin.json",
     ".codex-plugin/plugin.json",
     ".agents/plugins/marketplace.json",
     ".agents/environment.json",

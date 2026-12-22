@@ -254,6 +254,7 @@ This repository ships thin manifests/pointers that all route to [AGENTS.md](./AG
 | **AGY (Antigravity)** | `plugin.json` |
 | **Gemini CLI** | `gemini-extension.json`, [GEMINI.md](./GEMINI.md) |
 | **Claude Code** | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, [CLAUDE.md](./CLAUDE.md) |
+| **Muse** | `.muse-plugin/plugin.json`, [MUSE.md](./MUSE.md) |
 | **Codex** | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` |
 | **OpenCode** | `opencode.json` |
 | **Grok** | `.grok-plugin/marketplace.json` |
