@@ -14,6 +14,18 @@ use crate::safety;
 pub const HANDLER_SENTINEL: &str = "\u{2}handler\u{2}";
 /// Sentinel prefix marking an attribute value as a JSX `key={expr}`.
 pub const KEY_SENTINEL: &str = "\u{2}key\u{2}";
+/// Sentinel prefix marking a JSX spread attribute `{...props}`; the rest of
+/// the value is the spread expression text.
+pub const SPREAD_SENTINEL: &str = "\u{2}spread\u{2}";
+/// Sentinel prefix marking a JSX `ref={expr}` attribute value.
+pub const REF_SENTINEL: &str = "\u{2}ref\u{2}";
+/// Sentinel prefix marking a conditional class attribute
+/// (`className={cond ? "a" : "b"}`); payload fields are separated by
+/// `\u{3}`: condition, then-class, else-class, original expression.
+pub const COND_CLASS_SENTINEL: &str = "\u{2}condclass\u{2}";
+/// Sentinel prefix marking a non-spread JSX attribute expression container
+/// (`<div {expr} />`), kept visible instead of dropped.
+pub const ATTR_EXPR_SENTINEL: &str = "\u{2}attrexpr\u{2}";
 
 pub fn convert_html(html: &str, target: HtmlTarget, component_name: &str) -> String {
     let nodes = parse_nodes(html);
@@ -70,6 +82,7 @@ pub fn convert_nodes_with_prelude(
     prelude: &[String],
 ) -> String {
     let component_name = sanitize_component_name(component_name);
+    let has_children = nodes.iter().any(node_has_children);
     let prelude_text = if prelude.is_empty() {
         String::new()
     } else {
@@ -91,8 +104,9 @@ pub fn convert_nodes_with_prelude(
             if inner.is_empty() {
                 inner.push_str("        // empty HTML input\n");
             }
+            let params = if has_children { "children: Element" } else { "" };
             format!(
-                "use dioxus::prelude::*;\n\n#[component]\npub fn {component_name}() -> Element {{\n{prelude_text}    rsx! {{\n{inner}    }}\n}}\n"
+                "use dioxus::prelude::*;\n\n#[component]\npub fn {component_name}({params}) -> Element {{\n{prelude_text}    rsx! {{\n{inner}    }}\n}}\n"
             )
         }
         HtmlTarget::LeptosView => {
@@ -103,8 +117,9 @@ pub fn convert_nodes_with_prelude(
             if inner.is_empty() {
                 inner.push_str("        // empty HTML input\n");
             }
+            let params = if has_children { "children: Children" } else { "" };
             format!(
-                "use leptos::prelude::*;\n\n#[component]\npub fn {component_name}() -> impl IntoView {{\n{prelude_text}    view! {{\n{inner}    }}\n}}\n"
+                "use leptos::prelude::*;\n\n#[component]\npub fn {component_name}({params}) -> impl IntoView {{\n{prelude_text}    view! {{\n{inner}    }}\n}}\n"
             )
         }
         HtmlTarget::YewHtml => {
@@ -115,10 +130,17 @@ pub fn convert_nodes_with_prelude(
             if inner.is_empty() {
                 inner.push_str("        // empty HTML input\n");
             }
-            format!(
-                "use yew::prelude::*;\n\n#[function_component({component_name})]\npub fn {fn_name}() -> Html {{\n{prelude_text}    html! {{\n{inner}    }}\n}}\n",
-                fn_name = to_snake_case(&component_name)
-            )
+            if has_children {
+                format!(
+                    "use yew::prelude::*;\n\n#[derive(Properties, PartialEq)]\npub struct {component_name}Props {{\n    #[prop_or_default]\n    pub children: Html,\n}}\n\n#[function_component({component_name})]\npub fn {fn_name}(props: &{component_name}Props) -> Html {{\n{prelude_text}    html! {{\n{inner}    }}\n}}\n",
+                    fn_name = to_snake_case(&component_name)
+                )
+            } else {
+                format!(
+                    "use yew::prelude::*;\n\n#[function_component({component_name})]\npub fn {fn_name}() -> Html {{\n{prelude_text}    html! {{\n{inner}    }}\n}}\n",
+                    fn_name = to_snake_case(&component_name)
+                )
+            }
         }
         HtmlTarget::None => {
             "// Target framework does not use HTML-like macro syntax.\n".to_string()
@@ -294,6 +316,42 @@ fn rust_condition(cond: &str) -> (String, Option<String>) {
     ("true".to_string(), Some(trimmed.to_string()))
 }
 
+fn node_has_children(node: &Node) -> bool {
+    match node {
+        Node::Children => true,
+        Node::Element { children, .. } => children.iter().any(node_has_children),
+        Node::Fragment(children) => children.iter().any(node_has_children),
+        Node::Conditional { then, else_, .. } => {
+            then.iter().any(node_has_children) || else_.iter().any(node_has_children)
+        }
+        Node::List { body, .. } => body.iter().any(node_has_children),
+        Node::Text(_) | Node::Comment(_) | Node::Expr(_) => false,
+    }
+}
+
+/// Parse a conditional-class sentinel payload into
+/// (rust condition, then class, else class) when the condition maps to
+/// simple Rust; None keeps the original expression as a TODO placeholder.
+fn cond_class_parts(payload: &str) -> Option<(String, String, String)> {
+    let mut fields = payload.split('\u{3}');
+    let cond = fields.next()?;
+    let then_class = fields.next()?;
+    let else_class = fields.next()?;
+    let (rust_cond, todo) = rust_condition(cond);
+    if todo.is_some() {
+        return None;
+    }
+    Some((
+        rust_cond,
+        then_class.to_string(),
+        else_class.to_string(),
+    ))
+}
+
+fn cond_class_original(payload: &str) -> &str {
+    payload.split('\u{3}').nth(3).unwrap_or(payload)
+}
+
 /// JS literal (string/number/bool) in Rust form.
 pub(crate) fn rust_literal(expr: &str) -> Option<String> {
     let trimmed = expr.trim();
@@ -463,6 +521,9 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
             let mapped = rust_member_expr(expr).unwrap_or_else(|| expr.clone());
             out.push_str(&format!("{pad}\"{}\"\n", format!("{{{mapped}}}")));
         }
+        Node::Children => {
+            out.push_str(&format!("{pad}{{children}}\n"));
+        }
         Node::Conditional { cond, then, else_ } => {
             let (rust_cond, todo) = rust_condition(cond);
             if let Some(original) = todo {
@@ -523,13 +584,57 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
             };
             out.push_str(&format!("{pad}{tag_ident} {{\n"));
             for (k, v) in attrs {
+                if let Some(spread) = v.as_deref().and_then(|val| val.strip_prefix(SPREAD_SENTINEL))
+                {
+                    out.push_str(&format!(
+                        "{pad}    // TODO port spread props: {{...{}}}\n",
+                        sanitize_comment(spread)
+                    ));
+                    continue;
+                }
+                if let Some(expr) =
+                    v.as_deref().and_then(|val| val.strip_prefix(ATTR_EXPR_SENTINEL))
+                {
+                    out.push_str(&format!(
+                        "{pad}    // TODO port attribute expression: {{{}}}\n",
+                        sanitize_comment(expr)
+                    ));
+                    continue;
+                }
                 if k == "ref" {
                     // Dioxus rsx has no ref attribute; surface it as a TODO.
-                    let val = v.clone().unwrap_or_default();
+                    let raw = v.clone().unwrap_or_default();
+                    let val = raw.strip_prefix(REF_SENTINEL).unwrap_or(&raw);
                     out.push_str(&format!(
-                        "{pad}    // TODO port ref manually: {}\n",
-                        sanitize_comment(&val)
+                        "{pad}    // TODO port ref manually (dioxus onmounted/use_signal): {}\n",
+                        sanitize_comment(val)
                     ));
+                    continue;
+                }
+                if let Some(payload) =
+                    v.as_deref().and_then(|val| val.strip_prefix(COND_CLASS_SENTINEL))
+                {
+                    match cond_class_parts(payload) {
+                        Some((rust_cond, then_class, else_class)) => {
+                            out.push_str(&format!(
+                                "{pad}    class: if {rust_cond} {{ \"{}\" }} else {{ \"{}\" }},\n",
+                                escape_dioxus_string(&then_class),
+                                escape_dioxus_string(&else_class)
+                            ));
+                        }
+                        None => {
+                            out.push_str(&format!(
+                                "{pad}    // TODO port conditional class: {}\n",
+                                sanitize_comment(cond_class_original(payload))
+                            ));
+                            out.push_str(&format!(
+                                "{pad}    class: \"{{{{rustport: {}}}}}\",\n",
+                                escape_dioxus_string(&sanitize_comment(
+                                    cond_class_original(payload)
+                                ))
+                            ));
+                        }
+                    }
                     continue;
                 }
                 if let Some(val) = v {
@@ -618,6 +723,12 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
             let mapped = rust_member_expr(expr).unwrap_or_else(|| expr.clone());
             out.push_str(&format!("{pad}{{ {mapped} }}\n"));
         }
+        Node::Children => match target {
+            XmlTarget::Leptos => out.push_str(&format!("{pad}{{children()}}\n")),
+            XmlTarget::Yew => {
+                out.push_str(&format!("{pad}{{ props.children.clone() }}\n"))
+            }
+        },
         Node::Conditional { cond, then, else_ } => {
             let (rust_cond, todo) = rust_condition(cond);
             if let Some(original) = todo {
@@ -748,11 +859,68 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
             let mut pre_comments: Vec<String> = Vec::new();
             let mut attr_str = String::new();
             for (k, v) in attrs {
-                if k == "ref" && target == XmlTarget::Leptos {
-                    pre_comments.push(format!(
-                        "TODO port ref manually (leptos node_ref): {}",
-                        v.clone().unwrap_or_default()
-                    ));
+                if let Some(spread) = v.as_deref().and_then(|val| val.strip_prefix(SPREAD_SENTINEL))
+                {
+                    pre_comments.push(format!("TODO port spread props: {{...{spread}}}"));
+                    continue;
+                }
+                if let Some(expr) =
+                    v.as_deref().and_then(|val| val.strip_prefix(ATTR_EXPR_SENTINEL))
+                {
+                    pre_comments.push(format!("TODO port attribute expression: {{{expr}}}"));
+                    continue;
+                }
+                if k == "ref" {
+                    let raw = v.clone().unwrap_or_default();
+                    let val = raw.strip_prefix(REF_SENTINEL).unwrap_or(&raw);
+                    match target {
+                        XmlTarget::Leptos => {
+                            pre_comments.push(format!(
+                                "TODO port ref manually (leptos node_ref): {val}"
+                            ));
+                        }
+                        XmlTarget::Yew => match rust_member_expr(val) {
+                            Some(mapped) => {
+                                attr_str.push_str(&format!(" ref={{{mapped}.clone()}}"));
+                            }
+                            None => {
+                                pre_comments.push(format!(
+                                    "TODO port ref manually (yew use_node_ref): {val}"
+                                ));
+                            }
+                        },
+                    }
+                    continue;
+                }
+                if let Some(payload) =
+                    v.as_deref().and_then(|val| val.strip_prefix(COND_CLASS_SENTINEL))
+                {
+                    match cond_class_parts(payload) {
+                        Some((rust_cond, then_class, else_class)) => match target {
+                            XmlTarget::Leptos => attr_str.push_str(&format!(
+                                " class=move || if {rust_cond} {{ \"{}\" }} else {{ \"{}\" }}",
+                                escape_rust_string(&then_class),
+                                escape_rust_string(&else_class)
+                            )),
+                            XmlTarget::Yew => attr_str.push_str(&format!(
+                                " class={{if {rust_cond} {{ \"{}\" }} else {{ \"{}\" }}}}",
+                                escape_rust_string(&then_class),
+                                escape_rust_string(&else_class)
+                            )),
+                        },
+                        None => {
+                            pre_comments.push(format!(
+                                "TODO port conditional class: {}",
+                                cond_class_original(payload)
+                            ));
+                            attr_str.push_str(&format!(
+                                " class=\"{{rustport: {}}}\"",
+                                escape_rust_string(&sanitize_comment(
+                                    cond_class_original(payload)
+                                ))
+                            ));
+                        }
+                    }
                     continue;
                 }
                 if let Some(val) = v {

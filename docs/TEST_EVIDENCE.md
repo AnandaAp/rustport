@@ -1,6 +1,6 @@
 # Test Evidence → Multi-Language Porting Matrix
 
-Verification output from running `cargo test` on **Linux (`x86_64`)** for `rustport` v0.1.2-beta01, covering library unit tests (`src/lib.rs`) and CLI integration suites ([tests/cli_instrumentation.rs](../tests/cli_instrumentation.rs), [tests/porting_matrix.rs](../tests/porting_matrix.rs), and [tests/fixture_corpus.rs](../tests/fixture_corpus.rs)).
+Verification output from running `cargo test` on **Linux (`x86_64`)** for `rustport` v0.1.2-beta02, covering library unit tests (`src/lib.rs`) and CLI integration suites ([tests/cli_instrumentation.rs](../tests/cli_instrumentation.rs), [tests/porting_matrix.rs](../tests/porting_matrix.rs), and [tests/fixture_corpus.rs](../tests/fixture_corpus.rs)).
 
 Every case runs three end-to-end steps against a temporary fixture under `target/rustport-matrix/` (cleaned up after each run; avoids macOS `/var/folders` hitting the `/var` safety block):
 
@@ -45,6 +45,8 @@ Every case runs three end-to-end steps against a temporary fixture under `target
 - Fixture corpus: PASS (6 hand-written project trees under `tests/fixtures/` scan with expected stacks; dry-run port accounts every HTML/JSX/SFC/CSS/asset file with zero skips and zero writes; one real port writes non-empty modules).
 - Converter fuzz: PASS (seeded LCG mutation, 2,400 cases each for JSX and SFC converters across dioxus/leptos/yew; no panic, output always produced).
 - Semantic JSX conversion: PASS (`useState` -> dioxus `use_signal` / leptos `signal` / yew `use_state`, DOM handlers -> target handler syntax with TODO body, `.map` -> dioxus `for` / leptos `For` with key closure / yew iterator `html!`, `&&`/ternary -> dioxus `if`/`else` / leptos `Show`+fallback / yew `if` expression, identifier children as expressions; complex conditions keep structure with a TODO and `true` placeholder).
+- Deep JSX expressions (beta02): PASS (`useEffect` -> dioxus `use_effect` / leptos `Effect::new` / yew `use_effect`+`use_effect_with` with body TODO and deps mapped or named, `useRef` -> dioxus `use_signal` placeholder / leptos `NodeRef` comment / yew `use_node_ref` with React type and initial value named, `{children}` -> target children prop + signature, spread props on DOM and components -> TODO naming the spread, conditional class ternary/`&&` -> target conditional class with complex conditions as TODO; per-pattern tests for all three targets, fuzz seeds extended with the new patterns).
+- Stable JSON schema (beta02): PASS (`schema_version: 1` first key on scan/port/doctor/frameworks JSON, manifest/state files, and MCP `structuredContent`; exact key-set snapshot test on the Vite React TS fixture for scan and port dry-run plus doctor/frameworks, so schema drift fails tests; fields/types/exit codes in [JSON_SCHEMA.md](JSON_SCHEMA.md)).
 - MCP server mode: PASS (stdio JSON-RPC `initialize`/`ping`/`tools/list`/`tools/call` for 7 tools, `structuredContent` for JSON results, malformed line -> `-32700`, unknown method -> `-32601`, notifications silent, `port` write refused without `dry_run: false` + `confirm: true`).
 
 ## Dogfood: Two Real Projects (v0.1.2-beta01)
@@ -93,16 +95,72 @@ Scoped down (honest limits, not fixed):
   signatures exist, but handler bodies, effects, and data flow are TODOs
   for the porter. No claim that generated code compiles unedited.
 
+## Dogfood Re-Run: Portfolio Project (v0.1.2-beta02)
+
+Same method as beta01: release binary, real port of the React/Vite
+portfolio project into a temp output (`--framework dioxus --copy-assets`,
+source read-only), then count placeholder lines in generated `.rs` files
+under `src/` with `grep -r`.
+
+- `rustport-expr` placeholder comments: 7 -> 6. The resolved one is
+  `{children}` in `ScrollReveal`, which now renders through a dioxus
+  `children: Element` prop. The remaining 6 are genuinely non-trivial
+  expressions (block-body `.map`, template-literal ternaries, optional
+  chaining).
+- Total placeholder/TODO lines (`TODO|rustport:|rustport-expr`): 63 -> 71.
+  The increase is surfacing, not regression: 6 `useEffect` bodies and 3
+  `useRef` declarations that beta01 dropped silently now appear as target
+  hook skeletons with TODO comments (+9), minus the resolved `{children}`
+  placeholder (-1).
+- Port accounting unchanged: 13 converted (2 HTML + 11 JSX), 9 copied
+  assets, 0 skipped with reason, not truncated.
+
+Scoped down (honest limits, not fixed):
+
+- Template-literal `className` with interpolated ternaries, style objects,
+  and chained/block-body `.map` expressions remain visible placeholders;
+  only plain ternary/`&&` string-literal classes map semantically.
+- Effect bodies, cleanup functions, custom hooks, and DOM ref wiring are
+  TODO comments on target hook skeletons, not translated logic. Value refs
+  (`useRef(0)`) get the same placeholder shape as DOM refs, with the
+  initial value named.
+- Generated components are still scaffolds; no claim that generated code
+  compiles unedited.
+
+## Publish Rehearsal (v0.1.2-beta02, no publish)
+
+Run on the committed tree (clean working tree), no publish performed:
+
+- `cargo publish --dry-run`: PASS (exit 0). Packaged 77 files, 500.3 KiB
+  (116.5 KiB compressed), verification build of the packaged crate
+  succeeded, upload aborted due to dry run as expected. No metadata
+  findings to fix.
+- `cargo package --list`: PASS (77 files). Includes `src/`, `tests/`
+  with fixtures, `README.md`, `LICENSE`, `CHANGELOG.md`, `AGENTS.md`,
+  `CONTEXT.md`, `llms.txt`, and agent plugin manifests. Excluded as
+  configured in `Cargo.toml`: `.github/**`, `_tools/**`, `assets/**`,
+  `docs/**` (so this file and `JSON_SCHEMA.md` are repo-only). No
+  `target/` or stray files in the package.
+- `cargo install --path . --root /tmp/rustport-install-test` (root removed
+  first): PASS. Installed binary reports `rustport v0.1.2-beta02` and
+  `scan --source tests/fixtures/vite-react-ts --json` returns
+  `schema_version: 1`, stacks React + Vite, 7 files, not truncated.
+- crates.io name check: `curl https://crates.io/api/v1/crates/rustport`
+  without a User-Agent returns HTTP 403 (crates.io API requires one);
+  with a User-Agent it returns HTTP 404, "crate `rustport` does not
+  exist", so the name is likely free at rehearsal time. Availability is
+  only guaranteed by actually publishing, which was not done.
+
 ## Raw `cargo test` Summary
 
 ```text
      Running unittests src/lib.rs
-running 92 tests
-test result: ok. 92 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+running 98 tests
+test result: ok. 98 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
 
      Running tests/cli_instrumentation.rs
-running 13 tests
-test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+running 14 tests
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
 
      Running tests/fixture_corpus.rs
 running 2 tests
@@ -113,7 +171,7 @@ running 4 tests
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
 ```
 
-*(Tests in `tests/cli_instrumentation.rs` cover `--version`/`--help`, invalid usage/limits, JSON `schema_version: 1`, stdin sanitization, symlink guards, bounded convert input, `doctor`, `completions`, MCP stdio protocol, and malicious project-name escaping.)*
+*(Tests in `tests/cli_instrumentation.rs` cover `--version`/`--help`, invalid usage/limits, JSON `schema_version: 1` exact key-set snapshots, stdin sanitization, symlink guards, bounded convert input, `doctor`, `completions`, MCP stdio protocol, and malicious project-name escaping.)*
 
 ## Reproduce Locally
 

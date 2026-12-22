@@ -211,7 +211,19 @@ fn tool_result(text: String, is_error: bool) -> Value {
         ])]),
     )];
     // structuredContent when the text is itself JSON (scan/port/etc.).
+    // Guarantee the stable schema marker: JSON objects without
+    // `schema_version` gain `"schema_version": 1` as the first key
+    // (see docs/JSON_SCHEMA.md).
     if let Ok(structured) = json::parse(&text) {
+        let structured = match structured {
+            Value::Object(mut fields)
+                if !fields.iter().any(|(k, _)| k == "schema_version") =>
+            {
+                fields.insert(0, ("schema_version".into(), Value::Number(1.0)));
+                Value::Object(fields)
+            }
+            other => other,
+        };
         pairs.push(("structuredContent".into(), structured));
     }
     pairs.push(("isError".into(), Value::Bool(is_error)));
@@ -531,6 +543,24 @@ mod tests {
             bad.get("result").unwrap().get("isError"),
             Some(&Value::Bool(true))
         );
+    }
+
+    #[test]
+    fn structured_content_carries_schema_version() {
+        let resp = call(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"frameworks","arguments":{}}}"#,
+        );
+        let structured = resp
+            .get("result")
+            .unwrap()
+            .get("structuredContent")
+            .expect("structuredContent present");
+        assert_eq!(
+            structured.get("schema_version"),
+            Some(&Value::Number(1.0)),
+            "{structured:?}"
+        );
+        assert!(structured.get("frameworks").is_some());
     }
 
     #[test]

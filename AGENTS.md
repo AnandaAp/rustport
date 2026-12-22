@@ -11,7 +11,7 @@ Pure-Rust, zero-dependency CLI for scanning and scaffolding Web & Desktop projec
 | [Cargo.toml](Cargo.toml) | Zero-dependency package manifest and release profile |
 | `src/` | All 15 Rust source files (`lib.rs` + `main.rs` + 13 core modules); see [CONTEXT.md](CONTEXT.md#modules) |
 | `tests/` | [porting_matrix.rs](tests/porting_matrix.rs) (12-stack matrix), [cli_instrumentation.rs](tests/cli_instrumentation.rs) (CLI flags, schema, symlink/injection guards), and [fixture_corpus.rs](tests/fixture_corpus.rs) with hand-written project trees under `tests/fixtures/` |
-| `docs/` | [TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md): recorded test matrix and raw `cargo test` output (linked from `README.md`) |
+| `docs/` | [TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md): recorded test matrix and raw `cargo test` output (linked from `README.md`); [JSON_SCHEMA.md](docs/JSON_SCHEMA.md): stable `schema_version: 1` JSON fields/types/exit codes |
 | `skills/` | [skills/rustport/SKILL.md](skills/rustport/SKILL.md): reusable agent skill for running `rustport` |
 | `_tools/` | [sync_check.py](_tools/sync_check.py): zero-dependency drift check for manifests, `src/`, frameworks, and `AGENTS.md` |
 | Plugin manifests | `plugin.json` (AGY), `gemini-extension.json` (Gemini), `opencode.json` (OpenCode), `.claude-plugin/`, `.muse-plugin/`, `.codex-plugin/`, `.agents/plugins/`, `.grok-plugin/`, `.kimi-plugin/`, `.cursor/rules/`, `.windsurf/rules/`, `.github/copilot-instructions.md` (all route back to `AGENTS.md`) |

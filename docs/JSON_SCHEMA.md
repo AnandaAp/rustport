@@ -1,0 +1,117 @@
+# JSON Schema -> Stable Machine-Readable Output (schema_version 1)
+
+Every JSON object `rustport` emits carries `"schema_version": 1` as its
+first key: `scan --json`, `port --json`, `doctor --json`,
+`frameworks --json`, `PORTING_MANIFEST.json`, `PORTING_STATE.json`, and MCP
+`structuredContent` (the parsed form of the same JSON text). Agents can
+pin to this version: within `schema_version: 1`, fields are only added,
+never removed, renamed, or retyped; a breaking change bumps the version.
+Exact top-level key sets (in order) are guarded by the
+`json_schema_key_sets_are_stable` snapshot test in
+[tests/cli_instrumentation.rs](../tests/cli_instrumentation.rs); changing a
+key set means updating that test and this document in the same change.
+
+Types below use JSON types. `string[]` is an array of strings, paths are
+relative to the source root with `/` separators unless noted.
+
+## scan --json
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | number | Always `1`. |
+| `root` | string | Canonical absolute source path (read-only). |
+| `project_name` | string | Source directory name. |
+| `detected_stacks` | string[] | Detected stacks, e.g. `React (Web)`. |
+| `recommended_frameworks` | string[] | Framework ids, best first. |
+| `total_files` | number | Files seen (after ignore rules). |
+| `total_bytes` | number | Sum of scanned file sizes. |
+| `skipped_symlinks` | number | Symlinks skipped during traversal. |
+| `skipped_dirs` | number | Ignored or unreadable directories skipped. |
+| `truncated` | boolean | Scan hit `--max-files`/`--max-bytes`; results may be incomplete. |
+| `by_extension` | object | Extension -> file count. |
+| `html_files` | string[] | HTML files found. |
+| `jsx_files` | string[] | `.jsx`/`.tsx` files found. |
+| `sfc_files` | string[] | `.vue`/`.svelte`/`.astro` files found. |
+| `css_files` | string[] | Stylesheets found. |
+| `asset_files` | string[] | Copyable assets (media, public data). |
+| `code_files_count` | number | Count of other code files (not listed here). |
+| `other_files` | string[] | Everything else (config, docs, lockfiles); nothing is dropped silently. |
+
+## port --json
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | number | Always `1`. |
+| `dry_run` | boolean | True when nothing was written. |
+| `files_only` | boolean | True for standalone `.rs` output mode. |
+| `framework` | string | Target framework id. |
+| `output_dir` | string | Output path as given/resolved. |
+| `detected_stacks` | string[] | Same as scan. |
+| `converted_html_count` | number | HTML files converted (or planned in dry-run). |
+| `converted_jsx_count` | number | JSX/TSX files converted (or planned). |
+| `converted_sfc_count` | number | SFC files converted (or planned). |
+| `copied_assets_count` | number | Assets copied (or planned with `--copy-assets`). |
+| `truncated` | boolean | Scan hit a cap; scaffold may be incomplete. |
+| `resumed` | boolean | `--resume` found and used `PORTING_STATE.json`. |
+| `already_done` | number | Modules converted in a previous run, left untouched. |
+| `retried` | number | Previously skipped files processed again. |
+| `newly_converted` | number | Modules converted (or planned) by this run. |
+| `written_files` | string[] | Files written, or planned in dry-run (relative to output). |
+| `skipped_files` | string[] | Files not written because they already exist (no `--force`). |
+| `skipped_with_reason` | object[] | `{path, reason}` for every scanned file not converted/copied; nothing is dropped silently. |
+
+## doctor --json
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | number | Always `1`. |
+| `version` | string | `rustport` version. |
+| `frameworks` | number | Framework catalog size. |
+| `ok` | boolean | True when every check passed. |
+| `checks` | object[] | `{name, passed, detail}` per guardrail check. |
+
+Exit code is `1` when `ok` is false, else `0`.
+
+## frameworks --json
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | number | Always `1`. |
+| `frameworks` | object[] | Catalog entries, see below. |
+
+Each entry: `id`, `name`, `category` (strings), `targets` (string[]),
+`description` (string), `pros`/`cons` (string[]), `best_for` (string),
+`maturity` (string), `auto_html_convert` (boolean).
+
+## PORTING_MANIFEST.json / PORTING_STATE.json
+
+Both carry `schema_version: 1` and `tool: "rustport"`. The manifest lists
+`source_root`, the full `framework` object (same shape as one
+`frameworks --json` entry), `detected_stacks`, and the scanned
+`html_files`/`jsx_files`/`sfc_files`/`css_files`/`asset_files` plus
+`code_files_pending_port`. The state file lists `framework` (id),
+`truncated`, `converted_modules`, `preexisting_modules`,
+`module_sources` (`{module, source}`), `styles`
+(`{source, copied_to, used_by}`), and `pending`
+(`{path, status, reason?}` with status `pending`, `skipped`, or
+`unclassified`). `--resume` validates the state file and refuses
+(exit `2`, state untouched) when `schema_version` is not `1`.
+
+## MCP structuredContent
+
+`rustport mcp` tool results include `structuredContent` whenever the tool
+text is a JSON object (scan, port, doctor, frameworks). It is the same
+object as the CLI JSON above, and `schema_version: 1` is guaranteed: an
+object without the marker gains it as the first key. Convert tools return
+Rust source text only, so they have no `structuredContent`.
+
+## Exit codes
+
+| Code | Meaning | Agent action |
+|---|---|---|
+| `0` | Success. | Parse JSON stdout and proceed. |
+| `1` | Runtime error (I/O failure, or `doctor` check failure). | Log stderr, check permissions/disk, stop. |
+| `2` | Usage error or safety block (traversal, system dir, source/output overlap, symlink root, oversize convert input, malformed resume state). | Do not bypass or retry blindly; fix arguments. |
+
+Errors go to stderr as plain text; JSON is only emitted on success, so a
+non-zero exit never carries a partial JSON object on stdout.

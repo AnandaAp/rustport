@@ -96,6 +96,98 @@ fn json_outputs_include_schema_version() {
     let _ = fs::remove_dir_all(&base);
 }
 
+fn json_keys(value: &rustport::json::Value) -> Vec<String> {
+    match value {
+        rustport::json::Value::Object(pairs) => {
+            pairs.iter().map(|(k, _)| k.clone()).collect()
+        }
+        other => panic!("expected JSON object, got {other:?}"),
+    }
+}
+
+fn parse_stdout_json(out: &Output) -> rustport::json::Value {
+    assert_eq!(out.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    rustport::json::parse(&String::from_utf8_lossy(&out.stdout)).expect("valid JSON stdout")
+}
+
+/// Snapshot-style schema guard (docs/JSON_SCHEMA.md): exact top-level key
+/// sets, in order, for scan/port/doctor/frameworks JSON on a fixture.
+/// Adding, removing, or reordering a field must update the doc and this
+/// test in the same change.
+#[test]
+fn json_schema_key_sets_are_stable() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vite-react-ts");
+    let fixture = fixture.to_str().unwrap();
+
+    let scan = parse_stdout_json(&run(&["scan", "--source", fixture, "--json"]));
+    assert_eq!(
+        json_keys(&scan),
+        [
+            "schema_version", "root", "project_name", "detected_stacks",
+            "recommended_frameworks", "total_files", "total_bytes",
+            "skipped_symlinks", "skipped_dirs", "truncated", "by_extension",
+            "html_files", "jsx_files", "sfc_files", "css_files", "asset_files",
+            "code_files_count", "other_files",
+        ]
+    );
+    assert_eq!(scan.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+
+    let base = temp_root("schema_keys");
+    let out_dir = base.join("ported");
+    let port = parse_stdout_json(&run(&[
+        "port",
+        "--source",
+        fixture,
+        "--output",
+        out_dir.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--dry-run",
+        "--json",
+    ]));
+    assert_eq!(
+        json_keys(&port),
+        [
+            "schema_version", "dry_run", "files_only", "framework", "output_dir",
+            "detected_stacks", "converted_html_count", "converted_jsx_count",
+            "converted_sfc_count", "copied_assets_count", "truncated", "resumed",
+            "already_done", "retried", "newly_converted", "written_files",
+            "skipped_files", "skipped_with_reason",
+        ]
+    );
+    assert_eq!(port.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+    assert_eq!(port.get("dry_run"), Some(&rustport::json::Value::Bool(true)));
+    assert!(!out_dir.exists(), "dry-run must not write");
+    let _ = fs::remove_dir_all(&base);
+
+    let doctor = parse_stdout_json(&run(&["doctor", "--json"]));
+    assert_eq!(
+        json_keys(&doctor),
+        ["schema_version", "version", "frameworks", "ok", "checks"]
+    );
+    if let Some(rustport::json::Value::Array(checks)) = doctor.get("checks") {
+        assert!(!checks.is_empty());
+        assert_eq!(json_keys(&checks[0]), ["name", "passed", "detail"]);
+    } else {
+        panic!("doctor checks array missing");
+    }
+
+    let frameworks = parse_stdout_json(&run(&["frameworks", "--json"]));
+    assert_eq!(json_keys(&frameworks), ["schema_version", "frameworks"]);
+    if let Some(rustport::json::Value::Array(items)) = frameworks.get("frameworks") {
+        assert_eq!(items.len(), 8);
+        assert_eq!(
+            json_keys(&items[0]),
+            [
+                "id", "name", "category", "targets", "description", "pros", "cons",
+                "best_for", "maturity", "auto_html_convert",
+            ]
+        );
+    } else {
+        panic!("frameworks array missing");
+    }
+}
+
 #[test]
 fn convert_html_reads_from_stdin_and_sanitizes_component() {
     let mut child = Command::new(bin())
@@ -416,6 +508,11 @@ fn mcp_stdio_initialize_tools_and_malformed_line() {
             .unwrap()
             .to_json()
             .contains("React"),
+        "{structured:?}"
+    );
+    assert_eq!(
+        structured.get("schema_version"),
+        Some(&rustport::json::Value::Number(1.0)),
         "{structured:?}"
     );
     assert!(lines[3].contains("-32700"), "{}", lines[3]);

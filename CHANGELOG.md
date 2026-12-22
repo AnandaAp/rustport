@@ -4,6 +4,33 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2-beta02] - 2026-12-22
+
+### Added
+
+- Deep JSX expression conversion for `dioxus`/`leptos`/`yew`: `useEffect`
+  becomes dioxus `use_effect`, leptos `Effect::new`, or yew
+  `use_effect`/`use_effect_with` (simple identifier deps mapped, other deps
+  named in a comment) with non-trivial bodies carried as TODO comments;
+  `useRef` becomes an honest typed placeholder per target (dioxus
+  `use_signal`, leptos `NodeRef` comment, yew `use_node_ref`) naming the
+  React type and initial value; `{children}`/`{props.children}` renders
+  through the target children prop with a matching component signature;
+  spread props (`{...props}`) on DOM elements and components become visible
+  TODO placeholders naming the spread; simple conditional classes
+  (`className={cond ? "a" : "b"}`, `cond && "a"`) become target conditional
+  class expressions, with complex conditions kept as TODO placeholders.
+  Nothing is dropped silently: previously invisible `useEffect`/`useRef`
+  logic now surfaces in generated code.
+- Stable JSON schema: every JSON object (`scan`, `port`, `doctor`,
+  `frameworks`, `PORTING_MANIFEST.json`, `PORTING_STATE.json`, MCP
+  `structuredContent`) carries `"schema_version": 1` as its first key,
+  documented in `docs/JSON_SCHEMA.md` (fields, types, exit codes) and
+  guarded by exact key-set snapshot tests so schema drift fails tests.
+- Publish rehearsal (no publish): `cargo publish --dry-run`,
+  `cargo package --list`, local `cargo install --path .` smoke test, and a
+  crates.io name-availability check, recorded in `docs/TEST_EVIDENCE.md`.
+
 ## [0.1.2-beta01] - 2026-12-22
 
 ### Added

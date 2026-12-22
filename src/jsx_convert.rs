@@ -4,9 +4,10 @@
 //! It finds JSX returned from components or assigned to variables, builds the
 //! shared [`Node`] tree, and renders through `html_convert`. JavaScript
 //! expressions are never evaluated. Common patterns are mapped semantically
-//! (`useState`, event handlers, `.map` lists, `&&`/ternary conditionals,
-//! identifier children); anything else becomes a clearly-marked placeholder
-//! so a human or agent ports the logic separately.
+//! (`useState`, `useEffect`, `useRef`, event handlers, `.map` lists,
+//! `&&`/ternary conditionals, `{children}`, spread props, conditional
+//! classes, identifier children); anything else becomes a clearly-marked
+//! placeholder so a human or agent ports the logic separately.
 
 use crate::frameworks::HtmlTarget;
 use crate::html_convert;
@@ -18,7 +19,7 @@ const MAX_PLACEHOLDER_CHARS: usize = 80;
 /// Convert JSX/TSX source into a Rust component for `target`.
 pub fn convert_jsx(source: &str, target: HtmlTarget, component_name: &str) -> String {
     let roots = extract_jsx_roots(source);
-    let prelude = extract_use_state_prelude(source, target);
+    let prelude = extract_hook_prelude(source, target);
     if roots.is_empty() {
         let note = vec![Node::Comment(
             "no JSX found in source; port this component manually".to_string(),
@@ -407,13 +408,29 @@ impl<'a> JsxParser<'a> {
                 break;
             }
             if self.peek() == Some('{') {
-                // Spread attribute {...props}
+                // Spread attribute {...props} (or a stray expression
+                // container): keep it visible as a TODO, never drop it.
                 let expr = self.capture_expr()?;
                 let trimmed = expr.trim();
                 if let Some(rest) = trimmed.strip_prefix("...") {
                     attrs.push((
                         "data-rustport-spread".to_string(),
-                        Some(placeholder(rest)),
+                        Some(format!(
+                            "{}{}",
+                            html_convert::SPREAD_SENTINEL,
+                            collapse_expr(rest)
+                        )),
+                    ));
+                } else if !trimmed.is_empty()
+                    && !(trimmed.starts_with("/*") && trimmed.ends_with("*/"))
+                {
+                    attrs.push((
+                        "data-rustport-attr-expr".to_string(),
+                        Some(format!(
+                            "{}{}",
+                            html_convert::ATTR_EXPR_SENTINEL,
+                            collapse_expr(trimmed)
+                        )),
                     ));
                 }
                 continue;
@@ -441,7 +458,11 @@ impl<'a> JsxParser<'a> {
                     }
                     Some('{') => {
                         let expr = self.capture_expr()?;
-                        Some(attr_expr_value_for(&raw_name, &expr))
+                        Some(attr_expr_value_for(
+                            &raw_name,
+                            &expr,
+                            tag.chars().next().is_some_and(|c| c.is_ascii_uppercase()),
+                        ))
                     }
                     _ => return None,
                 }
@@ -717,12 +738,21 @@ fn attr_expr_value(expr: &str) -> String {
     placeholder(expr)
 }
 
-/// Attribute expression value, with semantic sentinels for `key={...}` and
-/// event handlers `onClick={...}` so renderers can emit target syntax.
-fn attr_expr_value_for(raw_name: &str, expr: &str) -> String {
+/// Attribute expression value, with semantic sentinels for `key={...}`,
+/// `ref={...}`, conditional classes, and event handlers `onClick={...}`
+/// so renderers can emit target syntax.
+fn attr_expr_value_for(raw_name: &str, expr: &str, is_component: bool) -> String {
     let trimmed = expr.trim();
     if raw_name == "key" {
         return format!("{}{}", html_convert::KEY_SENTINEL, collapse_expr(trimmed));
+    }
+    if raw_name == "ref" {
+        return format!("{}{}", html_convert::REF_SENTINEL, collapse_expr(trimmed));
+    }
+    if !is_component && matches!(raw_name, "className" | "class") {
+        if let Some(payload) = conditional_class_payload(trimmed) {
+            return format!("{}{}", html_convert::COND_CLASS_SENTINEL, payload);
+        }
     }
     let is_handler_name = raw_name.len() > 2
         && raw_name.starts_with("on")
@@ -738,6 +768,91 @@ fn attr_expr_value_for(raw_name: &str, expr: &str) -> String {
         );
     }
     attr_expr_value(expr)
+}
+
+/// Split `cond ? then : else` at the top level, accounting for nested
+/// ternaries. None when the expression is not a ternary.
+fn ternary_parts(expr: &str) -> Option<(String, String, String)> {
+    let chars: Vec<char> = expr.chars().collect();
+    let q_idx = find_top_level(&chars, "?")?;
+    let mut depth = 0isize;
+    let mut nested_q = 0isize;
+    let mut pos = q_idx + 1;
+    let mut colon_idx = None;
+    while pos < chars.len() {
+        match chars[pos] {
+            '\'' | '"' => {
+                pos = skip_quoted(&chars, pos, chars[pos]);
+                continue;
+            }
+            '`' => {
+                pos = skip_template(&chars, pos);
+                continue;
+            }
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '?' if depth == 0 && !matches!(chars.get(pos + 1), Some('.') | Some('?')) => {
+                nested_q += 1;
+            }
+            ':' if depth == 0 => {
+                if nested_q == 0 {
+                    colon_idx = Some(pos);
+                    break;
+                }
+                nested_q -= 1;
+            }
+            _ => {}
+        }
+        pos += 1;
+    }
+    let colon_idx = colon_idx?;
+    Some((
+        slice_str(&chars, 0, q_idx).trim().to_string(),
+        slice_str(&chars, q_idx + 1, colon_idx).trim().to_string(),
+        slice_str(&chars, colon_idx + 1, chars.len())
+            .trim()
+            .to_string(),
+    ))
+}
+
+/// `cond ? "a" : "b"` / `cond && "a"` class expressions as a sentinel
+/// payload (condition, then-class, else-class, original). Branches must be
+/// plain string literals; anything else stays a visible placeholder.
+fn conditional_class_payload(expr: &str) -> Option<String> {
+    let clean = |s: &str| s.chars().filter(|c| (*c as u32) >= 0x20).collect::<String>();
+    if let Some((cond, then, else_)) = ternary_parts(strip_outer_parens(expr)) {
+        let then_class = string_literal(&then)?;
+        let else_class = string_literal(&else_)?;
+        return Some(format!(
+            "{}\u{3}{}\u{3}{}\u{3}{}",
+            clean(&cond),
+            clean(&then_class),
+            clean(&else_class),
+            collapse_expr_cap(expr, 160)
+        ));
+    }
+    // cond && "a": split at the last top-level && whose right side is a
+    // string literal (chained conditions keep the whole left side).
+    let chars: Vec<char> = expr.chars().collect();
+    let mut positions = Vec::new();
+    let mut search_from = 0usize;
+    while let Some(rel) = find_top_level(&chars[search_from..], "&&") {
+        positions.push(search_from + rel);
+        search_from += rel + 2;
+    }
+    for idx in positions.iter().rev() {
+        let cond = slice_str(&chars, 0, *idx);
+        let branch = slice_str(&chars, idx + 2, chars.len());
+        if let Some(class) = string_literal(branch.trim()) {
+            return Some(format!(
+                "{}\u{3}{}\u{3}\u{3}{}",
+                clean(cond.trim()),
+                clean(&class),
+                collapse_expr_cap(expr, 160)
+            ));
+        }
+    }
+    None
 }
 
 fn expr_child_node(expr: &str) -> Option<Node> {
@@ -764,9 +879,13 @@ fn expr_child_node(expr: &str) -> Option<Node> {
     if let Some(node) = conditional_expr_node(trimmed) {
         return Some(node);
     }
-    // Simple identifier/member children render as target expressions;
-    // `children` stays a placeholder (it is a prop, not a value).
-    if trimmed != "children" && html_convert::rust_member_expr(trimmed).is_some() {
+    // {children} / {props.children} render through the target children
+    // prop; the component signature gains a children parameter.
+    if matches!(trimmed, "children" | "props.children") {
+        return Some(Node::Children);
+    }
+    // Simple identifier/member children render as target expressions.
+    if html_convert::rust_member_expr(trimmed).is_some() {
         return Some(Node::Expr(trimmed.to_string()));
     }
     Some(Node::Comment(format!(
@@ -821,6 +940,11 @@ fn find_top_level(chars: &[char], needle: &str) -> Option<usize> {
 }
 
 fn slice_str(chars: &[char], start: usize, end: usize) -> String {
+    let start = start.min(chars.len());
+    let end = end.min(chars.len());
+    if start >= end {
+        return String::new();
+    }
     chars[start..end].iter().collect()
 }
 
@@ -1035,12 +1159,393 @@ fn conditional_expr_node(expr: &str) -> Option<Node> {
     })
 }
 
+/// All converted hook declarations (`useState`, `useEffect`, `useRef`) in
+/// source order, rendered as target prelude lines before the markup macro.
+fn extract_hook_prelude(source: &str, target: HtmlTarget) -> Vec<String> {
+    let mut positioned: Vec<(usize, String)> = Vec::new();
+    for (pos, line) in extract_use_state_prelude(source, target) {
+        positioned.push((pos, line));
+    }
+    positioned.extend(extract_use_effect_prelude(source, target));
+    positioned.extend(extract_use_ref_prelude(source, target));
+    positioned.sort_by_key(|(pos, _)| *pos);
+    positioned.into_iter().map(|(_, line)| line).collect()
+}
+
+/// One `name<generic>(args)` hook call site found outside strings/comments.
+struct HookCall {
+    pos: usize,
+    generic: Option<String>,
+    args: String,
+}
+
+/// Find every `name(...)` / `React.name<T>(...)` call, skipping strings,
+/// templates, and comments. Import lists (`{ useEffect }`) and function
+/// declarations (`function useEffect(`) are not calls.
+fn scan_hook_calls(source: &str, name: &str) -> Vec<HookCall> {
+    let chars: Vec<char> = source.chars().collect();
+    let name_chars: Vec<char> = name.chars().collect();
+    let mut calls = Vec::new();
+    let mut pos = 0usize;
+    while pos < chars.len() && calls.len() < 64 {
+        match chars[pos] {
+            '\'' | '"' => {
+                pos = skip_quoted(&chars, pos, chars[pos]);
+                continue;
+            }
+            '`' => {
+                pos = skip_template(&chars, pos);
+                continue;
+            }
+            '/' if chars.get(pos + 1) == Some(&'/') => {
+                while pos < chars.len() && chars[pos] != '\n' {
+                    pos += 1;
+                }
+                continue;
+            }
+            '/' if chars.get(pos + 1) == Some(&'*') => {
+                pos = skip_block_comment(&chars, pos);
+                continue;
+            }
+            _ => {}
+        }
+        if !chars[pos..].starts_with(&name_chars) {
+            pos += 1;
+            continue;
+        }
+        let before_ok = pos == 0
+            || !(chars[pos - 1].is_ascii_alphanumeric() || chars[pos - 1] == '_');
+        let after = pos + name_chars.len();
+        let after_ok = chars
+            .get(after)
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == '_'));
+        if !before_ok || !after_ok {
+            pos += 1;
+            continue;
+        }
+        // `function useEffect(` declares a hook; it is not a call site.
+        let before: String = chars[..pos].iter().collect();
+        if before.trim_end().ends_with("function") {
+            pos = after;
+            continue;
+        }
+        let mut p = after;
+        while chars.get(p).is_some_and(|c| c.is_whitespace()) {
+            p += 1;
+        }
+        let mut generic = None;
+        if chars.get(p) == Some(&'<') {
+            let start = p;
+            let mut depth = 0isize;
+            while p < chars.len() {
+                match chars[p] {
+                    '<' => depth += 1,
+                    '>' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            p += 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                p += 1;
+            }
+            generic = Some(slice_str(&chars, start + 1, p.saturating_sub(1)));
+            while chars.get(p).is_some_and(|c| c.is_whitespace()) {
+                p += 1;
+            }
+        }
+        if chars.get(p) != Some(&'(') {
+            pos = after;
+            continue;
+        }
+        let Some((args, end)) = capture_balanced(&chars, p, '(', ')') else {
+            break;
+        };
+        calls.push(HookCall {
+            pos,
+            generic,
+            args,
+        });
+        pos = end;
+    }
+    calls
+}
+
+/// Split call arguments at top-level commas (nesting/string/comment aware).
+fn split_top_level_commas(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut parts = Vec::new();
+    let mut depth = 0isize;
+    let mut start = 0usize;
+    let mut pos = 0usize;
+    while pos < chars.len() {
+        match chars[pos] {
+            '\'' | '"' => {
+                pos = skip_quoted(&chars, pos, chars[pos]);
+                continue;
+            }
+            '`' => {
+                pos = skip_template(&chars, pos);
+                continue;
+            }
+            '/' if chars.get(pos + 1) == Some(&'/') => {
+                while pos < chars.len() && chars[pos] != '\n' {
+                    pos += 1;
+                }
+                continue;
+            }
+            '/' if chars.get(pos + 1) == Some(&'*') => {
+                pos = skip_block_comment(&chars, pos);
+                continue;
+            }
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(slice_str(&chars, start, pos));
+                start = pos + 1;
+            }
+            _ => {}
+        }
+        pos += 1;
+    }
+    parts.push(slice_str(&chars, start, chars.len()));
+    parts
+}
+
+/// Variable assigned from a hook call: `const inputRef = useRef(...)`.
+fn assignment_before(source: &str, hook_pos: usize) -> Option<String> {
+    let chars: Vec<char> = source.chars().collect();
+    let mut end = hook_pos.min(chars.len());
+    if end > 0 && chars[end - 1] == '.' {
+        end -= 1;
+        while end > 0 && (chars[end - 1].is_ascii_alphanumeric() || chars[end - 1] == '_') {
+            end -= 1;
+        }
+    }
+    let before: String = chars[..end].iter().collect();
+    let before = before.trim_end().strip_suffix('=')?.trim_end();
+    if before.ends_with(['=', '<', '>', '!']) {
+        return None;
+    }
+    let ident: String = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let first = ident.chars().next()?;
+    if first.is_ascii_alphabetic() || first == '_' || first == '$' {
+        Some(ident)
+    } else {
+        None
+    }
+}
+
+/// Effect callback body text: arrow block/expression, function body, or the
+/// callback reference itself. Empty means a trivial no-op effect.
+fn effect_body(callback: &str) -> String {
+    let trimmed = callback.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if let Some(arrow) = find_top_level(&chars, "=>") {
+        let body = slice_str(&chars, arrow + 2, chars.len());
+        let body = body.trim();
+        if let Some(block) = body.strip_prefix('{').and_then(|b| b.strip_suffix('}')) {
+            return block.trim().to_string();
+        }
+        return body.to_string();
+    }
+    if trimmed.starts_with("function") {
+        if let Some(open) = trimmed.find('{') {
+            if let Some(block) = trimmed[open + 1..].strip_suffix('}') {
+                return block.trim().to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+/// `useEffect(fn, deps)` -> dioxus `use_effect`, leptos `Effect::new`, yew
+/// `use_effect`/`use_effect_with`. A non-trivial body is carried verbatim
+/// (collapsed) in a TODO comment; deps are mapped for yew when they are
+/// simple identifiers and named in a comment otherwise. Nothing is dropped.
+fn extract_use_effect_prelude(source: &str, target: HtmlTarget) -> Vec<(usize, String)> {
+    let mut lines = Vec::new();
+    for call in scan_hook_calls(source, "useEffect") {
+        let args = split_top_level_commas(&call.args);
+        let callback = args.first().map(|s| s.trim()).unwrap_or("");
+        let deps = args.get(1).map(|s| s.trim().to_string());
+        let body = effect_body(callback);
+        let todo = if body.trim_matches(';').trim().is_empty() {
+            String::new()
+        } else {
+            format!(
+                " /* TODO port useEffect body: {} */ ",
+                collapse_expr_cap(&body, 200).replace("*/", "* /")
+            )
+        };
+        let deps_note = match deps.as_deref() {
+            None => None,
+            Some("[]") => Some("// useEffect deps: [] (run once on mount)".to_string()),
+            Some(other) => Some(format!(
+                "// useEffect deps: {}",
+                collapse_expr_cap(other, 120)
+            )),
+        };
+        match target {
+            HtmlTarget::DioxusRsx => {
+                if let Some(note) = &deps_note {
+                    lines.push((
+                        call.pos,
+                        format!("{note} (dioxus tracks signals read inside)"),
+                    ));
+                }
+                lines.push((call.pos, format!("use_effect(move || {{{todo}}});")));
+            }
+            HtmlTarget::LeptosView => {
+                if let Some(note) = &deps_note {
+                    lines.push((
+                        call.pos,
+                        format!("{note} (leptos tracks signals read inside)"),
+                    ));
+                }
+                lines.push((call.pos, format!("Effect::new(move |_| {{{todo}}});")));
+            }
+            HtmlTarget::YewHtml => match deps.as_deref() {
+                None => {
+                    lines.push((call.pos, format!("use_effect(move || {{{todo}}});")));
+                }
+                Some("[]") => {
+                    lines.push((
+                        call.pos,
+                        format!("use_effect_with((), move |_| {{{todo}}});"),
+                    ));
+                }
+                Some(other) => {
+                    let inner = other
+                        .strip_prefix('[')
+                        .and_then(|d| d.strip_suffix(']'))
+                        .unwrap_or("");
+                    let idents: Vec<String> = split_top_level_commas(inner)
+                        .iter()
+                        .filter_map(|d| html_convert::rust_member_expr(d.trim()))
+                        .collect();
+                    let total = split_top_level_commas(inner)
+                        .iter()
+                        .filter(|d| !d.trim().is_empty())
+                        .count();
+                    if !idents.is_empty() && idents.len() == total {
+                        let dep_expr = if idents.len() == 1 {
+                            format!("{}.clone()", idents[0])
+                        } else {
+                            format!(
+                                "({})",
+                                idents
+                                    .iter()
+                                    .map(|i| format!("{i}.clone()"))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        };
+                        lines.push((
+                            call.pos,
+                            format!("use_effect_with({dep_expr}, move |_| {{{todo}}});"),
+                        ));
+                    } else {
+                        if let Some(note) = &deps_note {
+                            lines.push((
+                                call.pos,
+                                format!("{note} (TODO map deps to use_effect_with argument)"),
+                            ));
+                        }
+                        lines.push((
+                            call.pos,
+                            format!("use_effect_with((), move |_| {{{todo}}});"),
+                        ));
+                    }
+                }
+            },
+            HtmlTarget::None => {}
+        }
+    }
+    lines
+}
+
+/// `const x = useRef<T>(init)` -> honest typed placeholder per target:
+/// dioxus `use_signal` (no DOM ref in rsx), leptos `NodeRef` comment with a
+/// typed placeholder, yew `use_node_ref`. The React type and initial value
+/// are named in the comment so nothing is dropped silently.
+fn extract_use_ref_prelude(source: &str, target: HtmlTarget) -> Vec<(usize, String)> {
+    let mut lines = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for call in scan_hook_calls(source, "useRef") {
+        let init = call.args.trim();
+        let init_note = if init.is_empty() {
+            "no initial value".to_string()
+        } else {
+            format!("initial: {}", collapse_expr_cap(init, 80))
+        };
+        let type_note = match &call.generic {
+            Some(generic) if !generic.trim().is_empty() => {
+                format!(", React type: {}", collapse_expr_cap(generic, 80))
+            }
+            _ => String::new(),
+        };
+        let Some(var) = assignment_before(source, call.pos) else {
+            lines.push((
+                call.pos,
+                format!("// TODO port useRef without assignment ({init_note}{type_note})"),
+            ));
+            continue;
+        };
+        let var_snake = html_convert::to_snake_case(&var);
+        if seen.contains(&var_snake) {
+            continue;
+        }
+        seen.push(var_snake.clone());
+        match target {
+            HtmlTarget::DioxusRsx => lines.push((
+                call.pos,
+                format!(
+                    "let {var_snake} = use_signal(|| None::<()>); // TODO port useRef: dioxus rsx has no DOM ref, wire onmounted/web-sys instead ({init_note}{type_note})"
+                ),
+            )),
+            HtmlTarget::LeptosView => lines.push((
+                call.pos,
+                format!(
+                    "let {var_snake}: Option<()> = None; // TODO port useRef: replace with NodeRef::<leptos::html::AnyElement>::new() and node_ref={var_snake} ({init_note}{type_note})"
+                ),
+            )),
+            HtmlTarget::YewHtml => {
+                if matches!(init, "" | "null" | "undefined") {
+                    lines.push((
+                        call.pos,
+                        format!("let {var_snake} = use_node_ref(); // useRef ({init_note}{type_note})"),
+                    ));
+                } else {
+                    lines.push((
+                        call.pos,
+                        format!(
+                            "let {var_snake} = use_node_ref(); // TODO port useRef value ref, use_node_ref is a DOM ref ({init_note}{type_note})"
+                        ),
+                    ));
+                }
+            }
+            HtmlTarget::None => {}
+        }
+    }
+    lines
+}
+
 /// Extract `const [x, setX] = useState(init)` declarations and render them
 /// as target state declarations. Simple inits carry over verbatim; complex
 /// inits become a TODO comment plus a unit placeholder.
-fn extract_use_state_prelude(source: &str, target: HtmlTarget) -> Vec<String> {
+fn extract_use_state_prelude(source: &str, target: HtmlTarget) -> Vec<(usize, String)> {
     let chars: Vec<char> = source.chars().collect();
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines: Vec<(usize, String)> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     let mut pos = 0usize;
     while pos < chars.len() && seen.len() < 64 {
@@ -1080,6 +1585,7 @@ fn extract_use_state_prelude(source: &str, target: HtmlTarget) -> Vec<String> {
             pos += 1;
             continue;
         }
+        let hook_pos = pos;
         // Destructure pattern before: `const [x, setX] =` (allow React. prefix).
         let Some((var, setter)) = destructure_before(&chars, pos) else {
             pos = after;
@@ -1138,30 +1644,30 @@ fn extract_use_state_prelude(source: &str, target: HtmlTarget) -> Vec<String> {
         let init_expr = match &simple_init {
             Some(expr) => expr.clone(),
             None => {
-                lines.push(format!(
+                lines.push((hook_pos, format!(
                     "// TODO port useState initializer for {var_snake}: {}",
                     collapse_expr_cap(init_trimmed, 120)
-                ));
+                )));
                 "()".to_string()
             }
         };
         match target {
             HtmlTarget::DioxusRsx => {
-                lines.push(format!("let mut {var_snake} = use_signal(|| {init_expr});"));
-                lines.push(format!(
+                lines.push((hook_pos, format!("let mut {var_snake} = use_signal(|| {init_expr});")));
+                lines.push((hook_pos, format!(
                     "// setter {setter_snake}: assign via {var_snake}.set(value)"
-                ));
+                )));
             }
             HtmlTarget::LeptosView => {
-                lines.push(format!(
+                lines.push((hook_pos, format!(
                     "let ({var_snake}, {setter_snake}) = signal({init_expr});"
-                ));
+                )));
             }
             HtmlTarget::YewHtml => {
-                lines.push(format!("let {var_snake} = use_state(|| {init_expr});"));
-                lines.push(format!(
+                lines.push((hook_pos, format!("let {var_snake} = use_state(|| {init_expr});")));
+                lines.push((hook_pos, format!(
                     "// setter {setter_snake}: assign via {var_snake}.set(value)"
-                ));
+                )));
             }
             HtmlTarget::None => {}
         }
@@ -1344,7 +1850,7 @@ mod tests {
     fn expression_attrs_and_spread_become_placeholders() {
         let src = "export const A = () => <button onClick={() => go()} {...props} style={{ color: 'red' }}>Go</button>;";
         let out = convert_jsx(src, HtmlTarget::LeptosView, "A");
-        assert!(out.contains("data-rustport-spread=\"{rustport: props}\""), "{out}");
+        assert!(out.contains("// TODO port spread props: {...props}"), "{out}");
         assert!(out.contains("rustport:"), "{out}");
         assert!(out.contains("on:click=move |_|"), "{out}");
         assert!(out.contains("TODO port handler: () => go()"), "{out}");
@@ -1541,6 +2047,133 @@ mod tests {
     }
 
     #[test]
+    fn use_effect_maps_per_target_with_body_todo() {
+        let src = "export function App() { const [count, setCount] = useState(0); useEffect(() => { document.title = String(count); return () => cleanup(); }, [count]); return <p>{count}</p>; }";
+        let dioxus = convert_jsx(src, HtmlTarget::DioxusRsx, "App");
+        assert!(dioxus.contains("use_effect(move || { /* TODO port useEffect body:"), "{dioxus}");
+        assert!(dioxus.contains("document.title = String(count)"), "{dioxus}");
+        assert!(dioxus.contains("// useEffect deps: [count]"), "{dioxus}");
+        let leptos = convert_jsx(src, HtmlTarget::LeptosView, "App");
+        assert!(leptos.contains("Effect::new(move |_| { /* TODO port useEffect body:"), "{leptos}");
+        assert!(leptos.contains("// useEffect deps: [count]"), "{leptos}");
+        let yew = convert_jsx(src, HtmlTarget::YewHtml, "App");
+        assert!(yew.contains("use_effect_with(count.clone(), move |_| { /* TODO port useEffect body:"), "{yew}");
+        // Mount-only and deps-free forms, named callback, trivial body.
+        let mount = "const A = () => { React.useEffect(loadData, []); useEffect(() => {}); useEffect(() => { tick(); }); return <p>x</p>; };";
+        let yew = convert_jsx(mount, HtmlTarget::YewHtml, "A");
+        assert!(yew.contains("use_effect_with((), move |_| { /* TODO port useEffect body: loadData */ });"), "{yew}");
+        assert!(yew.contains("use_effect(move || {});"), "{yew}");
+        assert!(yew.contains("use_effect(move || { /* TODO port useEffect body: tick(); */ });"), "{yew}");
+        let dioxus = convert_jsx(mount, HtmlTarget::DioxusRsx, "A");
+        assert!(dioxus.contains("// useEffect deps: [] (run once on mount)"), "{dioxus}");
+        // Import lists and strings are not call sites.
+        let imports = "import { useEffect, useRef } from 'react'; const s = \"useEffect(() => evil())\"; const A = () => <p>ok</p>;";
+        let out = convert_jsx(imports, HtmlTarget::DioxusRsx, "A");
+        assert!(!out.contains("use_effect"), "{out}");
+        assert!(!out.contains("evil"), "{out}");
+    }
+
+    #[test]
+    fn use_ref_maps_per_target_with_typed_placeholder() {
+        let src = "export function Form() { const inputRef = useRef<HTMLInputElement>(null); return <input ref={inputRef} />; }";
+        let dioxus = convert_jsx(src, HtmlTarget::DioxusRsx, "Form");
+        assert!(dioxus.contains("let input_ref = use_signal(|| None::<()>);"), "{dioxus}");
+        assert!(dioxus.contains("TODO port useRef: dioxus rsx has no DOM ref"), "{dioxus}");
+        assert!(dioxus.contains("React type: HTMLInputElement"), "{dioxus}");
+        assert!(dioxus.contains("// TODO port ref manually (dioxus onmounted/use_signal): inputRef"), "{dioxus}");
+        let leptos = convert_jsx(src, HtmlTarget::LeptosView, "Form");
+        assert!(leptos.contains("let input_ref: Option<()> = None;"), "{leptos}");
+        assert!(leptos.contains("NodeRef::<leptos::html::AnyElement>::new()"), "{leptos}");
+        assert!(leptos.contains("// TODO port ref manually (leptos node_ref): inputRef"), "{leptos}");
+        let yew = convert_jsx(src, HtmlTarget::YewHtml, "Form");
+        assert!(yew.contains("let input_ref = use_node_ref();"), "{yew}");
+        assert!(yew.contains("ref={input_ref.clone()}"), "{yew}");
+        // Value refs keep their initial value visible on every target.
+        let value = "const A = () => { const timer = useRef<number | null>(null); const count = useRef(0); return <p>x</p>; };";
+        let yew = convert_jsx(value, HtmlTarget::YewHtml, "A");
+        assert!(yew.contains("TODO port useRef value ref"), "{yew}");
+        assert!(yew.contains("initial: 0"), "{yew}");
+    }
+
+    #[test]
+    fn children_render_through_target_children_prop() {
+        let src = "export function Layout(props) { return <main>{props.children}</main>; }";
+        let dioxus = convert_jsx(src, HtmlTarget::DioxusRsx, "Layout");
+        assert!(dioxus.contains("pub fn Layout(children: Element) -> Element"), "{dioxus}");
+        assert!(dioxus.contains("{children}"), "{dioxus}");
+        assert!(!dioxus.contains("rustport-expr: children"), "{dioxus}");
+        let leptos = convert_jsx(src, HtmlTarget::LeptosView, "Layout");
+        assert!(leptos.contains("pub fn Layout(children: Children) -> impl IntoView"), "{leptos}");
+        assert!(leptos.contains("{children()}"), "{leptos}");
+        let yew = convert_jsx(src, HtmlTarget::YewHtml, "Layout");
+        assert!(yew.contains("pub struct LayoutProps"), "{yew}");
+        assert!(yew.contains("pub children: Html"), "{yew}");
+        assert!(yew.contains("pub fn layout(props: &LayoutProps) -> Html"), "{yew}");
+        assert!(yew.contains("{ props.children.clone() }"), "{yew}");
+        // Bare {children} works too; no children means no signature change.
+        let bare = "const Wrap = ({ children }) => <section>{children}</section>;";
+        assert!(convert_jsx(bare, HtmlTarget::DioxusRsx, "Wrap")
+            .contains("pub fn Wrap(children: Element)"));
+        let plain = "const Plain = () => <p>hi</p>;";
+        assert!(convert_jsx(plain, HtmlTarget::DioxusRsx, "Plain")
+            .contains("pub fn Plain() -> Element"));
+        assert!(convert_jsx(plain, HtmlTarget::YewHtml, "Plain")
+            .contains("pub fn plain() -> Html"));
+    }
+
+    #[test]
+    fn spread_props_todo_on_dom_and_component() {
+        let src = "const A = () => (<div {...rest}><Widget {...props} title=\"Hi\" /></div>);";
+        for target in [
+            HtmlTarget::DioxusRsx,
+            HtmlTarget::LeptosView,
+            HtmlTarget::YewHtml,
+        ] {
+            let out = convert_jsx(src, target, "A");
+            assert!(out.contains("TODO port spread props: {...rest}"), "{target:?}: {out}");
+            assert!(out.contains("TODO port spread props: {...props}"), "{target:?}: {out}");
+            assert!(!out.contains("data-rustport-spread"), "{target:?}: {out}");
+        }
+        // Stray attribute expression containers stay visible too.
+        let stray = "const A = () => <div {computeAttrs()}>x</div>;";
+        let out = convert_jsx(stray, HtmlTarget::DioxusRsx, "A");
+        assert!(out.contains("// TODO port attribute expression: {computeAttrs()}"), "{out}");
+    }
+
+    #[test]
+    fn conditional_class_ternary_maps_per_target() {
+        let src = "const A = () => <button className={isActive ? \"btn on\" : \"btn\"}>Go</button>;";
+        let dioxus = convert_jsx(src, HtmlTarget::DioxusRsx, "A");
+        assert!(dioxus.contains("class: if is_active { \"btn on\" } else { \"btn\" },"), "{dioxus}");
+        let leptos = convert_jsx(src, HtmlTarget::LeptosView, "A");
+        assert!(leptos.contains("class=move || if is_active { \"btn on\" } else { \"btn\" }"), "{leptos}");
+        let yew = convert_jsx(src, HtmlTarget::YewHtml, "A");
+        assert!(yew.contains("class={if is_active { \"btn on\" } else { \"btn\" }}"), "{yew}");
+        // && form and comparison condition.
+        let and_src = "const A = () => <div className={dark && \"theme-dark\"}>x</div>;";
+        assert!(convert_jsx(and_src, HtmlTarget::DioxusRsx, "A")
+            .contains("class: if dark { \"theme-dark\" } else { \"\" },"));
+        let cmp = "const A = () => <div className={theme === 'dark' ? \"d\" : \"l\"}>x</div>;";
+        assert!(convert_jsx(cmp, HtmlTarget::DioxusRsx, "A")
+            .contains("class: if theme == \"dark\" { \"d\" } else { \"l\" },"));
+        // Complex condition: structure kept as TODO placeholder, never dropped.
+        let complex = "const A = () => <div className={items.filter(Boolean).length > 0 ? \"full\" : \"empty\"}>x</div>;";
+        for target in [
+            HtmlTarget::DioxusRsx,
+            HtmlTarget::LeptosView,
+            HtmlTarget::YewHtml,
+        ] {
+            let out = convert_jsx(complex, target, "A");
+            assert!(out.contains("TODO port conditional class:"), "{target:?}: {out}");
+            assert!(out.contains("items.filter(Boolean).length > 0"), "{target:?}: {out}");
+        }
+        // Template-literal class stays a visible placeholder.
+        let tpl = "const A = () => <div className={`base ${extra}`}>x</div>;";
+        let out = convert_jsx(tpl, HtmlTarget::DioxusRsx, "A");
+        assert!(out.contains("rustport:"), "{out}");
+    }
+
+    #[test]
     fn mutated_jsx_never_panics_seeded_lcg() {
         // Deterministic mutations (truncation, byte flips, fragment
         // insertion) of realistic JSX seeds; conversion must always
@@ -1550,6 +2183,7 @@ mod tests {
             "const re = /\"/; const A = () => <div title={re.source}>{x.replace(/}/g, '')}<Widget {...props} /></div>;",
             "const A = () => (<><svg viewBox=\"0 0 24 24\"><line strokeWidth={2} /></svg>{cond ? <p>yes</p> : <p>no</p>}</>);",
             "function* g() { yield <p>y</p>; } const B = async () => await <span>{`tpl ${v}`}</span>;",
+            "export function L({ children }) { const r = useRef<HTMLDivElement>(null); useEffect(() => { r.current?.focus(); }, []); return <div ref={r} {...rest} className={open ? \"on\" : \"off\"}>{children}</div>; }",
         ];
         let fragments = [
             "<div>", "</div>", "{", "}", "{{", "}}", "<", ">", "/", "\"",

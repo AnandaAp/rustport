@@ -32,6 +32,9 @@ pub enum Node {
     },
     /// Simple identifier/member expression child: `{count}`, `{item.name}`.
     Expr(String),
+    /// JSX `{children}` / `{props.children}`: renderers emit the target
+    /// children prop and the component signature gains a children parameter.
+    Children,
 }
 
 pub fn parse_nodes(input: &str) -> Vec<Node> {
