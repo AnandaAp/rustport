@@ -1,6 +1,6 @@
 {
   "name": "rustport",
-  "version": "0.1.2-beta03",
+  "version": "0.1.2",
   "description": "Agent-safe porting of Web and Desktop projects into Rust frameworks using the std-only rustport CLI.",
   "author": {
     "name": "AnandaAp",

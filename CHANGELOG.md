@@ -4,6 +4,27 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-22
+
+Stable release of the 0.1.2 alpha/beta line. Highlights since 0.1.1:
+
+- Port honesty: truncated and skipped-with-reason files are reported,
+  every scanned file is accounted for, and `PORTING_STATE.json`
+  separates converted modules from preexisting ones.
+- JSX/TSX and SFC (Vue, Svelte, Astro) conversion with semantic hooks
+  mapping (`useState`, `useEffect`, `useRef`, handlers, lists,
+  conditionals, `{children}`, spread props) for Dioxus, Leptos, Yew.
+- `port --resume` continues from `PORTING_STATE.json`, retrying
+  skipped files; CSS pipeline records stylesheets with `used_by`.
+- MCP server mode (`rustport mcp`): seven native tools for agents,
+  dry-run by default, writes require explicit confirmation.
+- Stable JSON output with `schema_version: 1`, documented in
+  `docs/JSON_SCHEMA.md` and locked by snapshot tests.
+- Cross-platform path safety (Windows, macOS, Linux), optional
+  `rustport.toml` config, and an asset pipeline with `referenced_by`.
+- Security audit with all findings patched and regression-tested;
+  zero external dependencies. 141 tests green.
+
 ## [0.1.2-beta03] - 2026-12-22
 
 ### Added

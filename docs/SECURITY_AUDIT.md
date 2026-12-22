@@ -1,4 +1,4 @@
-# Security Audit -> v0.1.2-beta03
+# Security Audit -> v0.1.2
 
 Full-codebase audit performed for the beta03 release: threat model,
 per-OS path handling, parser and MCP robustness, dependency and
