@@ -21,6 +21,7 @@ pub struct ProjectScan {
     pub by_extension: BTreeMap<String, usize>,
     pub html_files: Vec<String>,
     pub jsx_files: Vec<String>,
+    pub sfc_files: Vec<String>,
     pub css_files: Vec<String>,
     pub asset_files: Vec<String>,
     pub code_files: Vec<String>,
@@ -50,6 +51,7 @@ impl ProjectScan {
                 "  \"by_extension\": {{{}}},\n",
                 "  \"html_files\": {},\n",
                 "  \"jsx_files\": {},\n",
+                "  \"sfc_files\": {},\n",
                 "  \"css_files\": {},\n",
                 "  \"asset_files\": {},\n",
                 "  \"code_files_count\": {}\n",
@@ -67,6 +69,7 @@ impl ProjectScan {
             ext_pairs.join(", "),
             json::string_array(&self.html_files),
             json::string_array(&self.jsx_files),
+            json::string_array(&self.sfc_files),
             json::string_array(&self.css_files),
             json::string_array(&self.asset_files),
             self.code_files.len(),
@@ -91,6 +94,7 @@ impl ProjectScan {
         ));
         out.push_str(&format!("HTML files  : {}\n", self.html_files.len()));
         out.push_str(&format!("JSX files   : {}\n", self.jsx_files.len()));
+        out.push_str(&format!("SFC files   : {}\n", self.sfc_files.len()));
         out.push_str(&format!("CSS files   : {}\n", self.css_files.len()));
         out.push_str(&format!("Assets      : {}\n", self.asset_files.len()));
         out.push_str(&format!("Code files  : {}\n", self.code_files.len()));
@@ -126,6 +130,7 @@ pub fn scan_project(source: &Path, limits: &SafetyLimits) -> Result<ProjectScan,
         by_extension: BTreeMap::new(),
         html_files: Vec::new(),
         jsx_files: Vec::new(),
+        sfc_files: Vec::new(),
         css_files: Vec::new(),
         asset_files: Vec::new(),
         code_files: Vec::new(),
@@ -137,6 +142,7 @@ pub fn scan_project(source: &Path, limits: &SafetyLimits) -> Result<ProjectScan,
 
     scan.html_files.sort();
     scan.jsx_files.sort();
+    scan.sfc_files.sort();
     scan.css_files.sort();
     scan.asset_files.sort();
     scan.code_files.sort();
@@ -229,7 +235,12 @@ fn walk_dir(
                     scan.jsx_files.push(rel.clone());
                     scan.code_files.push(rel);
                 }
-                ".js" | ".ts" | ".mjs" | ".cjs" | ".vue" | ".svelte" | ".astro" | ".py"
+".vue" | ".svelte" | ".astro" => {
+                    // Convertible markup, but component logic still needs manual porting.
+                    scan.sfc_files.push(rel.clone());
+                    scan.code_files.push(rel);
+                }
+                ".js" | ".ts" | ".mjs" | ".cjs" | ".py"
                 | ".go" | ".c" | ".h" | ".cpp" | ".cc" | ".hpp" | ".cs" | ".java" | ".kt"
                 | ".php" | ".rb" | ".rs" => scan.code_files.push(rel),
                 _ => {}

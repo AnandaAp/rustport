@@ -1,7 +1,7 @@
 {
   "name": "rustport",
   "displayName": "rustport",
-  "version": "0.1.2-alpha01",
+  "version": "0.1.2-alpha02",
   "description": "Agent-safe porting of Web and Desktop projects into Rust (dioxus, leptos, yew, egui, iced, slint, tauri, axum) using the std-only rustport CLI.",
   "logo": "assets/logo.png",
   "homepage": "https://github.com/AnandaAp/rustport",

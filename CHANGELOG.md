@@ -4,6 +4,33 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2-alpha02] - 2026-12-22
+
+### Added
+
+- SFC conversion: `convert-sfc` subcommand and automatic `.vue`, `.svelte`,
+  and `.astro` conversion during `port` (including `--files-only`) for
+  `dioxus`, `leptos`, and `yew`. Vue template directives, Svelte blocks and
+  events, Astro frontmatter, and expressions become clearly-marked
+  placeholder comments; script/style blocks are noted, never dropped
+  silently. Scanner and manifest gain `sfc_files`; port JSON gains
+  `converted_sfc_count`. Format comes from `--format` or the `--input`
+  extension; stdin requires `--format`.
+- Resume mode: `port --resume` reads and validates the existing
+  `PORTING_STATE.json` before writing (bounded, nofollow; malformed,
+  wrong-framework, or traversal-carrying state exits `2` and is left
+  untouched). Converted modules are left alone, previously skipped files
+  are retried under current limits, and new sources are processed. Port
+  JSON gains `resumed`, `already_done`, `retried`, and `newly_converted`;
+  state gains a `module_sources` mapping. Cannot combine with
+  `--files-only`.
+- CSS pipeline: with `--copy-assets`, copied stylesheets are recorded in
+  `PORTING_STATE.json` as `styles` (`source`, `copied_to`, `used_by`
+  converted modules whose markup references classes in the same directory
+  tree), listed in a `PORTING_PLAN.md` Styles section, and named in a
+  header comment of converted modules in their directory tree. CSS that
+  is not copied keeps its `skipped_with_reason` accounting.
+
 ## [0.1.2-alpha01] - 2026-12-22
 
 ### Fixed

@@ -8,6 +8,7 @@ pub const COMMANDS: &[&str] = &[
     "scan",
     "convert-html",
     "convert-jsx",
+    "convert-sfc",
     "port",
     "completions",
     "doctor",
@@ -24,8 +25,10 @@ pub const FLAGS: &[&str] = &[
     "--input",
     "--target",
     "--component",
+    "--format",
     "--files-only",
     "--copy-assets",
+    "--resume",
     "--dry-run",
     "--force",
     "--max-files",
@@ -64,6 +67,8 @@ _rustport() {{
             COMPREPLY=( $(compgen -W "dioxus leptos yew egui iced slint tauri axum" -- "$cur") ) ;;
         --target|-t)
             COMPREPLY=( $(compgen -W "dioxus leptos yew" -- "$cur") ) ;;
+        --format)
+            COMPREPLY=( $(compgen -W "vue svelte astro" -- "$cur") ) ;;
         completions)
             COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "$cur") ) ;;
         *)
@@ -96,6 +101,9 @@ _rustport() {{
             return ;;
         --target|-t)
             _values 'target' dioxus leptos yew
+            return ;;
+        --format)
+            _values 'format' vue svelte astro
             return ;;
     esac
     case "${{words[2]}}" in
@@ -140,6 +148,7 @@ fn fish_script() -> String {
         "complete -c rustport -l framework -xa 'dioxus leptos yew egui iced slint tauri axum'\n",
     );
     out.push_str("complete -c rustport -l target -xa 'dioxus leptos yew'\n");
+    out.push_str("complete -c rustport -l format -xa 'vue svelte astro'\n");
     for short in SHORT_FLAGS {
         let name = short.trim_start_matches('-');
         out.push_str(&format!("complete -c rustport -s {name}\n"));
@@ -169,6 +178,8 @@ Register-ArgumentCompleter -CommandName rustport -ScriptBlock {{
             $candidates = @('dioxus', 'leptos', 'yew', 'egui', 'iced', 'slint', 'tauri', 'axum')
         }} elseif ($prev -eq '--target' -or $prev -eq '-t') {{
             $candidates = @('dioxus', 'leptos', 'yew')
+        }} elseif ($prev -eq '--format') {{
+            $candidates = @('vue', 'svelte', 'astro')
         }}
     }}
     $candidates |
