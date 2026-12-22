@@ -32,6 +32,8 @@ pub const FLAGS: &[&str] = &[
     "--max-bytes",
 ];
 
+pub const SHORT_FLAGS: &[&str] = &["-h", "-V", "-s", "-o", "-f", "-i", "-t", "-c"];
+
 pub const SHELLS: &[&str] = &["bash", "zsh", "fish", "powershell"];
 
 /// Render the completion script for `shell`, or `None` if unsupported.
@@ -71,7 +73,7 @@ _rustport() {{
 complete -F _rustport rustport
 "#,
         commands = COMMANDS.join(" "),
-        flags = FLAGS.join(" ")
+        flags = format!("{} {}", FLAGS.join(" "), SHORT_FLAGS.join(" "))
     )
 }
 
@@ -88,6 +90,14 @@ _rustport() {{
         _values 'flag' $flags
         return
     fi
+    case "${{words[CURRENT-1]}}" in
+        --framework|-f)
+            _values 'framework' dioxus leptos yew egui iced slint tauri axum
+            return ;;
+        --target|-t)
+            _values 'target' dioxus leptos yew
+            return ;;
+    esac
     case "${{words[2]}}" in
         completions)
             _values 'shell' bash zsh fish powershell ;;
@@ -104,6 +114,7 @@ _rustport "$@"
             .join(" "),
         flags = FLAGS
             .iter()
+            .chain(SHORT_FLAGS.iter())
             .map(|f| format!("'{f}'"))
             .collect::<Vec<_>>()
             .join(" ")
@@ -129,6 +140,14 @@ fn fish_script() -> String {
         "complete -c rustport -l framework -xa 'dioxus leptos yew egui iced slint tauri axum'\n",
     );
     out.push_str("complete -c rustport -l target -xa 'dioxus leptos yew'\n");
+    for short in SHORT_FLAGS {
+        let name = short.trim_start_matches('-');
+        out.push_str(&format!("complete -c rustport -s {name}\n"));
+    }
+    out.push_str(
+        "complete -c rustport -s f -xa 'dioxus leptos yew egui iced slint tauri axum'\n",
+    );
+    out.push_str("complete -c rustport -s t -xa 'dioxus leptos yew'\n");
     out
 }
 
@@ -144,6 +163,14 @@ Register-ArgumentCompleter -CommandName rustport -ScriptBlock {{
     if ($elements.Count -ge 2 -and $elements[1].Value -eq 'completions') {{
         $candidates = @('bash', 'zsh', 'fish', 'powershell')
     }}
+    if ($elements.Count -ge 2) {{
+        $prev = $elements[$elements.Count - 2].Value
+        if ($prev -eq '--framework' -or $prev -eq '-f') {{
+            $candidates = @('dioxus', 'leptos', 'yew', 'egui', 'iced', 'slint', 'tauri', 'axum')
+        }} elseif ($prev -eq '--target' -or $prev -eq '-t') {{
+            $candidates = @('dioxus', 'leptos', 'yew')
+        }}
+    }}
     $candidates |
         Where-Object {{ $_ -like "$wordToComplete*" }} |
         ForEach-Object {{
@@ -158,6 +185,7 @@ Register-ArgumentCompleter -CommandName rustport -ScriptBlock {{
             .join(", "),
         flags = FLAGS
             .iter()
+            .chain(SHORT_FLAGS.iter())
             .map(|f| format!("'{f}'"))
             .collect::<Vec<_>>()
             .join(", ")
@@ -184,6 +212,20 @@ mod tests {
                 };
                 assert!(script.contains(needle), "{shell} missing flag {flag}");
             }
+        }
+        for shell in SHELLS {
+            let script = completion_script(shell).unwrap();
+            for short in SHORT_FLAGS {
+                let needle = if *shell == "fish" {
+                    format!("-s {}", short.trim_start_matches('-'))
+                } else {
+                    short.to_string()
+                };
+                assert!(script.contains(&needle), "{shell} missing short flag {short}");
+            }
+            // Value completion for framework/target in every shell.
+            assert!(script.contains("dioxus"), "{shell} missing framework values");
+            assert!(script.contains("leptos"), "{shell} missing target values");
         }
         assert!(completion_script("tcsh").is_none());
         assert!(completion_script("pwsh").is_some());

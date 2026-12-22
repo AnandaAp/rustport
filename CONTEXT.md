@@ -19,18 +19,18 @@ Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 7 commands; exit cod
 | File | Lines | Owns | Direct `crate::` imports | Unit tests |
 |---|---|---|---|---|
 | [src/lib.rs](src/lib.rs) | 13 | Public library module exports shared by CLI and integration tests | *(re-exports)* | unit tests run via `cargo test --lib` |
-| [src/main.rs](src/main.rs) | 399 | Thin CLI entrypoint, arg parsing helpers, `--version`/`--help`, `BrokenPipe`-safe stdout, exit codes | `rustport::*` | covered by [tests/cli_instrumentation.rs](tests/cli_instrumentation.rs) |
-| [src/completions.rs](src/completions.rs) | 191 | Static shell completion scripts (bash/zsh/fish/PowerShell) | *(leaf)* | yes |
-| [src/doctor.rs](src/doctor.rs) | 242 | `doctor` self-check: catalog + live guardrail checks in a temp dir | `frameworks`, `json`, `porter`, `safety` | yes |
+| [src/main.rs](src/main.rs) | 403 | Thin CLI entrypoint, arg parsing helpers, `--version`/`--help`, `BrokenPipe`-safe stdout, exit codes | `rustport::*` | covered by [tests/cli_instrumentation.rs](tests/cli_instrumentation.rs) |
+| [src/completions.rs](src/completions.rs) | 233 | Static shell completion scripts (bash/zsh/fish/PowerShell) | *(leaf)* | yes |
+| [src/doctor.rs](src/doctor.rs) | 244 | `doctor` self-check: catalog + live guardrail checks in a temp dir | `frameworks`, `json`, `porter`, `safety` | yes |
 | [src/frameworks.rs](src/frameworks.rs) | 322 | `HtmlTarget`, `FrameworkInfo`, `FRAMEWORKS`, human/JSON render, interactive prompt | `json`, `templates` | yes |
 | [src/templates.rs](src/templates.rs) | 322 | `cargo_toml()` and `main_rs()` scaffold templates (escaped `app_title`) | `safety` | yes |
 | [src/html_parser.rs](src/html_parser.rs) | 329 | Pure-Rust bounded-depth (`MAX_HTML_DEPTH = 128`) HTML tokenizer/parser, zero-alloc lookahead, `Node`, `is_void_tag` | *(leaf)* | yes (incl. seeded-LCG mutation test) |
-| [src/html_convert.rs](src/html_convert.rs) | 353 | `convert_html` for `dioxus` / `leptos` / `yew`, SVG attr mapping, component/comment/RSX sanitizing | `frameworks::HtmlTarget`, `html_parser`, `safety` | yes |
-| [src/jsx_convert.rs](src/jsx_convert.rs) | 655 | JSX/TSX extraction to shared `Node` tree, expression placeholders | `frameworks::HtmlTarget`, `html_convert`, `html_parser` | yes |
+| [src/html_convert.rs](src/html_convert.rs) | 370 | `convert_html` for `dioxus` / `leptos` / `yew`, SVG attr mapping, component/comment/RSX sanitizing | `frameworks::HtmlTarget`, `html_parser`, `safety` | yes |
+| [src/jsx_convert.rs](src/jsx_convert.rs) | 949 | JSX/TSX extraction to shared `Node` tree, expression placeholders | `frameworks::HtmlTarget`, `html_convert`, `html_parser` | yes |
 | [src/json.rs](src/json.rs) | 49 | `escape`, `str_array`, `string_array` | *(leaf)* | yes |
-| [src/porter.rs](src/porter.rs) | 648 | `PortOptions` (`files_only`), `PortReport` (`schema_version`), `run_port`, `copy_asset_guarded`, `write_guarded`, `PORTING_PLAN.md`, `PORTING_MANIFEST.json` & `PORTING_STATE.json` | `frameworks`, `html_convert`, `jsx_convert`, `json`, `safety`, `scanner` | yes |
-| [src/safety.rs](src/safety.rs) | 562 | `SafetyLimits`, `SafetyError`, path normalization, traversal/overlap/system-dir/symlink checks, `safe_join`, `ensure_no_symlink_components`, Rust string escaping, `is_ignored_dir`, `sanitize_ident` | *(leaf)* | yes |
-| [src/scanner.rs](src/scanner.rs) | 528 | `ProjectScan`, `scan_project` (read-only stack detection & file classification) | `json`, `safety` | yes |
+| [src/porter.rs](src/porter.rs) | 917 | `PortOptions` (`files_only`), `PortReport` (`schema_version`, `truncated`, `skipped_with_reason`), `run_port`, `copy_asset_guarded`, `write_guarded`, `PORTING_PLAN.md`, `PORTING_MANIFEST.json` & `PORTING_STATE.json` | `frameworks`, `html_convert`, `jsx_convert`, `json`, `safety`, `scanner` | yes |
+| [src/safety.rs](src/safety.rs) | 911 | `SafetyLimits`, `SafetyError`, path normalization, traversal/overlap/system-dir/symlink checks, `safe_join`, `ensure_no_symlink_components`, Rust string escaping, `is_ignored_dir`, `sanitize_ident` | *(leaf)* | yes |
+| [src/scanner.rs](src/scanner.rs) | 884 | `ProjectScan`, `scan_project` (read-only stack detection & file classification) | `json`, `safety` | yes |
 
 ## Change Impact
 

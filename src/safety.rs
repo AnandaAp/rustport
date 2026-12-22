@@ -79,6 +79,20 @@ impl std::fmt::Display for SafetyError {
 }
 
 /// Normalize a path lexically without touching the filesystem or following symlinks.
+/// Display form of a relative path for reports/manifests. Windows separators
+/// normalize to `/`; on Unix a backslash is a legal filename character and is
+/// reported faithfully.
+pub fn rel_display(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        path.to_string_lossy().replace('\\', "/")
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_string_lossy().into_owned()
+    }
+}
+
 pub fn normalize_lexical(path: &Path) -> Result<PathBuf, SafetyError> {
     let abs = if path.is_absolute() {
         path.to_path_buf()

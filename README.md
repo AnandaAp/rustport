@@ -55,7 +55,7 @@ Commands enforce the following filesystem and CLI guardrails (see [AGENTS.md](./
 - **Never hangs on stdin:** if stdin is non-interactive and `--framework` is omitted, exits with code `2`.
 - **Bounded limits:** `--max-files` (default `5000`) and `--max-bytes` (default `256 MiB`, cumulative across converted HTML/JSX sources and copied assets). `convert-html`/`convert-jsx` input is capped at 8 MiB.
 - **Deterministic exit codes:** `0` = success, `1` = runtime error, `2` = usage or safety violation.
-- **Machine-readable output:** `--json` supported on `frameworks`, `scan`, `port`, and `doctor`.
+- **Machine-readable output:** `--json` supported on `frameworks`, `scan`, `port`, and `doctor`. Port JSON reports `truncated` and `skipped_with_reason`; no scanned file is dropped silently.
 
 ---
 
@@ -88,10 +88,10 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 - **Android / iOS:** `aarch64` (`.tar.gz`)
 
 ```bash
-# Example (Linux x86_64, current prerelease v0.1.1-alpha02)
-curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.1.1-alpha02/rustport-v0.1.1-alpha02-linux-x86_64.tar.gz \
+# Example (Linux x86_64, current prerelease v0.1.2-alpha01)
+curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.1.2-alpha01/rustport-v0.1.2-alpha01-linux-x86_64.tar.gz \
   | tar -xz
-sudo mv rustport-v0.1.1-alpha02-linux-x86_64/rustport /usr/local/bin/
+sudo mv rustport-v0.1.2-alpha01-linux-x86_64/rustport /usr/local/bin/
 rustport --help
 ```
 
@@ -196,7 +196,7 @@ rustport completions bash  # also: zsh, fish, powershell
 
 ## Testing & Evidence
 
-`cargo test` runs **41 unit tests** plus **16 integration & CLI instrumentation tests** ([tests/porting_matrix.rs](./tests/porting_matrix.rs) and [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs)) covering the 12 scaffold matrix fixtures, HTML/JSX conversion, `--files-only`, `doctor`, `completions`, `--version`/`--help`, JSON `schema_version: 1`, symlink guards, bounded convert input, and injection escaping.
+`cargo test` runs **59 unit tests** plus **16 integration & CLI instrumentation tests** ([tests/porting_matrix.rs](./tests/porting_matrix.rs) and [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs)) covering the 12 scaffold matrix fixtures, HTML/JSX conversion, `--files-only`, `doctor`, `completions`, `--version`/`--help`, JSON `schema_version: 1`, symlink guards, bounded convert input, and injection escaping.
 
 | Stack / Language | Recommended Target | Scaffold Test |
 |---|---|---|

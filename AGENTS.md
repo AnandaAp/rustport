@@ -36,7 +36,7 @@ Pure-Rust, zero-dependency CLI for scanning and scaffolding Web & Desktop projec
 
 1. **Pure Rust, zero external dependencies:** keep `Cargo.toml` std-only unless explicitly approved by the repo owner.
 2. **Never mutate `--source`:** treat every input project directory as strictly read-only.
-3. **Always dry-run before writing:** execute `rustport port` with `--dry-run --json` first and inspect `written_files` and `skipped_files`.
+3. **Always dry-run before writing:** execute `rustport port` with `--dry-run --json` first and inspect `written_files`, `skipped_files`, `skipped_with_reason`, and `truncated`.
 4. **Never pass `--force` without explicit user intent:** existing files in `--output` must be preserved by default.
 5. **Never run interactive commands without `--framework`:** non-interactive stdin fails fast with exit code `2`.
 6. **Respect branch protection:** do not push directly to `main`; use a feature branch and PR unless authorized.
@@ -72,7 +72,7 @@ $BIN doctor --json
 $BIN completions bash
 ```
 
-After Step 4: read `<output>/PORTING_MANIFEST.json`, `<output>/PORTING_STATE.json` (converted modules and pending files, for resuming across sessions), and `<output>/PORTING_PLAN.md`, port logic/state/API calls module by module, then run `cargo check` / `cargo test` inside `<output>`.
+After Step 4: read `<output>/PORTING_MANIFEST.json`, `<output>/PORTING_STATE.json` (modules actually written, pre-existing modules, pending/skipped files with reasons, for resuming across sessions), and `<output>/PORTING_PLAN.md`, port logic/state/API calls module by module, then run `cargo check` / `cargo test` inside `<output>`.
 
 ## 4. CLI Contract & Exit Codes
 

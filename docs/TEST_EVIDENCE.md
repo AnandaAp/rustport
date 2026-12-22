@@ -1,6 +1,6 @@
 # Test Evidence — Multi-Language Porting Matrix
 
-Verification output from running `cargo test` on **Linux (`x86_64`)** for `rustport` v0.1.1-alpha02, covering library unit tests (`src/lib.rs`) and CLI integration suites ([tests/cli_instrumentation.rs](../tests/cli_instrumentation.rs) and [tests/porting_matrix.rs](../tests/porting_matrix.rs)).
+Verification output from running `cargo test` on **Linux (`x86_64`)** for `rustport` v0.1.2-alpha01, covering library unit tests (`src/lib.rs`) and CLI integration suites ([tests/cli_instrumentation.rs](../tests/cli_instrumentation.rs) and [tests/porting_matrix.rs](../tests/porting_matrix.rs)).
 
 Every case runs three end-to-end steps against a temporary fixture under `target/rustport-matrix/` (cleaned up after each run; avoids macOS `/var/folders` hitting the `/var` safety block):
 
@@ -36,13 +36,16 @@ Every case runs three end-to-end steps against a temporary fixture under `target
 - `doctor --json`: PASS (catalog, blocked system dir, source overlap, symlinked parent, dry-run no-writes; exit `0`).
 - `completions` for bash/zsh/fish/PowerShell: PASS (all commands and flags present; unknown shell exits `2`).
 - Bounded convert input: PASS (input over 8 MiB exits `2` for both convert commands).
+- Port honesty: PASS (`truncated` + `skipped_with_reason` in port JSON; invalid UTF-8 accounted; handwritten converted modules not claimed in `PORTING_STATE.json`).
+- JSX converter audit fixes: PASS (explicit void close keeps wrapper, regex literals opaque, line comments in tags, `yield`/`await`, SVG camelCase attrs, boolean attrs, depth-cap comment).
+- Scanner audit fixes: PASS (dependency-key parsing, keywords/scripts false positives rejected, extension/monorepo/`src-tauri` fallbacks, nofollow config checks).
 
 ## Raw `cargo test` Summary
 
 ```text
      Running unittests src/lib.rs
-running 41 tests
-test result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+running 59 tests
+test result: ok. 59 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
 
      Running tests/cli_instrumentation.rs
 running 12 tests

@@ -28,6 +28,11 @@ pub struct PortReport {
     pub scan: ProjectScan,
     pub written_files: Vec<String>,
     pub skipped_files: Vec<String>,
+    /// Source files not converted/copied, with a machine-readable reason.
+    /// Additive field in schema_version 1; nothing from the scan is dropped silently.
+    pub skipped_with_reason: Vec<(String, String)>,
+    /// True when the scan hit --max-files/--max-bytes and the scaffold may be incomplete.
+    pub truncated: bool,
     pub converted_html_count: usize,
     pub converted_jsx_count: usize,
     pub copied_assets_count: usize,
@@ -47,8 +52,10 @@ impl PortReport {
                 "  \"converted_html_count\": {},\n",
                 "  \"converted_jsx_count\": {},\n",
                 "  \"copied_assets_count\": {},\n",
+                "  \"truncated\": {},\n",
                 "  \"written_files\": {},\n",
-                "  \"skipped_files\": {}\n",
+                "  \"skipped_files\": {},\n",
+                "  \"skipped_with_reason\": [{}]\n",
                 "}}"
             ),
             self.dry_run,
@@ -59,8 +66,18 @@ impl PortReport {
             self.converted_html_count,
             self.converted_jsx_count,
             self.copied_assets_count,
+            self.truncated,
             json::string_array(&self.written_files),
             json::string_array(&self.skipped_files),
+            self.skipped_with_reason
+                .iter()
+                .map(|(path, reason)| format!(
+                    "{{\"path\": {}, \"reason\": {}}}",
+                    json::escape(path),
+                    json::escape(reason)
+                ))
+                .collect::<Vec<_>>()
+                .join(", "),
         )
     }
 
@@ -84,10 +101,22 @@ impl PortReport {
         for f in &self.written_files {
             out.push_str(&format!("  + {f}\n"));
         }
+        if self.truncated {
+            out.push_str("Truncated      : yes (scan hit --max-files/--max-bytes; scaffold may be incomplete)\n");
+        }
         if !self.skipped_files.is_empty() {
             out.push_str(&format!("Skipped (exists): {} file(s)\n", self.skipped_files.len()));
             for f in &self.skipped_files {
                 out.push_str(&format!("  ~ {f}\n"));
+            }
+        }
+        if !self.skipped_with_reason.is_empty() {
+            out.push_str(&format!(
+                "Skipped (reason): {} file(s)\n",
+                self.skipped_with_reason.len()
+            ));
+            for (f, reason) in &self.skipped_with_reason {
+                out.push_str(&format!("  ! {f} ({reason})\n"));
             }
         }
         out
@@ -107,13 +136,19 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
         scan: scan.clone(),
         written_files: Vec::new(),
         skipped_files: Vec::new(),
+        skipped_with_reason: Vec::new(),
+        truncated: scan.truncated,
         converted_html_count: 0,
         converted_jsx_count: 0,
         copied_assets_count: 0,
     };
 
     let pkg_name = safety::sanitize_ident(&scan.project_name);
+    // Modules actually written (or planned in dry-run) by this run.
     let mut converted_mods: Vec<String> = Vec::new();
+    // Converted-module files that already existed and were skipped untouched;
+    // never claimed as converted in PORTING_STATE/plan.
+    let mut preexisting_mods: Vec<String> = Vec::new();
 
     // 1. Convert HTML and JSX/TSX files when the target framework uses HTML-like Rust macros.
     if fw.html_target != HtmlTarget::None {
@@ -129,20 +164,45 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
             let src_path = scan.root.join(rel_html);
             let meta = match fs::symlink_metadata(&src_path) {
                 Ok(m) if !m.file_type().is_symlink() && m.is_file() => m,
-                _ => continue,
+                _ => {
+                    report
+                        .skipped_with_reason
+                        .push((rel_html.clone(), "unreadable_or_symlink".to_string()));
+                    continue;
+                }
             };
             // Cumulative cap across all converted HTML/JSX sources, mirroring asset copying.
             if converted_bytes.saturating_add(meta.len()) > opts.limits.max_bytes {
+                report
+                    .skipped_with_reason
+                    .push((rel_html.clone(), "byte_cap_exceeded".to_string()));
                 continue;
             }
-            let mut source_text = String::new();
             let mut src_file = match safety::open_file_nofollow(&src_path) {
                 Ok(f) => f,
-                Err(_) => continue,
+                Err(_) => {
+                    report
+                        .skipped_with_reason
+                        .push((rel_html.clone(), "unreadable".to_string()));
+                    continue;
+                }
             };
-            if std::io::Read::read_to_string(&mut src_file, &mut source_text).is_err() {
+            let mut source_bytes = Vec::new();
+            if std::io::Read::read_to_end(&mut src_file, &mut source_bytes).is_err() {
+                report
+                    .skipped_with_reason
+                    .push((rel_html.clone(), "unreadable".to_string()));
                 continue;
             }
+            let source_text = match String::from_utf8(source_bytes) {
+                Ok(t) => t,
+                Err(_) => {
+                    report
+                        .skipped_with_reason
+                        .push((rel_html.clone(), "invalid_utf8".to_string()));
+                    continue;
+                }
+            };
             let stem = Path::new(rel_html)
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -174,14 +234,17 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
                 } else {
                     report.converted_html_count += 1;
                 }
+                converted_mods.push(mod_name);
+            } else {
+                preexisting_mods.push(mod_name);
             }
             converted_bytes = converted_bytes.saturating_add(meta.len());
-            converted_mods.push(mod_name);
         }
 
-        if !opts.files_only && !converted_mods.is_empty() {
+        let all_mods: Vec<&String> = converted_mods.iter().chain(preexisting_mods.iter()).collect();
+        if !opts.files_only && !all_mods.is_empty() {
             let mut mod_rs = String::from("// Auto-generated converted HTML/JSX modules.\n");
-            for m in &converted_mods {
+            for m in &all_mods {
                 mod_rs.push_str(&format!("pub mod {m};\n"));
             }
             write_guarded(
@@ -194,9 +257,22 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
         }
     }
 
+    if fw.html_target == HtmlTarget::None {
+        for rel in scan.html_files.iter().chain(scan.jsx_files.iter()) {
+            report
+                .skipped_with_reason
+                .push((rel.clone(), "framework_no_html_target".to_string()));
+        }
+    }
+
     // --files-only stops after writing standalone .rs files (no Cargo.toml, assets, manifest, or plan).
     if opts.files_only {
-        if converted_mods.is_empty() {
+        for rel in scan.css_files.iter().chain(scan.asset_files.iter()) {
+            report
+                .skipped_with_reason
+                .push((rel.clone(), "files_only_no_assets".to_string()));
+        }
+        if converted_mods.is_empty() && preexisting_mods.is_empty() {
             let rel_target = PathBuf::from(format!("{pkg_name}.rs"));
             write_guarded(
                 &out_root,
@@ -210,7 +286,7 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
     }
 
     // 2. Write Cargo.toml and src/main.rs.
-    let main_mod_list = if converted_mods.is_empty() {
+    let main_mod_list = if converted_mods.is_empty() && preexisting_mods.is_empty() {
         vec![]
     } else {
         vec!["converted".to_string()]
@@ -240,9 +316,17 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
             let src_path = scan.root.join(rel);
             let meta = match fs::symlink_metadata(&src_path) {
                 Ok(m) if !m.file_type().is_symlink() && m.is_file() => m,
-                _ => continue,
+                _ => {
+                    report
+                        .skipped_with_reason
+                        .push((rel.clone(), "unreadable_or_symlink".to_string()));
+                    continue;
+                }
             };
             if copied_bytes.saturating_add(meta.len()) > opts.limits.max_bytes {
+                report
+                    .skipped_with_reason
+                    .push((rel.clone(), "byte_cap_exceeded".to_string()));
                 continue;
             }
             let rel_target = PathBuf::from("assets").join(rel);
@@ -250,6 +334,14 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
                 copied_bytes = copied_bytes.saturating_add(meta.len());
                 report.copied_assets_count += 1;
             }
+        }
+    }
+
+    if !opts.copy_assets {
+        for rel in scan.css_files.iter().chain(scan.asset_files.iter()) {
+            report
+                .skipped_with_reason
+                .push((rel.clone(), "copy_assets_not_requested".to_string()));
         }
     }
 
@@ -287,7 +379,7 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
     )?;
 
     // Resume state for agents: converted modules done, code files pending.
-    let state_json = build_porting_state(fw, &scan, &converted_mods);
+    let state_json = build_porting_state(fw, &scan, &converted_mods, &preexisting_mods, &report);
     write_guarded(
         &out_root,
         Path::new("PORTING_STATE.json"),
@@ -296,7 +388,7 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
         &mut report,
     )?;
 
-    let plan_md = build_porting_plan(&scan, fw, &converted_mods);
+    let plan_md = build_porting_plan(&scan, fw, &converted_mods, &preexisting_mods, &report);
     write_guarded(
         &out_root,
         Path::new("PORTING_PLAN.md"),
@@ -317,7 +409,7 @@ fn copy_asset_guarded(
 ) -> Result<bool, SafetyError> {
     let target = safety::safe_join(out_root, rel)?;
     safety::ensure_no_symlink_components(out_root, rel)?;
-    let rel_str = rel.to_string_lossy().replace('\\', "/");
+    let rel_str = safety::rel_display(rel);
 
     if limits.dry_run {
         if fs::symlink_metadata(&target).is_ok() && !limits.allow_overwrite {
@@ -361,7 +453,7 @@ fn write_guarded(
 ) -> Result<bool, SafetyError> {
     let target = safety::safe_join(out_root, rel)?;
     safety::ensure_no_symlink_components(out_root, rel)?;
-    let rel_str = rel.to_string_lossy().replace('\\', "/");
+    let rel_str = safety::rel_display(rel);
 
     if limits.dry_run {
         if fs::symlink_metadata(&target).is_ok() && !limits.allow_overwrite {
@@ -406,38 +498,73 @@ fn to_pascal_case(ident: &str) -> String {
     }
 }
 
-fn build_porting_state(fw: &FrameworkInfo, scan: &ProjectScan, converted_mods: &[String]) -> String {
+fn build_porting_state(
+    fw: &FrameworkInfo,
+    scan: &ProjectScan,
+    converted_mods: &[String],
+    preexisting_mods: &[String],
+    report: &PortReport,
+) -> String {
+    // Only modules written (or planned in dry-run) by this run are claimed converted.
     let modules: Vec<String> = converted_mods
         .iter()
         .map(|m| format!("src/converted/{m}.rs"))
         .collect();
-    let pending: Vec<String> = scan
+    let preexisting: Vec<String> = preexisting_mods
+        .iter()
+        .map(|m| format!("src/converted/{m}.rs"))
+        .collect();
+    let mut pending: Vec<String> = scan
         .code_files
         .iter()
-        .map(|f| {
-            format!(
+        .map(|f| match report.skipped_with_reason.iter().find(|(p, _)| p == f) {
+            Some((_, reason)) => format!(
+                "{{\"path\": {}, \"status\": \"skipped\", \"reason\": {}}}",
+                json::escape(f),
+                json::escape(reason)
+            ),
+            None => format!(
                 "{{\"path\": {}, \"status\": \"pending\"}}",
                 json::escape(f)
-            )
+            ),
         })
         .collect();
+    for (path, reason) in &report.skipped_with_reason {
+        if !scan.code_files.contains(path) {
+            pending.push(format!(
+                "{{\"path\": {}, \"status\": \"skipped\", \"reason\": {}}}",
+                json::escape(path),
+                json::escape(reason)
+            ));
+        }
+    }
     format!(
         concat!(
             "{{\n",
             "  \"schema_version\": 1,\n",
             "  \"tool\": \"rustport\",\n",
             "  \"framework\": {},\n",
+            "  \"truncated\": {},\n",
             "  \"converted_modules\": {},\n",
+            "  \"preexisting_modules\": {},\n",
             "  \"pending\": [{}]\n",
             "}}\n"
         ),
         json::escape(fw.id),
+        report.truncated,
         json::string_array(&modules),
+        json::string_array(&preexisting),
         pending.join(", ")
     )
 }
 
-fn build_porting_plan(scan: &ProjectScan, fw: &FrameworkInfo, converted_mods: &[String]) -> String {
+fn build_porting_plan(
+    scan: &ProjectScan,
+    fw: &FrameworkInfo,
+    converted_mods: &[String],
+    preexisting_mods: &[String],
+    report: &PortReport,
+) -> String {
     let mut md = String::new();
     md.push_str(&format!("# Porting Plan: {} -> {}\n\n", scan.project_name, fw.name));
     md.push_str(&format!("- **Source (read-only):** `{}`\n", scan.root.display()));
@@ -460,6 +587,22 @@ fn build_porting_plan(scan: &ProjectScan, fw: &FrameworkInfo, converted_mods: &[
     } else {
         for m in converted_mods {
             md.push_str(&format!("- `src/converted/{m}.rs`\n"));
+        }
+    }
+
+    if !preexisting_mods.is_empty() {
+        md.push_str("\n## Pre-existing Converted Modules (skipped, not written by rustport)\n");
+        for m in preexisting_mods {
+            md.push_str(&format!("- `src/converted/{m}.rs`\n"));
+        }
+    }
+    if report.truncated {
+        md.push_str("\n> Scan truncated by --max-files/--max-bytes; this scaffold may be incomplete.\n");
+    }
+    if !report.skipped_with_reason.is_empty() {
+        md.push_str("\n## Skipped With Reason\n");
+        for (path, reason) in &report.skipped_with_reason {
+            md.push_str(&format!("- `{path}` ({reason})\n"));
         }
     }
 
@@ -659,6 +802,116 @@ mod tests {
         assert_eq!(report.converted_html_count, 0);
         assert!(report.skipped_files.iter().any(|f| f == "src/converted/index.rs"));
 
+        let _ = fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn port_json_reports_truncation_and_skipped_reasons() {
+        let base = test_dir("honesty");
+        let src = base.join("src");
+        let out = base.join("out");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.html"), "<html><body>A</body></html>").unwrap();
+        fs::write(src.join("b.html"), "<html><body>B</body></html>").unwrap();
+        fs::write(src.join("c.html"), "<html><body>C</body></html>").unwrap();
+        let fw = frameworks::find("dioxus").unwrap();
+        let opts = PortOptions {
+            source: src,
+            output: out,
+            copy_assets: false,
+            files_only: false,
+            limits: SafetyLimits {
+                max_files: 1,
+                ..SafetyLimits::default()
+            },
+        };
+        let report = run_port(&opts, fw).unwrap();
+        assert!(report.truncated);
+        assert!(report.to_json().contains("\"truncated\": true"), "{}", report.to_json());
+        assert!(report.format_human().contains("Truncated"));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn invalid_utf8_html_is_accounted_not_dropped() {
+        let base = test_dir("invalid_utf8");
+        let src = base.join("src");
+        let out = base.join("out");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("index.html"), b"<html><body>caf\xe9</body></html>").unwrap();
+        let fw = frameworks::find("dioxus").unwrap();
+        let opts = PortOptions {
+            source: src,
+            output: out.clone(),
+            copy_assets: false,
+            files_only: false,
+            limits: SafetyLimits::default(),
+        };
+        let report = run_port(&opts, fw).unwrap();
+        assert_eq!(report.converted_html_count, 0);
+        assert!(
+            report
+                .skipped_with_reason
+                .iter()
+                .any(|(p, r)| p == "index.html" && r == "invalid_utf8"),
+            "{:?}",
+            report.skipped_with_reason
+        );
+        let state = fs::read_to_string(out.join("PORTING_STATE.json")).unwrap();
+        assert!(state.contains("\"path\": \"index.html\""), "{state}");
+        assert!(state.contains("\"reason\": \"invalid_utf8\""), "{state}");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn handwritten_converted_file_not_claimed_as_converted() {
+        let base = test_dir("handwritten");
+        let src = base.join("src");
+        let out = base.join("out");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(out.join("src/converted")).unwrap();
+        fs::write(src.join("index.html"), "<html><body>Hi</body></html>").unwrap();
+        fs::write(out.join("src/converted/index.rs"), "// handwritten").unwrap();
+        let fw = frameworks::find("dioxus").unwrap();
+        let opts = PortOptions {
+            source: src,
+            output: out.clone(),
+            copy_assets: false,
+            files_only: false,
+            limits: SafetyLimits::default(),
+        };
+        run_port(&opts, fw).unwrap();
+        assert_eq!(
+            fs::read_to_string(out.join("src/converted/index.rs")).unwrap(),
+            "// handwritten"
+        );
+        let state = fs::read_to_string(out.join("PORTING_STATE.json")).unwrap();
+        assert!(state.contains("\"converted_modules\": []"), "{state}");
+        assert!(
+            state.contains("\"preexisting_modules\": [\"src/converted/index.rs\"]"),
+            "{state}"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn backslash_filename_reported_faithfully_and_converted() {
+        let base = test_dir("backslash");
+        let src = base.join("src");
+        let out = base.join("out");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("back\\slash.html"), "<html><body>Hi</body></html>").unwrap();
+        let fw = frameworks::find("dioxus").unwrap();
+        let opts = PortOptions {
+            source: src,
+            output: out.clone(),
+            copy_assets: false,
+            files_only: false,
+            limits: SafetyLimits::default(),
+        };
+        let report = run_port(&opts, fw).unwrap();
+        assert_eq!(report.scan.html_files, vec!["back\\slash.html".to_string()]);
+        assert_eq!(report.converted_html_count, 1);
+        assert!(report.skipped_with_reason.is_empty(), "{:?}", report.skipped_with_reason);
         let _ = fs::remove_dir_all(&base);
     }
 }

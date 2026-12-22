@@ -40,7 +40,7 @@ Follow the safety rules and exit-code contract in [AGENTS.md](../../AGENTS.md) s
 ## 3. After the scaffold
 
 1. Read `<OUT>/PORTING_MANIFEST.json` (`code_files_pending_port`, `html_files`, `jsx_files`,
-   `css_files`, `asset_files`), `<OUT>/PORTING_STATE.json` (converted modules, pending files),
+   `css_files`, `asset_files`), `<OUT>/PORTING_STATE.json` (modules actually written, pre-existing modules, pending/skipped files with reasons); check `truncated` and `skipped_with_reason` in the port JSON,
    and `<OUT>/PORTING_PLAN.md`.
 2. Port logic, state, routing, and API calls module by module.
 3. Run `cargo check` and `cargo test` inside `<OUT>` and fix what breaks.

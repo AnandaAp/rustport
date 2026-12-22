@@ -4,6 +4,32 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2-alpha01] - 2026-12-22
+
+### Fixed
+
+- Port honesty: `port --json` now reports `truncated` and
+  `skipped_with_reason` (byte cap, invalid UTF-8, unreadable, not
+  requested); no scanned HTML/JSX/CSS/asset file is dropped silently.
+  `PORTING_STATE.json` lists only modules actually written as
+  `converted_modules`; pre-existing handwritten modules are reported
+  separately as `preexisting_modules`, and skipped files appear in
+  `pending` with their reason.
+- JSX converter: explicitly closed void tags (`<br></br>`) no longer drop
+  the wrapper element; regex literals are treated as opaque during
+  extraction; line comments inside opening tags, `yield`/`await` JSX,
+  SVG camelCase attributes, and `disabled={false}` are handled; the
+  nesting depth cap surfaces as a placeholder comment.
+- Scanner: stack detection parses package.json dependency keys instead of
+  substring search (keywords/scripts no longer false-positive), with
+  extension, config-file, `src-tauri/`, and one-level monorepo
+  (`apps/*/`, `packages/*/`) fallbacks. Config checks are nofollow +
+  is-file; oversized or non-UTF-8 package.json degrades to a bounded
+  partial parse.
+- Unix filenames containing backslashes are reported faithfully and port
+  converts them; shell completions include short flags and
+  `--framework`/`--target` value completion in every shell.
+
 ## [0.1.1-alpha02] - 2026-12-22
 
 ### Added

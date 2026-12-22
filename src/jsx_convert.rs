@@ -62,6 +62,14 @@ pub fn extract_jsx_roots(source: &str) -> Vec<Node> {
             pos = skip_block_comment(&chars, pos);
             continue;
         }
+        if c == '/' && regex_allowed(prev_significant, &last_word) {
+            if let Some(end) = skip_regex(&chars, pos) {
+                pos = end;
+                prev_significant = Some('/');
+                last_word.clear();
+                continue;
+            }
+        }
         if c == '<' && is_jsx_start(&chars, pos) && in_expression_position(prev_significant, &last_word)
         {
             let mut parser = JsxParser {
@@ -104,7 +112,7 @@ fn is_jsx_start(chars: &[char], pos: usize) -> bool {
 }
 
 fn in_expression_position(prev: Option<char>, last_word: &str) -> bool {
-    if last_word == "return" {
+    if matches!(last_word, "return" | "yield" | "await") {
         return true;
     }
     match prev {
@@ -169,6 +177,60 @@ fn skip_block_comment(chars: &[char], mut pos: usize) -> usize {
     chars.len()
 }
 
+/// Conservative regex-vs-division heuristic: a `/` opens a regex literal only
+/// where a value cannot precede it (after operators/openers/keywords), never
+/// after an identifier, number, string, `)` or `]`. Ambiguous cases such as
+/// `a / b / c` stay division; `return /re/` is treated as regex.
+fn regex_allowed(prev: Option<char>, last_word: &str) -> bool {
+    if matches!(
+        last_word,
+        "return" | "typeof" | "case" | "in" | "of" | "new" | "delete" | "void" | "yield"
+            | "await" | "else" | "do"
+    ) {
+        return true;
+    }
+    match prev {
+        None => true,
+        Some(c) => matches!(
+            c,
+            // '<' and '>' excluded: `</tag>` inside captured expressions must
+            // never be mistaken for a regex start.
+            '(' | ',' | '=' | ':' | '[' | '!' | '&' | '|' | '?' | '{' | '}' | ';' | '+' | '-'
+                | '*' | '%' | '^' | '~'
+        ),
+    }
+}
+
+/// Skip a regex literal starting at `/`, including character classes and
+/// flags. Returns None when no closing `/` exists on the same line.
+fn skip_regex(chars: &[char], mut pos: usize) -> Option<usize> {
+    pos += 1;
+    let mut in_class = false;
+    while pos < chars.len() {
+        match chars[pos] {
+            '\\' => pos += 2,
+            '[' => {
+                in_class = true;
+                pos += 1;
+            }
+            ']' => {
+                in_class = false;
+                pos += 1;
+            }
+            '/' if !in_class => {
+                pos += 1;
+                while pos < chars.len() && chars[pos].is_ascii_alphabetic() {
+                    pos += 1;
+                }
+                return Some(pos);
+            }
+            '\n' => return None,
+            _ => pos += 1,
+        }
+    }
+    None
+}
+
 struct JsxParser<'a> {
     chars: &'a [char],
     pos: usize,
@@ -231,8 +293,22 @@ impl<'a> JsxParser<'a> {
         self.pos += 1;
         let start = self.pos;
         let mut depth = 1usize;
+        let mut prev_significant: Option<char> = Some('{');
+        let mut last_word = String::new();
         while self.pos < self.chars.len() {
-            match self.chars[self.pos] {
+            let cur = self.chars[self.pos];
+            if cur == '/'
+                && !matches!(self.chars.get(self.pos + 1), Some('/') | Some('*'))
+                && regex_allowed(prev_significant, &last_word)
+            {
+                if let Some(end) = skip_regex(self.chars, self.pos) {
+                    self.pos = end;
+                    prev_significant = Some('/');
+                    last_word.clear();
+                    continue;
+                }
+            }
+            match cur {
                 '{' => depth += 1,
                 '}' => {
                     depth -= 1;
@@ -262,14 +338,28 @@ impl<'a> JsxParser<'a> {
                 }
                 _ => {}
             }
+            if cur.is_ascii_alphanumeric() || cur == '_' || cur == '$' {
+                last_word.push(cur);
+            } else if !cur.is_whitespace() {
+                last_word.clear();
+            }
+            if !cur.is_whitespace() {
+                prev_significant = Some(cur);
+            }
             self.pos += 1;
         }
         None
     }
 
     fn parse_element(&mut self) -> Option<Node> {
-        if self.peek() != Some('<') || self.depth >= MAX_JSX_DEPTH {
+        if self.peek() != Some('<') {
             return None;
+        }
+        if self.depth >= MAX_JSX_DEPTH {
+            self.skip_balanced_element();
+            return Some(Node::Comment(
+                "nesting depth limit reached; subtree truncated for safety".to_string(),
+            ));
         }
         self.pos += 1;
 
@@ -297,6 +387,12 @@ impl<'a> JsxParser<'a> {
             self.skip_ws();
             if self.starts_with("/*") {
                 self.pos = skip_block_comment(self.chars, self.pos);
+                continue;
+            }
+            if self.starts_with("//") {
+                while self.peek().is_some_and(|c| c != '\n') {
+                    self.pos += 1;
+                }
                 continue;
             }
             if self.starts_with("/>") {
@@ -350,12 +446,23 @@ impl<'a> JsxParser<'a> {
             } else {
                 None
             };
-            attrs.push((map_attr_name(&raw_name), value));
+            match value {
+                // disabled={false} / ={null} / ={undefined}: attribute absent.
+                Some(ref v) if v == "\u{1}omit" => {}
+                // disabled={true}: plain boolean attribute.
+                Some(ref v) if v == "\u{1}bool" => attrs.push((map_attr_name(&raw_name), None)),
+                other => attrs.push((map_attr_name(&raw_name), other)),
+            }
         }
 
         let is_component = tag.chars().next().is_some_and(|c| c.is_ascii_uppercase());
         let lower = tag.to_ascii_lowercase();
         if self_closing || (!is_component && is_void_tag(&lower)) {
+            if !self_closing {
+                // Explicitly closed void tag (<br></br>): consume its own
+                // closing tag so the wrapper element is not dropped.
+                self.consume_explicit_close(&tag);
+            }
             return Some(Node::Element {
                 tag,
                 attrs,
@@ -387,6 +494,79 @@ impl<'a> JsxParser<'a> {
             children,
             self_closing: false,
         })
+    }
+
+    /// Consume `</tag>` (allowing whitespace) when it directly follows.
+    fn consume_explicit_close(&mut self, tag: &str) {
+        if !self.starts_with("</") {
+            return;
+        }
+        let saved = self.pos;
+        self.pos += 2;
+        self.skip_ws();
+        let name = self.read_tag_name();
+        self.skip_ws();
+        if name == tag && self.peek() == Some('>') {
+            self.pos += 1;
+        } else {
+            self.pos = saved;
+        }
+    }
+
+    /// Skip one balanced element subtree (depth-cap truncation path).
+    fn skip_balanced_element(&mut self) {
+        let mut depth = 0usize;
+        while self.pos < self.chars.len() {
+            if self.starts_with("</") {
+                depth = depth.saturating_sub(1);
+                while self.peek().is_some_and(|c| c != '>') {
+                    self.pos += 1;
+                }
+                self.pos += 1;
+                if depth == 0 {
+                    return;
+                }
+                continue;
+            }
+            if self.peek() == Some('<') && is_jsx_start(self.chars, self.pos) {
+                // Scan to the end of the opening tag, respecting quotes/exprs.
+                let mut self_closing = false;
+                self.pos += 1;
+                while self.pos < self.chars.len() {
+                    match self.chars[self.pos] {
+                        '"' | '\'' => {
+                            self.pos = skip_quoted(self.chars, self.pos, self.chars[self.pos]);
+                            continue;
+                        }
+                        '{' => {
+                            let _ = self.capture_expr();
+                            continue;
+                        }
+                        '/' if self.chars.get(self.pos + 1) == Some(&'>') => {
+                            self_closing = true;
+                            self.pos += 2;
+                            break;
+                        }
+                        '>' => {
+                            self.pos += 1;
+                            break;
+                        }
+                        _ => self.pos += 1,
+                    }
+                }
+                if !self_closing {
+                    depth += 1;
+                } else if depth == 0 {
+                    return;
+                }
+                continue;
+            }
+            if self.peek() == Some('{') {
+                let _ = self.capture_expr();
+                continue;
+            }
+            self.pos += 1;
+        }
     }
 
     fn parse_children(&mut self) -> Option<Vec<Node>> {
@@ -449,6 +629,28 @@ fn map_attr_name(name: &str) -> String {
         "encType" => "enctype".to_string(),
         "srcSet" => "srcset".to_string(),
         "dateTime" => "datetime".to_string(),
+        // SVG camelCase attributes map to their kebab-case SVG names.
+        "strokeWidth" => "stroke-width".to_string(),
+        "strokeLinecap" => "stroke-linecap".to_string(),
+        "strokeLinejoin" => "stroke-linejoin".to_string(),
+        "strokeDasharray" => "stroke-dasharray".to_string(),
+        "strokeDashoffset" => "stroke-dashoffset".to_string(),
+        "strokeMiterlimit" => "stroke-miterlimit".to_string(),
+        "strokeOpacity" => "stroke-opacity".to_string(),
+        "fillOpacity" => "fill-opacity".to_string(),
+        "fillRule" => "fill-rule".to_string(),
+        "clipRule" => "clip-rule".to_string(),
+        "clipPath" => "clip-path".to_string(),
+        "textAnchor" => "text-anchor".to_string(),
+        "dominantBaseline" => "dominant-baseline".to_string(),
+        "stopColor" => "stop-color".to_string(),
+        "stopOpacity" => "stop-opacity".to_string(),
+        "floodColor" => "flood-color".to_string(),
+        "floodOpacity" => "flood-opacity".to_string(),
+        "lightingColor" => "lighting-color".to_string(),
+        "markerStart" => "marker-start".to_string(),
+        "markerMid" => "marker-mid".to_string(),
+        "markerEnd" => "marker-end".to_string(),
         other => other.to_string(),
     }
 }
@@ -491,9 +693,13 @@ fn attr_expr_value(expr: &str) -> String {
         return literal;
     }
     let trimmed = expr.trim();
-    if matches!(trimmed, "true" | "false" | "null" | "undefined")
-        || trimmed.parse::<f64>().is_ok()
-    {
+    match trimmed {
+        // Sentinels consumed by the attribute loop in parse_element.
+        "false" | "null" | "undefined" => return "\u{1}omit".to_string(),
+        "true" => return "\u{1}bool".to_string(),
+        _ => {}
+    }
+    if trimmed.parse::<f64>().is_ok() {
         return trimmed.to_string();
     }
     placeholder(expr)
@@ -680,5 +886,64 @@ mod tests {
         let src = "const A = () => <div>{`a` + `b`}</div>;";
         let out = convert_jsx(src, HtmlTarget::DioxusRsx, "A");
         assert!(out.contains("// rustport-expr: `a` + `b`"), "{out}");
+    }
+    #[test]
+    fn explicitly_closed_void_tags_keep_wrapper() {
+        for void in ["br", "input", "img", "hr"] {
+            let src = format!("const A = () => (<div><{void}></{void}><p>x</p></div>);");
+            let out = convert_jsx(&src, HtmlTarget::DioxusRsx, "A");
+            assert!(out.contains("div {"), "{void}: {out}");
+            assert!(out.contains(&format!("{void} {{")), "{void}: {out}");
+            assert!(out.contains("\"x\""), "{void}: {out}");
+        }
+    }
+
+    #[test]
+    fn regex_literals_are_opaque() {
+        let src = r#"const re = /"/; const A = () => <p>ok</p>;"#;
+        let out = convert_jsx(src, HtmlTarget::DioxusRsx, "A");
+        assert!(out.contains("\"ok\""), "{out}");
+        let src2 = "const A = () => (<div>{x.replace(/}/g,'')}<p>y</p></div>);";
+        let out2 = convert_jsx(src2, HtmlTarget::DioxusRsx, "A");
+        assert!(out2.contains("div {"), "{out2}");
+        assert!(out2.contains("\"y\""), "{out2}");
+        // Division must not be eaten as regex.
+        let src3 = "const q = a / b / c; const A = () => <p>d</p>;";
+        assert!(convert_jsx(src3, HtmlTarget::DioxusRsx, "A").contains("\"d\""));
+    }
+
+    #[test]
+    fn line_comment_yield_await_and_boolean_attrs() {
+        let src = "const A = () => (<div // note\n className=\"x\">hi</div>);";
+        let out = convert_jsx(src, HtmlTarget::DioxusRsx, "A");
+        assert!(out.contains("class: \"x\""), "{out}");
+        let gen = "function* g() { yield <p>y</p>; }";
+        assert!(convert_jsx(gen, HtmlTarget::DioxusRsx, "G").contains("\"y\""));
+        let aw = "async function f() { const el = await <p>a</p>; }";
+        assert!(convert_jsx(aw, HtmlTarget::DioxusRsx, "F").contains("\"a\""));
+        let dis = "const A = () => <button disabled={false} hidden={true}>Go</button>;";
+        let out = convert_jsx(dis, HtmlTarget::DioxusRsx, "A");
+        assert!(!out.contains("disabled"), "{out}");
+        assert!(out.contains("hidden: true"), "{out}");
+    }
+
+    #[test]
+    fn svg_camel_case_attrs_preserved_as_kebab() {
+        let src = "const A = () => (<svg viewBox=\"0 0 1 1\"><line strokeWidth={2} strokeLinecap=\"round\" /></svg>);";
+        let leptos = convert_jsx(src, HtmlTarget::LeptosView, "A");
+        assert!(leptos.contains("stroke-width="), "{leptos}");
+        assert!(leptos.contains("stroke-linecap=\"round\""), "{leptos}");
+        let dioxus = convert_jsx(src, HtmlTarget::DioxusRsx, "A");
+        assert!(dioxus.contains("stroke_width:"), "{dioxus}");
+    }
+
+    #[test]
+    fn depth_cap_surfaces_as_comment_not_silent_truncation() {
+        let open = "<div>".repeat(200);
+        let close = "</div>".repeat(200);
+        let src = format!("const A = () => ({open}deep{close});");
+        let out = convert_jsx(&src, HtmlTarget::DioxusRsx, "A");
+        assert!(out.contains("nesting depth limit reached"), "{out}");
+        assert!(out.contains("div {"), "{out}");
     }
 }
