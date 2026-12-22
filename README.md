@@ -4,7 +4,7 @@
 
 <h1 align="center">rustport</h1>
 
-> **Agent-safe, pure Rust CLI** for scanning and scaffolding **Web & Desktop** applications into Rust frameworks (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum`) — with **zero external dependencies** (standard library only).
+> **Agent-safe, pure Rust CLI** for scanning and scaffolding **Web & Desktop** applications into Rust frameworks (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum`) → with **zero external dependencies** (standard library only).
 
 [![Rust](https://img.shields.io/badge/rust-100%25%20std-orange?logo=rust)](https://www.rust-lang.org/)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](#why-zero-dependencies)
@@ -19,10 +19,10 @@
 
 For **Web & Desktop** apps, `rustport` provides a **deterministic, inspectable starting point**:
 
-1. **Read-only project discovery** (`scan`) — detects stacks (React, Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Python Qt/Tk/FastAPI/Flask, Go, C/C++, C#), skips generated/dependency dirs (e.g., `.git`, `node_modules`, `target`), and recommends Rust targets.
-2. **Framework selector with trade-offs** (`frameworks`) — every supported Rust target includes a description, **pros**, **cons**, targets, and maturity.
-3. **Pure-Rust HTML/JSX/SFC → Rust UI conversion** (`convert-html`, `convert-jsx`, `convert-sfc`) — converts HTML markup, JSX/TSX components, and Vue/Svelte/Astro single-file components into `Dioxus rsx!`, `Leptos view!`, or `Yew html!`. JavaScript expressions become clearly-marked placeholders; business logic is ported separately.
-4. **Non-destructive project scaffolding** (`port`) — generates `Cargo.toml`, `src/main.rs`, converted UI modules, copied static assets (optional), `PORTING_MANIFEST.json`, `PORTING_STATE.json` (agent resume state), and `PORTING_PLAN.md` into an isolated `--output` directory.
+1. **Read-only project discovery** (`scan`) → detects stacks (React, Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Python Qt/Tk/FastAPI/Flask, Go, C/C++, C#), skips generated/dependency dirs (e.g., `.git`, `node_modules`, `target`), and recommends Rust targets.
+2. **Framework selector with trade-offs** (`frameworks`) → every supported Rust target includes a description, **pros**, **cons**, targets, and maturity.
+3. **Pure-Rust HTML/JSX/SFC → Rust UI conversion** (`convert-html`, `convert-jsx`, `convert-sfc`) → converts HTML markup, JSX/TSX components, and Vue/Svelte/Astro single-file components into `Dioxus rsx!`, `Leptos view!`, or `Yew html!`. JavaScript expressions become clearly-marked placeholders; business logic is ported separately.
+4. **Non-destructive project scaffolding** (`port`) → generates `Cargo.toml`, `src/main.rs`, converted UI modules, copied static assets (optional), `PORTING_MANIFEST.json`, `PORTING_STATE.json` (agent resume state), and `PORTING_PLAN.md` into an isolated `--output` directory.
 
 ### How `rustport` Compares
 
@@ -30,7 +30,7 @@ For **Web & Desktop** apps, `rustport` provides a **deterministic, inspectable s
 |---|---|---|---|
 | **C → Rust transpilers & de-unsafing** (`Corrode`, `C2Rust`, `Laertes`, `Crown`, `CRustS`, `DARPA TRACTOR`) | Low-level C codebases | Automated C-to-Rust translation (safety/de-unsafing passes follow separately) | Targets low-level C, not Web/Desktop frameworks |
 | **LLM-only migration** | Arbitrary codebases via prompts | Ad-hoc generated code | Non-deterministic; risks silent overwrites, missed files, or hallucinated structure |
-| **`rustport`** | **Web & Desktop → Rust frameworks** | Deterministic scaffold, converted HTML/JSX/SFC UI (`rsx!`/`view!`/`html!`), `PORTING_MANIFEST.json`, `PORTING_STATE.json`, `PORTING_PLAN.md` | **Agent-safe** (read-only `--source`, `--dry-run`, no silent overwrites, zero external deps) — built as the starting point for humans and AI agents |
+| **`rustport`** | **Web & Desktop → Rust frameworks** | Deterministic scaffold, converted HTML/JSX/SFC UI (`rsx!`/`view!`/`html!`), `PORTING_MANIFEST.json`, `PORTING_STATE.json`, `PORTING_PLAN.md` | **Agent-safe** (read-only `--source`, `--dry-run`, no silent overwrites, zero external deps) → built as the starting point for humans and AI agents |
 
 ---
 
@@ -239,11 +239,11 @@ cargo test --test porting_matrix    # language/stack matrix only
 
 ## Documentation
 
-- [AGENTS.md](./AGENTS.md) — Repo entry guide, operational contract, and safe workflow for AI coding agents.
-- [CONTEXT.md](./CONTEXT.md) — Repo map: module graph, CLI flow, change-impact (`Hits` / `Does not hit`), and test gaps.
-- [docs/TEST_EVIDENCE.md](./docs/TEST_EVIDENCE.md) — Recorded multi-language porting test evidence.
-- [skills/rustport/SKILL.md](./skills/rustport/SKILL.md) — Reusable agent skill for porting projects with the `rustport` CLI.
-- [CHANGELOG.md](./CHANGELOG.md) — Release history (Keep a Changelog format).
+- [AGENTS.md](./AGENTS.md) → Repo entry guide, operational contract, and safe workflow for AI coding agents.
+- [CONTEXT.md](./CONTEXT.md) → Repo map: module graph, CLI flow, change-impact (`Hits` / `Does not hit`), and test gaps.
+- [docs/TEST_EVIDENCE.md](./docs/TEST_EVIDENCE.md) → Recorded multi-language porting test evidence.
+- [skills/rustport/SKILL.md](./skills/rustport/SKILL.md) → Reusable agent skill for porting projects with the `rustport` CLI.
+- [CHANGELOG.md](./CHANGELOG.md) → Release history (Keep a Changelog format).
 
 ### AI Agent & Plugin Support
 
