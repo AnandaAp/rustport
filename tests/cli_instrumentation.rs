@@ -289,17 +289,15 @@ fn distinguishes_runtime_io_exit_one_from_safety_exit_two() {
     fs::create_dir_all(&src).unwrap();
     fs::write(src.join("index.html"), "<html><body><h1>Hi</h1></body></html>").unwrap();
 
-    // Runtime/IO error: parent of output is a regular file, not a directory -> exit 1.
-    let blocker = base.join("blocker");
-    fs::write(&blocker, "not a dir").unwrap();
+    // Runtime/IO error: convert-html input file does not exist -> exit 1 on
+    // every OS. (Port path problems are safety blocks, exit 2, on Windows.)
+    let missing = base.join("missing.html");
     let io_fail = run(&[
-        "port",
-        "--source",
-        src.to_str().unwrap(),
-        "--output",
-        blocker.join("out").to_str().unwrap(),
-        "--framework",
+        "convert-html",
+        "--target",
         "dioxus",
+        "--input",
+        missing.to_str().unwrap(),
     ]);
     assert_eq!(
         io_fail.status.code(),
