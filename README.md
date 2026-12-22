@@ -4,7 +4,7 @@
 
 <h1 align="center">rustport</h1>
 
-> **Agent-safe, pure Rust CLI** for scanning and scaffolding **Web & Desktop** applications into Rust frameworks (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum`) → with **zero external dependencies** (standard library only).
+> **Agent-safe, pure Rust CLI + MCP server** that scans **Web, Desktop & Backend** projects (React, Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Node.js, Python, Go, C/C++, C#/.NET, static HTML), converts HTML/JSX/SFC UI to Dioxus `rsx!`, Leptos `view!` or Yew `html!`, and scaffolds guarded, resumable ports into 8 Rust frameworks (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum`) → **zero external dependencies** (standard library only). Non-UI code is inventoried as pending port, never silently dropped.
 
 [![Rust](https://img.shields.io/badge/rust-100%25%20std-orange?logo=rust)](https://www.rust-lang.org/)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](#why-zero-dependencies)
@@ -80,7 +80,7 @@ pub fn TaskCard() -> Element {
 
 `rustport` is **not** a single-command syntax transpiler. Early Rust migration tools (`Corrode`, `C2Rust`) and later safety/de-unsafing efforts (`Laertes`, `Crown`, `CRustS`, `DARPA TRACTOR`) focused on mechanically translating C into Rust. Today, no single tool reliably turns an arbitrary codebase into safe, idiomatic Rust without human review and tests.
 
-For **Web & Desktop** apps, `rustport` provides a **deterministic, inspectable starting point**:
+For **Web, Desktop & Backend** apps, `rustport` provides a **deterministic, inspectable starting point**:
 
 1. **Read-only project discovery** (`scan`) → detects stacks (React, Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Python Qt/Tk/FastAPI/Flask, Go, C/C++, C#), skips generated/dependency dirs (e.g., `.git`, `node_modules`, `target`), and recommends Rust targets.
 2. **Framework selector with trade-offs** (`frameworks`) → every supported Rust target includes a description, **pros**, **cons**, targets, and maturity.
@@ -93,7 +93,7 @@ For **Web & Desktop** apps, `rustport` provides a **deterministic, inspectable s
 |---|---|---|---|
 | **C → Rust transpilers & de-unsafing** (`Corrode`, `C2Rust`, `Laertes`, `Crown`, `CRustS`, `DARPA TRACTOR`) | Low-level C codebases | Automated C-to-Rust translation (safety/de-unsafing passes follow separately) | Targets low-level C, not Web/Desktop frameworks |
 | **LLM-only migration** | Arbitrary codebases via prompts | Ad-hoc generated code | Non-deterministic; risks silent overwrites, missed files, or hallucinated structure |
-| **`rustport`** | **Web & Desktop → Rust frameworks** | Deterministic scaffold, converted HTML/JSX/SFC UI (`rsx!`/`view!`/`html!`), `PORTING_MANIFEST.json`, `PORTING_STATE.json`, `PORTING_PLAN.md` | **Agent-safe** (read-only `--source`, `--dry-run`, no silent overwrites, zero external deps) → built as the starting point for humans and AI agents |
+| **`rustport`** | **Web, Desktop & Backend → 8 Rust frameworks** | Deterministic scaffold, converted HTML/JSX/SFC UI (`rsx!`/`view!`/`html!`), `PORTING_MANIFEST.json`, `PORTING_STATE.json`, `PORTING_PLAN.md` | **Agent-safe** (read-only `--source`, `--dry-run`, no silent overwrites, zero external deps) → built as the starting point for humans and AI agents |
 
 ---
 

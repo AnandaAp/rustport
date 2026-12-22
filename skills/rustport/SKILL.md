@@ -1,10 +1,12 @@
 ---
 name: rustport
 description: >
-  Scan a Web or Desktop project and scaffold it into a Rust framework (dioxus, leptos, yew,
-  egui, iced, slint, tauri, axum) with the agent-safe `rustport` CLI. Use when the user wants to
-  port, migrate, rewrite, or convert a React, Next.js, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Node.js, Python,
-  Go, C/C++, or C#/.NET app (or a plain HTML page) to Rust, or says "rustport".
+  Scan a Web, Desktop, or Backend project, convert its HTML/JSX/SFC UI, and scaffold a guarded,
+  resumable port into a Rust framework (dioxus, leptos, yew, egui, iced, slint, tauri, axum) with
+  the agent-safe `rustport` CLI or its MCP server. Use when the user wants to port, migrate,
+  rewrite, or convert a React, Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro,
+  Electron, Tauri, Node.js, Python, Go, C/C++, or C#/.NET app (or a plain HTML page) to Rust,
+  or says "rustport".
 ---
 
 # rustport -> agent-safe porting workflow

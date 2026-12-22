@@ -1,6 +1,6 @@
 # AGENTS.md → `rustport` Agent Entry & Operating Guide
 
-Pure-Rust, zero-dependency CLI for scanning and scaffolding Web & Desktop projects into Rust UI/backend frameworks (`dioxus`, `leptos`, `yew`, `egui`, `iced`, `slint`, `tauri`, `axum`).
+Pure-Rust, zero-dependency CLI + MCP server for scanning Web, Desktop & Backend projects (React, Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Node.js, Python, Go, C/C++, C#/.NET, static HTML), converting HTML/JSX/SFC UI, and scaffolding guarded, resumable ports into 8 Rust UI/backend frameworks (`dioxus`, `leptos`, `yew`, `egui`, `iced`, `slint`, `tauri`, `axum`).
 
 ## 1. Where things live (Repo Routing)
 

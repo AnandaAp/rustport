@@ -1,12 +1,17 @@
 # rustport
 
-> Agent-safe CLI and MCP server that scans Web/Desktop apps (React, Next.js, Vue,
-> Svelte, SvelteKit, Astro, Angular, Nuxt, Electron, Tauri) and scaffolds ports to
-> Rust frameworks (Dioxus, Leptos, Yew, egui, iced, Slint, Tauri v2, Axum).
-> Pure Rust, zero external dependencies.
+> Agent-safe CLI and MCP server that scans Web, Desktop and Backend projects
+> (React, Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron,
+> Tauri, Node.js, Python, Go, C/C++, C#/.NET, static HTML), converts HTML/JSX/SFC
+> UI to Dioxus rsx!, Leptos view! or Yew html!, and scaffolds guarded, resumable
+> ports into 8 Rust frameworks (Dioxus, Leptos, Yew, egui, iced, Slint, Tauri v2,
+> Axum). Pure Rust, zero external dependencies. Detection covers every stack
+> above; automatic UI conversion covers HTML/JSX/SFC, other code is inventoried
+> as pending port.
 
 ## When to use it
-- A user asks to port or migrate a React/Vue/Svelte/Astro app to Dioxus, Leptos or Yew.
+- A user asks to port or migrate a web/desktop/backend app (React, Vue, Svelte,
+  Angular, Astro, Electron, Node, Python, Go, C/C++, C#) to a Rust framework.
 - An agent needs a deterministic, inspectable migration scaffold instead of
   hand-writing every file: converted UI modules, PORTING_MANIFEST.json,
   PORTING_STATE.json (resume state) and PORTING_PLAN.md.

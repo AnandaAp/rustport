@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "rustport",
-  "description": "Agent-safe CLI for porting Web and Desktop projects into Rust.",
+  "description": "Agent-safe CLI + MCP server: scan React, Next.js, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Node, Python, Go, C/C++ and C# projects, convert HTML/JSX/SFC UI, scaffold resumable ports to 8 Rust frameworks (dioxus, leptos, yew, egui, iced, slint, tauri, axum). Std-only.",
   "owner": {
     "name": "AnandaAp",
     "url": "https://github.com/AnandaAp"
@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "rustport",
-      "description": "Scan and scaffold Web/Desktop projects into Rust frameworks with guarded, dry-run-first commands.",
+      "description": "Scan web/desktop/backend projects, convert HTML/JSX/SFC UI, and scaffold resumable ports into 8 Rust frameworks with guarded, dry-run-first commands.",
       "source": "./",
       "category": "development"
     }

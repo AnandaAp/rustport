@@ -1,10 +1,13 @@
-//! rustport: port Web/Desktop apps to Rust frameworks, safely.
+//! rustport: scan and port web/desktop/backend apps to Rust frameworks, safely.
 //!
-//! `rustport` scans an existing project (React, Next.js, Vue, Svelte,
-//! SvelteKit, Astro, Angular, Nuxt, Electron, Tauri and more), converts
+//! `rustport` scans an existing web, desktop or backend project (React,
+//! Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron,
+//! Tauri, Node.js, Python, Go, C/C++, C#/.NET, static HTML), converts
 //! HTML/JSX/SFC UI into Dioxus `rsx!`, Leptos `view!` or Yew `html!`, and
-//! scaffolds the port into an isolated output directory with a manifest,
-//! resume state and a porting plan.
+//! scaffolds a guarded, resumable port into one of 8 Rust frameworks
+//! (Dioxus, Leptos, Yew, egui, iced, Slint, Tauri v2, Axum) in an isolated
+//! output directory with a manifest, resume state and a porting plan.
+//! Non-UI code is inventoried as pending port, never silently dropped.
 //!
 //! It is built for coding agents as much as for humans: a stdio MCP server
 //! (`rustport mcp`), `--json` output, deterministic exit codes, a read-only

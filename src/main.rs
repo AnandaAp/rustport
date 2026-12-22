@@ -1,4 +1,4 @@
-//! rustport — Agent-safe 100% Rust CLI tool for scanning and porting Web/Desktop apps to Rust.
+//! rustport -> Agent-safe 100% Rust CLI + MCP server for scanning and porting web/desktop/backend apps to Rust.
 //!
 //! Exit codes:
 //!   0 = success
@@ -31,7 +31,7 @@ const MAX_CONVERT_INPUT_BYTES: u64 = 8 * 1024 * 1024;
 
 fn print_help() -> ExitCode {
     write_stdout(&format!(
-        r#"rustport v{VERSION} -> Agent-safe 100% Rust Web/Desktop -> Rust porting CLI
+        r#"rustport v{VERSION} -> Agent-safe 100% Rust web/desktop/backend -> Rust porting CLI + MCP server
 
 USAGE:
   rustport frameworks [--json]
