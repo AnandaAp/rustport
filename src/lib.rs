@@ -6,6 +6,7 @@ pub mod frameworks;
 pub mod html_convert;
 pub mod html_parser;
 pub mod jsx_convert;
+pub mod mcp;
 pub mod json;
 pub mod porter;
 pub mod safety;

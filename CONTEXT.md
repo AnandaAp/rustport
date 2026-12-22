@@ -1,10 +1,10 @@
 # rustport → System Map & Context
 
-Single-file map of `rustport` (sized intentionally for a 14-file modular crate; no `objects/`/`processes/`/`effects/` split needed). Source of truth is always the code in `src/`.
+Single-file map of `rustport` (sized intentionally for a 15-file modular crate; no `objects/`/`processes/`/`effects/` split needed). Source of truth is always the code in `src/`.
 
 ## CLI Flow
 
-Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 8 commands; exit codes `0` ok / `1` runtime error / `2` usage or safety block):
+Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 9 commands; exit codes `0` ok / `1` runtime error / `2` usage or safety block):
 
 - `frameworks [--json]` → `cmd_frameworks` → `frameworks::render_json` / `format_table_human`
 - `scan --source <DIR> ...` → `cmd_scan` → `scanner::scan_project` → `safety::validate_source_dir`
@@ -14,25 +14,27 @@ Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 8 commands; exit cod
 - `port --source <DIR> --output <DIR> [--resume] ...` → `cmd_port` → `frameworks::find` / `prompt_interactive` → `porter::run_port` (`--resume` reads/validates existing `PORTING_STATE.json` before writing; malformed/traversal state exits `2` untouched)
 - `completions <bash|zsh|fish|powershell>` → `cmd_completions` → `completions::completion_script`
 - `doctor [--json]` → `cmd_doctor` → `doctor::run_doctor` (exit `1` if any check fails)
+- `mcp` → `cmd_mcp` → `mcp::run_mcp_stdio` (stdio JSON-RPC 2.0 MCP server; tools `scan`/`frameworks`/`doctor`/`convert_html`/`convert_jsx`/`convert_sfc`/`port`, port dry-run by default, writes need `dry_run:false` + `confirm:true`)
 
 ## Modules
 
 | File | Lines | Owns | Direct `crate::` imports | Unit tests |
 |---|---|---|---|---|
-| [src/lib.rs](src/lib.rs) | 14 | Public library module exports shared by CLI and integration tests | *(re-exports)* | unit tests run via `cargo test --lib` |
-| [src/main.rs](src/main.rs) | 464 | Thin CLI entrypoint, arg parsing helpers, `--version`/`--help`, `BrokenPipe`-safe stdout, exit codes | `rustport::*` | covered by [tests/cli_instrumentation.rs](tests/cli_instrumentation.rs) |
-| [src/completions.rs](src/completions.rs) | 244 | Static shell completion scripts (bash/zsh/fish/PowerShell) | *(leaf)* | yes |
+| [src/lib.rs](src/lib.rs) | 15 | Public library module exports shared by CLI and integration tests | *(re-exports)* | unit tests run via `cargo test --lib` |
+| [src/main.rs](src/main.rs) | 475 | Thin CLI entrypoint, arg parsing helpers, `--version`/`--help`, `BrokenPipe`-safe stdout, exit codes | `rustport::*` | covered by [tests/cli_instrumentation.rs](tests/cli_instrumentation.rs) |
+| [src/completions.rs](src/completions.rs) | 245 | Static shell completion scripts (bash/zsh/fish/PowerShell) | *(leaf)* | yes |
 | [src/doctor.rs](src/doctor.rs) | 245 | `doctor` self-check: catalog + live guardrail checks in a temp dir | `frameworks`, `json`, `porter`, `safety` | yes |
 | [src/frameworks.rs](src/frameworks.rs) | 322 | `HtmlTarget`, `FrameworkInfo`, `FRAMEWORKS`, human/JSON render, interactive prompt | `json`, `templates` | yes |
 | [src/templates.rs](src/templates.rs) | 322 | `cargo_toml()` and `main_rs()` scaffold templates (escaped `app_title`) | `safety` | yes |
-| [src/html_parser.rs](src/html_parser.rs) | 329 | Pure-Rust bounded-depth (`MAX_HTML_DEPTH = 128`) HTML tokenizer/parser, zero-alloc lookahead, `Node`, `is_void_tag` | *(leaf)* | yes (incl. seeded-LCG mutation test) |
-| [src/html_convert.rs](src/html_convert.rs) | 370 | `convert_html` for `dioxus` / `leptos` / `yew`, SVG attr mapping, component/comment/RSX sanitizing | `frameworks::HtmlTarget`, `html_parser`, `safety` | yes |
-| [src/jsx_convert.rs](src/jsx_convert.rs) | 1021 | JSX/TSX extraction to shared `Node` tree, expression placeholders, seeded mutation fuzz test | `frameworks::HtmlTarget`, `html_convert`, `html_parser` | yes |
+| [src/html_parser.rs](src/html_parser.rs) | 347 | Pure-Rust bounded-depth (`MAX_HTML_DEPTH = 128`) HTML tokenizer/parser, zero-alloc lookahead, `Node`, `is_void_tag` | *(leaf)* | yes (incl. seeded-LCG mutation test) |
+| [src/html_convert.rs](src/html_convert.rs) | 932 | `convert_html`/`convert_nodes` for `dioxus` / `leptos` / `yew`, semantic conditional/list/handler rendering, SVG attr mapping, component/comment/RSX sanitizing | `frameworks::HtmlTarget`, `html_parser`, `safety` | yes |
+| [src/jsx_convert.rs](src/jsx_convert.rs) | 1614 | JSX/TSX extraction to shared `Node` tree, semantic `useState`/handler/list/conditional mapping, expression placeholders, seeded mutation fuzz test | `frameworks::HtmlTarget`, `html_convert`, `html_parser` | yes |
 | [src/sfc_convert.rs](src/sfc_convert.rs) | 786 | Vue/Svelte/Astro SFC template extraction to shared `Node` tree, directive/expression placeholders, seeded mutation fuzz test | `frameworks::HtmlTarget`, `html_convert`, `html_parser` | yes |
-| [src/json.rs](src/json.rs) | 49 | `escape`, `str_array`, `string_array` | *(leaf)* | yes |
-| [src/porter.rs](src/porter.rs) | 2053 | `PortOptions` (`files_only`), `PortReport` (`schema_version`, `truncated`, `skipped_with_reason`, resume counts), `run_port` (incl. `--resume` state load/validation, CSS `styles` mapping), `copy_asset_guarded`, `write_guarded`, `PORTING_PLAN.md`, `PORTING_MANIFEST.json` & `PORTING_STATE.json` | `frameworks`, `html_convert`, `jsx_convert`, `json`, `safety`, `scanner` | yes |
-| [src/safety.rs](src/safety.rs) | 911 | `SafetyLimits`, `SafetyError`, path normalization, traversal/overlap/system-dir/symlink checks, `safe_join`, `ensure_no_symlink_components`, Rust string escaping, `is_ignored_dir`, `sanitize_ident` | *(leaf)* | yes |
-| [src/scanner.rs](src/scanner.rs) | 895 | `ProjectScan`, `scan_project` (read-only stack detection & file classification) | `json`, `safety` | yes |
+| [src/json.rs](src/json.rs) | 338 | `escape`, `str_array`, `string_array`, bounded JSON `Value` parser/serializer for MCP | *(leaf)* | yes |
+| [src/porter.rs](src/porter.rs) | 2060 | `PortOptions` (`files_only`), `PortReport` (`schema_version`, `truncated`, `skipped_with_reason`, resume counts), `run_port` (incl. `--resume` state load/validation, CSS `styles` mapping), `copy_asset_guarded`, `write_guarded`, `PORTING_PLAN.md`, `PORTING_MANIFEST.json` & `PORTING_STATE.json` | `frameworks`, `html_convert`, `jsx_convert`, `json`, `safety`, `scanner` | yes |
+| [src/safety.rs](src/safety.rs) | 932 | `SafetyLimits`, `SafetyError`, path normalization, traversal/overlap/system-dir/symlink checks, `safe_join`, `ensure_no_symlink_components`, Rust string escaping, `is_ignored_dir`, `sanitize_ident` | *(leaf)* | yes |
+| [src/scanner.rs](src/scanner.rs) | 961 | `ProjectScan` (incl. `other_files` accounting), `scan_project` (read-only stack detection & file classification) | `json`, `safety` | yes |
+| [src/mcp.rs](src/mcp.rs) | 549 | MCP stdio JSON-RPC server (`initialize`/`ping`/`tools/list`/`tools/call`), bounded lines, port write confirmation gate | `doctor`, `frameworks`, `html_convert`, `json`, `jsx_convert`, `porter`, `safety`, `scanner`, `sfc_convert` | yes |
 
 ## Change Impact
 
@@ -47,6 +49,7 @@ First-order only. Check outside referrers before renaming root docs or CLI flags
 | `src/jsx_convert.rs` (`convert_jsx`, `extract_jsx_roots`) | `main.rs` (`convert-jsx`), `porter.rs` (converted JSX modules) | `scanner.rs`, `safety.rs` |
 | `src/sfc_convert.rs` (`convert_sfc`, `SfcFormat`) | `main.rs` (`convert-sfc`), `porter.rs` (converted SFC modules), `scanner.rs` (`sfc_files`) | `safety.rs` |
 | `src/completions.rs` / `src/doctor.rs` | `main.rs` (`completions` / `doctor` commands) | `porter.rs` scaffold output (doctor only dry-runs it) |
+| `src/mcp.rs` / `src/json.rs` parser | `main.rs` (`mcp` command), MCP clients | CLI commands, scaffold output |
 | `src/scanner.rs` (`ProjectScan`, `scan_project`) | `main.rs` (`scan --json`), `porter.rs` (`PORTING_MANIFEST.json`, `PORTING_STATE.json`, `PORTING_PLAN.md`), stack matrix in [docs/TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md) | `frameworks.rs`, `html_convert.rs`, `safety.rs` |
 | `src/porter.rs` (`PortOptions`, `PortReport`, `run_port`) | `main.rs` (`port`, `--resume`), generated `PORTING_MANIFEST.json` / `PORTING_STATE.json` / `PORTING_PLAN.md` | `scan`, `frameworks`, `convert-html` commands |
 | `tests/porting_matrix.rs` | [docs/TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md) (regenerate the table and raw output) | `src/` |

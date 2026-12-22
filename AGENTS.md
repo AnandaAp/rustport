@@ -9,7 +9,7 @@ Pure-Rust, zero-dependency CLI for scanning and scaffolding Web & Desktop projec
 | [CONTEXT.md](CONTEXT.md) | Repo map: module graph, CLI flow, change-impact (`Hits` / `Does not hit`), test gaps |
 | [README.md](README.md) | Human overview, usage examples, and supported frameworks |
 | [Cargo.toml](Cargo.toml) | Zero-dependency package manifest and release profile |
-| `src/` | All 14 Rust source files (`lib.rs` + `main.rs` + 12 core modules); see [CONTEXT.md](CONTEXT.md#modules) |
+| `src/` | All 15 Rust source files (`lib.rs` + `main.rs` + 13 core modules); see [CONTEXT.md](CONTEXT.md#modules) |
 | `tests/` | [porting_matrix.rs](tests/porting_matrix.rs) (12-stack matrix), [cli_instrumentation.rs](tests/cli_instrumentation.rs) (CLI flags, schema, symlink/injection guards), and [fixture_corpus.rs](tests/fixture_corpus.rs) with hand-written project trees under `tests/fixtures/` |
 | `docs/` | [TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md): recorded test matrix and raw `cargo test` output (linked from `README.md`) |
 | `skills/` | [skills/rustport/SKILL.md](skills/rustport/SKILL.md): reusable agent skill for running `rustport` |
@@ -71,6 +71,7 @@ $BIN convert-jsx --input /path/to/App.tsx --target dioxus --component App
 $BIN convert-sfc --input /path/to/App.vue --target dioxus --component App
 $BIN doctor --json
 $BIN completions bash
+$BIN mcp   # MCP server over stdio (tools: scan, frameworks, doctor, convert_*, port dry-run by default)
 ```
 
 After Step 4: read `<output>/PORTING_MANIFEST.json`, `<output>/PORTING_STATE.json` (modules actually written, pre-existing modules, module-to-source mapping, pending/skipped files with reasons), and `<output>/PORTING_PLAN.md`, port logic/state/API calls module by module, then run `cargo check` / `cargo test` inside `<output>`. To continue a previous port (retry skipped files, pick up new sources, leave converted modules untouched), re-run with `--resume`; the JSON report gains `resumed`, `already_done`, `retried`, and `newly_converted`. `--resume` cannot combine with `--files-only`.

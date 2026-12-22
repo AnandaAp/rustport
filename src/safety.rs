@@ -697,9 +697,26 @@ pub fn escape_rust_format_str(s: &str) -> String {
 /// Sanitize a filename stem into a valid Rust module identifier.
 pub fn sanitize_ident(raw: &str) -> String {
     let mut out = String::new();
-    for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() {
+    let chars: Vec<char> = raw.chars().collect();
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch.is_ascii_uppercase() {
+            // Keep camelCase word boundaries: AboutSection -> about_section,
+            // HTMLView -> html_view (dogfood finding: names were flattened).
+            let prev_raw = if i > 0 { Some(chars[i - 1]) } else { None };
+            let next_is_lower = chars.get(i + 1).is_some_and(|c| c.is_ascii_lowercase());
+            if !out.is_empty() && !out.ends_with('_') {
+                if let Some(p) = prev_raw {
+                    if p.is_ascii_lowercase()
+                        || p.is_ascii_digit()
+                        || (p.is_ascii_uppercase() && next_is_lower)
+                    {
+                        out.push('_');
+                    }
+                }
+            }
             out.push(ch.to_ascii_lowercase());
+        } else if ch.is_ascii_alphanumeric() {
+            out.push(ch);
         } else if (ch == '-' || ch == '_' || ch == ' ' || ch == '.') && !out.ends_with('_') {
             out.push('_');
         }
@@ -814,6 +831,10 @@ mod tests {
         assert_eq!(sanitize_ident("My-Page.html"), "my_page_html");
         assert_eq!(sanitize_ident("404"), "m_404");
         assert_eq!(sanitize_ident("type"), "type_page");
+        // Dogfood: camelCase component files keep word boundaries.
+        assert_eq!(sanitize_ident("AboutSection"), "about_section");
+        assert_eq!(sanitize_ident("HTMLView"), "html_view");
+        assert_eq!(sanitize_ident("App"), "app");
     }
 
     #[test]

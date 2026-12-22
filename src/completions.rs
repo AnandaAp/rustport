@@ -12,6 +12,7 @@ pub const COMMANDS: &[&str] = &[
     "port",
     "completions",
     "doctor",
+    "mcp",
     "help",
 ];
 

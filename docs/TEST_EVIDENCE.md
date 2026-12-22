@@ -1,6 +1,6 @@
 # Test Evidence → Multi-Language Porting Matrix
 
-Verification output from running `cargo test` on **Linux (`x86_64`)** for `rustport` v0.1.2-alpha03, covering library unit tests (`src/lib.rs`) and CLI integration suites ([tests/cli_instrumentation.rs](../tests/cli_instrumentation.rs), [tests/porting_matrix.rs](../tests/porting_matrix.rs), and [tests/fixture_corpus.rs](../tests/fixture_corpus.rs)).
+Verification output from running `cargo test` on **Linux (`x86_64`)** for `rustport` v0.1.2-beta01, covering library unit tests (`src/lib.rs`) and CLI integration suites ([tests/cli_instrumentation.rs](../tests/cli_instrumentation.rs), [tests/porting_matrix.rs](../tests/porting_matrix.rs), and [tests/fixture_corpus.rs](../tests/fixture_corpus.rs)).
 
 Every case runs three end-to-end steps against a temporary fixture under `target/rustport-matrix/` (cleaned up after each run; avoids macOS `/var/folders` hitting the `/var` safety block):
 
@@ -44,17 +44,65 @@ Every case runs three end-to-end steps against a temporary fixture under `target
 - CSS pipeline: PASS (copied CSS recorded in state `styles` with `used_by`, plan Styles section, module header comments; no-CSS projects unchanged; uncopied CSS keeps `copy_assets_not_requested` accounting).
 - Fixture corpus: PASS (6 hand-written project trees under `tests/fixtures/` scan with expected stacks; dry-run port accounts every HTML/JSX/SFC/CSS/asset file with zero skips and zero writes; one real port writes non-empty modules).
 - Converter fuzz: PASS (seeded LCG mutation, 2,400 cases each for JSX and SFC converters across dioxus/leptos/yew; no panic, output always produced).
+- Semantic JSX conversion: PASS (`useState` -> dioxus `use_signal` / leptos `signal` / yew `use_state`, DOM handlers -> target handler syntax with TODO body, `.map` -> dioxus `for` / leptos `For` with key closure / yew iterator `html!`, `&&`/ternary -> dioxus `if`/`else` / leptos `Show`+fallback / yew `if` expression, identifier children as expressions; complex conditions keep structure with a TODO and `true` placeholder).
+- MCP server mode: PASS (stdio JSON-RPC `initialize`/`ping`/`tools/list`/`tools/call` for 7 tools, `structuredContent` for JSON results, malformed line -> `-32700`, unknown method -> `-32601`, notifications silent, `port` write refused without `dry_run: false` + `confirm: true`).
+
+## Dogfood: Two Real Projects (v0.1.2-beta01)
+
+Read-only `scan --json` and `port --dry-run --json` (dioxus + leptos) against
+two real React/Vite projects, plus real ports into a temp output for output
+inspection. Sources were never modified.
+
+| Project | Files | Stacks | Converted | Copied (css+assets) | Skipped w/ reason | Truncated |
+|---|---|---|---|---|---|---|
+| Portfolio site (React 19 + Vite + Tailwind) | 39 | React, Vite | 13 | 9 | 0 | no |
+| Gamelan analysis frontend (React 18 + Vite) | 34 | React, Vite | 10 | 16 | 0 | no |
+
+Findings fixed in beta01:
+
+- Public videos (`.mp4`/`.webm`, 10 files), `robots.txt`, `sitemap.xml`,
+  `public/index.md`, and lottie JSON under `src/assets/` were in no scan
+  bucket: not copied, not pending, not skipped. Media/text extensions are
+  now assets, data files under `public/`/`assets/` are assets, and every
+  remaining file is listed in scan `other_files` and `PORTING_STATE.json`
+  pending as `unclassified`. Both projects now account for every file.
+- Component/module/prop names were flattened (`ScrollReveal.tsx` ->
+  `scrollreveal.rs` / `Scrollreveal`, `currentTheme` -> `currenttheme`).
+  Names now keep word boundaries (`scroll_reveal.rs` / `ScrollReveal`,
+  `current_theme`).
+- Ternary/`&&` JSX branches (mobile nav, theme icons) collapsed into
+  truncated placeholder comments, losing whole subtrees. They now render
+  as target conditional structure (see semantic conversion above).
+- HTML `<title>` vanished with `<head>`; it now surfaces as a
+  port-to-head comment. JSX `ref` attributes became invalid `ref:` attrs;
+  they are TODO comments on dioxus/leptos now.
+- `useState(null)` produced invalid `signal(null)`; it maps to `None`.
+  `onDragEnter`/`onDragLeave` and leptos plain-element `key` attrs are
+  handled instead of leaking camelCase attribute names.
+
+Scoped down (honest limits, not fixed):
+
+- Expression attributes (template-literal `className`, `aria-label={...}`)
+  and complex child expressions (chained `.map` with block bodies,
+  `useEffect`/`useRef` logic, custom hooks) remain visible placeholders;
+  placeholder comments dropped from 16 to 7 in the portfolio port and the
+  remaining ones are genuinely non-trivial logic.
+- `index.html` conversion keeps body markup only (plus the title comment);
+  meta tags, preloads, and the module script tag need manual head wiring.
+- Generated components are scaffolds: state declarations and handler
+  signatures exist, but handler bodies, effects, and data flow are TODOs
+  for the porter. No claim that generated code compiles unedited.
 
 ## Raw `cargo test` Summary
 
 ```text
      Running unittests src/lib.rs
-running 77 tests
-test result: ok. 77 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+running 92 tests
+test result: ok. 92 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
 
      Running tests/cli_instrumentation.rs
-running 12 tests
-test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+running 13 tests
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
 
      Running tests/fixture_corpus.rs
 running 2 tests
@@ -65,7 +113,7 @@ running 4 tests
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
 ```
 
-*(Tests in `tests/cli_instrumentation.rs` cover `--version`/`--help`, invalid usage/limits, JSON `schema_version: 1`, stdin sanitization, symlink guards, bounded convert input, `doctor`, `completions`, and malicious project-name escaping.)*
+*(Tests in `tests/cli_instrumentation.rs` cover `--version`/`--help`, invalid usage/limits, JSON `schema_version: 1`, stdin sanitization, symlink guards, bounded convert input, `doctor`, `completions`, MCP stdio protocol, and malicious project-name escaping.)*
 
 ## Reproduce Locally
 

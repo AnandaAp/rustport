@@ -25,6 +25,9 @@ pub struct ProjectScan {
     pub css_files: Vec<String>,
     pub asset_files: Vec<String>,
     pub code_files: Vec<String>,
+    /// Files in no other bucket (config, docs, lockfiles, ...). Listed so
+    /// scan/port accounting never silently drops a file.
+    pub other_files: Vec<String>,
 }
 
 impl ProjectScan {
@@ -54,7 +57,8 @@ impl ProjectScan {
                 "  \"sfc_files\": {},\n",
                 "  \"css_files\": {},\n",
                 "  \"asset_files\": {},\n",
-                "  \"code_files_count\": {}\n",
+                "  \"code_files_count\": {},\n",
+                "  \"other_files\": {}\n",
                 "}}"
             ),
             json::escape(&self.root.display().to_string()),
@@ -73,6 +77,7 @@ impl ProjectScan {
             json::string_array(&self.css_files),
             json::string_array(&self.asset_files),
             self.code_files.len(),
+            json::string_array(&self.other_files),
         )
     }
 
@@ -98,6 +103,7 @@ impl ProjectScan {
         out.push_str(&format!("CSS files   : {}\n", self.css_files.len()));
         out.push_str(&format!("Assets      : {}\n", self.asset_files.len()));
         out.push_str(&format!("Code files  : {}\n", self.code_files.len()));
+        out.push_str(&format!("Other files : {}\n", self.other_files.len()));
         if !self.by_extension.is_empty() {
             out.push_str("Extensions  :\n");
             for (ext, count) in &self.by_extension {
@@ -134,6 +140,7 @@ pub fn scan_project(source: &Path, limits: &SafetyLimits) -> Result<ProjectScan,
         css_files: Vec::new(),
         asset_files: Vec::new(),
         code_files: Vec::new(),
+        other_files: Vec::new(),
     };
 
     walk_dir(&root, limits, &mut scan)?;
@@ -146,6 +153,7 @@ pub fn scan_project(source: &Path, limits: &SafetyLimits) -> Result<ProjectScan,
     scan.css_files.sort();
     scan.asset_files.sort();
     scan.code_files.sort();
+    scan.other_files.sort();
 
     Ok(scan)
 }
@@ -228,8 +236,11 @@ fn walk_dir(
             match ext.as_str() {
                 ".html" | ".htm" => scan.html_files.push(rel),
                 ".css" | ".scss" | ".sass" | ".less" => scan.css_files.push(rel),
-                ".png" | ".jpg" | ".jpeg" | ".gif" | ".svg" | ".webp" | ".ico" | ".woff"
-                | ".woff2" | ".ttf" | ".otf" => scan.asset_files.push(rel),
+                ".png" | ".jpg" | ".jpeg" | ".gif" | ".svg" | ".webp" | ".avif" | ".ico"
+                | ".woff" | ".woff2" | ".ttf" | ".otf" | ".mp4" | ".webm" | ".mov" | ".m4v"
+                | ".mp3" | ".wav" | ".ogg" | ".oga" | ".flac" | ".pdf" | ".txt" | ".xml" => {
+                    scan.asset_files.push(rel)
+                }
                 ".jsx" | ".tsx" => {
                     // Convertible markup, but component logic still needs manual porting.
                     scan.jsx_files.push(rel.clone());
@@ -243,7 +254,16 @@ fn walk_dir(
                 ".js" | ".ts" | ".mjs" | ".cjs" | ".py"
                 | ".go" | ".c" | ".h" | ".cpp" | ".cc" | ".hpp" | ".cs" | ".java" | ".kt"
                 | ".php" | ".rb" | ".rs" => scan.code_files.push(rel),
-                _ => {}
+                // Data files under public/ or assets/ are served/imported
+                // assets (lottie JSON, llms index), not project config.
+                ".json" | ".md"
+                    if rel.starts_with("public/")
+                        || rel.contains("/public/")
+                        || rel.contains("/assets/") =>
+                {
+                    scan.asset_files.push(rel)
+                }
+                _ => scan.other_files.push(rel),
             }
         }
     }
@@ -699,6 +719,52 @@ mod tests {
         assert_eq!(scan.css_files, vec!["src/style.css"]);
         assert_eq!(scan.total_files, 3);
         assert!(scan.skipped_dirs >= 1);
+    }
+
+    #[test]
+    fn dogfood_media_and_public_data_are_assets_rest_accounted() {
+        // Real-project shapes: public videos, robots/sitemap, lottie JSON
+        // under src/assets, plus config files that must stay accounted.
+        let dir = fixture_dir("dogfood_assets");
+        for rel in [
+            "public/loading.mp4",
+            "public/loading.webm",
+            "public/robots.txt",
+            "public/sitemap.xml",
+            "public/index.md",
+            "src/assets/anim.json",
+            "package.json",
+            "tsconfig.json",
+            "README.md",
+        ] {
+            let path = dir.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "x").unwrap();
+        }
+        let scan = scan_project(&dir, &SafetyLimits::default()).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        for asset in [
+            "public/loading.mp4",
+            "public/loading.webm",
+            "public/robots.txt",
+            "public/sitemap.xml",
+            "public/index.md",
+            "src/assets/anim.json",
+        ] {
+            assert!(scan.asset_files.iter().any(|f| f == asset), "{asset}: {:?}", scan.asset_files);
+        }
+        assert_eq!(
+            scan.other_files,
+            vec!["README.md", "package.json", "tsconfig.json"]
+        );
+        let accounted = scan.html_files.len()
+            + scan.jsx_files.len()
+            + scan.sfc_files.len()
+            + scan.css_files.len()
+            + scan.asset_files.len()
+            + scan.code_files.len()
+            + scan.other_files.len();
+        assert_eq!(accounted, scan.total_files);
     }
 
     fn fixture_dir(label: &str) -> PathBuf {

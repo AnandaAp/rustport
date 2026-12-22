@@ -1,0 +1,549 @@
+//! MCP (Model Context Protocol) server mode: `rustport mcp`.
+//!
+//! Stdio JSON-RPC 2.0, hand-rolled on the crate's own JSON parser, zero
+//! dependencies. Exposes scan/frameworks/doctor/convert/port as MCP tools
+//! so coding agents can call rustport natively instead of shelling out.
+//!
+//! Safety: `port` defaults to dry-run; a real write requires both
+//! `dry_run: false` and `confirm: true`. All other guardrails (source
+//! read-only, output validation, symlink skips) are the same as the CLI.
+
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+
+use crate::doctor;
+use crate::frameworks::{self, HtmlTarget};
+use crate::html_convert;
+use crate::json::{self, Value};
+use crate::jsx_convert;
+use crate::porter::{self, PortOptions};
+use crate::safety::SafetyLimits;
+use crate::scanner;
+use crate::sfc_convert::{self, SfcFormat};
+
+/// Bounded request line length (convert inputs are capped at 8 MiB, plus
+/// JSON escaping overhead).
+const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CONVERT_INPUT_BYTES: usize = 8 * 1024 * 1024;
+const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
+
+/// Run the MCP server on stdin/stdout until EOF. Returns the exit code.
+pub fn run_mcp_stdio() -> i32 {
+    let stdin = std::io::stdin();
+    let mut reader = stdin.lock();
+    let stdout = std::io::stdout();
+    let mut writer = stdout.lock();
+    loop {
+        let mut line = Vec::new();
+        match read_bounded_line(&mut reader, &mut line) {
+            Ok(0) => return 0, // EOF
+            Ok(_) => {}
+            Err(_) => return 1,
+        }
+        let text = String::from_utf8_lossy(&line).into_owned();
+        if text.trim().is_empty() {
+            continue;
+        }
+        if let Some(response) = handle_message(&text) {
+            if writer.write_all(response.as_bytes()).is_err()
+                || writer.write_all(b"\n").is_err()
+                || writer.flush().is_err()
+            {
+                return 1;
+            }
+        }
+    }
+}
+
+/// Read one line, consuming (and flagging) input past the cap so a hostile
+/// or broken client cannot exhaust memory. Overlong lines yield a marker
+/// that `handle_message` turns into a parse error.
+fn read_bounded_line(reader: &mut impl BufRead, out: &mut Vec<u8>) -> std::io::Result<usize> {
+    let mut total = 0usize;
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(total);
+        }
+        let (chunk, consumed, done) = match buf.iter().position(|&b| b == b'\n') {
+            Some(idx) => (&buf[..idx], idx + 1, true),
+            None => (buf, buf.len(), false),
+        };
+        total += consumed;
+        if out.len() <= MAX_LINE_BYTES {
+            let room = MAX_LINE_BYTES + 1 - out.len().min(MAX_LINE_BYTES + 1);
+            out.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        }
+        reader.consume(consumed);
+        if done {
+            return Ok(total);
+        }
+    }
+}
+
+/// Handle one JSON-RPC message; None means no reply (notification).
+pub fn handle_message(text: &str) -> Option<String> {
+    if text.len() > MAX_LINE_BYTES {
+        return Some(error_response(
+            Value::Null,
+            -32700,
+            "parse error: request line exceeds size limit",
+        ));
+    }
+    let parsed = match json::parse(text) {
+        Ok(v) => v,
+        Err(e) => {
+            return Some(error_response(
+                Value::Null,
+                -32700,
+                &format!("parse error: {e}"),
+            ));
+        }
+    };
+    match parsed {
+        Value::Array(items) => {
+            let responses: Vec<String> = items.iter().filter_map(handle_request).collect();
+            if responses.is_empty() {
+                None
+            } else {
+                Some(format!("[{}]", responses.join(",")))
+            }
+        }
+        other => handle_request(&other),
+    }
+}
+
+fn handle_request(request: &Value) -> Option<String> {
+    let id = request.get("id").cloned();
+    let method = request.get("method").and_then(|m| m.as_str());
+    let (id, method) = match (id, method) {
+        (Some(id), Some(method)) => (id, method.to_string()),
+        (None, Some(_)) => return None, // notification: never reply
+        (Some(id), None) => {
+            return Some(error_response(id, -32600, "invalid request: missing method"));
+        }
+        (None, None) => {
+            return Some(error_response(
+                Value::Null,
+                -32600,
+                "invalid request: missing method",
+            ));
+        }
+    };
+    let params = request.get("params").cloned().unwrap_or(Value::Null);
+    match method.as_str() {
+        "initialize" => {
+            let protocol = params
+                .get("protocolVersion")
+                .and_then(|v| v.as_str())
+                .unwrap_or(DEFAULT_PROTOCOL_VERSION);
+            Some(result_response(
+                id,
+                Value::Object(vec![
+                    (
+                        "protocolVersion".into(),
+                        Value::String(protocol.to_string()),
+                    ),
+                    (
+                        "capabilities".into(),
+                        Value::Object(vec![(
+                            "tools".into(),
+                            Value::Object(vec![("listChanged".into(), Value::Bool(false))]),
+                        )]),
+                    ),
+                    (
+                        "serverInfo".into(),
+                        Value::Object(vec![
+                            ("name".into(), Value::String("rustport".into())),
+                            (
+                                "version".into(),
+                                Value::String(env!("CARGO_PKG_VERSION").into()),
+                            ),
+                        ]),
+                    ),
+                ]),
+            ))
+        }
+        "ping" => Some(result_response(id, Value::Object(vec![]))),
+        "tools/list" => Some(result_response(
+            id,
+            Value::Object(vec![("tools".into(), tools_list())]),
+        )),
+        "tools/call" => Some(result_response(id, call_tool(&params))),
+        other => Some(error_response(
+            id,
+            -32601,
+            &format!("method not found: {other}"),
+        )),
+    }
+}
+
+fn result_response(id: Value, result: Value) -> String {
+    Value::Object(vec![
+        ("jsonrpc".into(), Value::String("2.0".into())),
+        ("id".into(), id),
+        ("result".into(), result),
+    ])
+    .to_json()
+}
+
+fn error_response(id: Value, code: i64, message: &str) -> String {
+    Value::Object(vec![
+        ("jsonrpc".into(), Value::String("2.0".into())),
+        ("id".into(), id),
+        (
+            "error".into(),
+            Value::Object(vec![
+                ("code".into(), Value::Number(code as f64)),
+                ("message".into(), Value::String(message.to_string())),
+            ]),
+        ),
+    ])
+    .to_json()
+}
+
+fn tool_result(text: String, is_error: bool) -> Value {
+    let mut pairs = vec![(
+        "content".into(),
+        Value::Array(vec![Value::Object(vec![
+            ("type".into(), Value::String("text".into())),
+            ("text".into(), Value::String(text.clone())),
+        ])]),
+    )];
+    // structuredContent when the text is itself JSON (scan/port/etc.).
+    if let Ok(structured) = json::parse(&text) {
+        pairs.push(("structuredContent".into(), structured));
+    }
+    pairs.push(("isError".into(), Value::Bool(is_error)));
+    Value::Object(pairs)
+}
+
+fn tool_error(message: String) -> Value {
+    tool_result(message, true)
+}
+
+fn tools_list() -> Value {
+    let schema = |props: Vec<(&str, &str, &str)>, required: &[&str]| {
+        let properties: Vec<(String, Value)> = props
+            .into_iter()
+            .map(|(name, ty, desc)| {
+                (
+                    name.to_string(),
+                    Value::Object(vec![
+                        ("type".into(), Value::String(ty.into())),
+                        ("description".into(), Value::String(desc.into())),
+                    ]),
+                )
+            })
+            .collect();
+        Value::Object(vec![
+            ("type".into(), Value::String("object".into())),
+            ("properties".into(), Value::Object(properties)),
+            (
+                "required".into(),
+                Value::Array(
+                    required
+                        .iter()
+                        .map(|r| Value::String(r.to_string()))
+                        .collect(),
+                ),
+            ),
+        ])
+    };
+    let tool = |name: &str, desc: &str, input_schema: Value| {
+        Value::Object(vec![
+            ("name".into(), Value::String(name.into())),
+            ("description".into(), Value::String(desc.into())),
+            ("inputSchema".into(), input_schema),
+        ])
+    };
+    Value::Array(vec![
+        tool(
+            "scan",
+            "Scan a project directory read-only: detected stacks, file classification, accounting. Returns JSON.",
+            schema(
+                vec![("source", "string", "Path to the source project directory")],
+                &["source"],
+            ),
+        ),
+        tool(
+            "frameworks",
+            "List target Rust frameworks with descriptions, pros, and cons. Returns JSON.",
+            schema(vec![], &[]),
+        ),
+        tool(
+            "doctor",
+            "Run rustport self-checks (catalog, safety guardrails). Returns JSON.",
+            schema(vec![], &[]),
+        ),
+        tool(
+            "convert_html",
+            "Convert HTML source text to a Rust UI component (dioxus/leptos/yew).",
+            schema(
+                vec![
+                    ("input", "string", "HTML source text"),
+                    ("framework", "string", "dioxus (default), leptos, or yew"),
+                    ("component", "string", "Component name (default ConvertedPage)"),
+                ],
+                &["input"],
+            ),
+        ),
+        tool(
+            "convert_jsx",
+            "Convert JSX/TSX source text to a Rust UI component (dioxus/leptos/yew), mapping useState, handlers, lists, and conditionals.",
+            schema(
+                vec![
+                    ("input", "string", "JSX/TSX source text"),
+                    ("framework", "string", "dioxus (default), leptos, or yew"),
+                    ("component", "string", "Component name (default ConvertedPage)"),
+                ],
+                &["input"],
+            ),
+        ),
+        tool(
+            "convert_sfc",
+            "Convert a Vue/Svelte/Astro single-file component to a Rust UI component (dioxus/leptos/yew).",
+            schema(
+                vec![
+                    ("input", "string", "SFC source text"),
+                    ("framework", "string", "dioxus (default), leptos, or yew"),
+                    ("kind", "string", "vue (default), svelte, or astro"),
+                    ("component", "string", "Component name (default ConvertedPage)"),
+                ],
+                &["input"],
+            ),
+        ),
+        tool(
+            "port",
+            "Port a project to a Rust framework scaffold. Dry-run by default; a real write requires dry_run=false AND confirm=true. Returns JSON report.",
+            schema(
+                vec![
+                    ("source", "string", "Path to the source project directory (read-only)"),
+                    ("output", "string", "Path to the output directory"),
+                    ("framework", "string", "Target framework id (see frameworks tool)"),
+                    ("dry_run", "boolean", "Preview only, no writes (default true)"),
+                    ("confirm", "boolean", "Must be true together with dry_run=false to write files"),
+                    ("copy_assets", "boolean", "Copy CSS and static assets (default false)"),
+                    ("resume", "boolean", "Resume from existing PORTING_STATE.json (default false)"),
+                ],
+                &["source", "output", "framework"],
+            ),
+        ),
+    ])
+}
+
+fn req_str<'a>(args: &'a Value, name: &str) -> Result<&'a str, String> {
+    match args.get(name) {
+        Some(Value::String(s)) => Ok(s),
+        Some(_) => Err(format!("argument '{name}' must be a string")),
+        None => Err(format!("missing required argument '{name}'")),
+    }
+}
+
+fn opt_str<'a>(args: &'a Value, name: &str) -> Result<Option<&'a str>, String> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(_) => Err(format!("argument '{name}' must be a string")),
+    }
+}
+
+fn opt_bool(args: &Value, name: &str, default: bool) -> Result<bool, String> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("argument '{name}' must be a boolean")),
+    }
+}
+
+fn html_target(args: &Value) -> Result<HtmlTarget, String> {
+    match opt_str(args, "framework")?.unwrap_or("dioxus") {
+        "dioxus" => Ok(HtmlTarget::DioxusRsx),
+        "leptos" => Ok(HtmlTarget::LeptosView),
+        "yew" => Ok(HtmlTarget::YewHtml),
+        other => Err(format!(
+            "framework must be dioxus, leptos, or yew (got '{other}')"
+        )),
+    }
+}
+
+fn call_tool(params: &Value) -> Value {
+    let name = match params.get("name").and_then(|n| n.as_str()) {
+        Some(n) => n.to_string(),
+        None => return tool_error("tools/call requires a tool 'name'".into()),
+    };
+    let args = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or(Value::Object(vec![]));
+    let outcome: Result<(String, bool), String> = (|| {
+        match name.as_str() {
+            "scan" => {
+                let source = req_str(&args, "source")?;
+                let scan = scanner::scan_project(
+                    &PathBuf::from(source),
+                    &SafetyLimits::default(),
+                )
+                .map_err(|e| e.message)?;
+                Ok((scan.to_json(), false))
+            }
+            "frameworks" => Ok((frameworks::render_json(), false)),
+            "doctor" => {
+                let report = doctor::run_doctor();
+                let is_error = !report.all_passed();
+                Ok((report.to_json(), is_error))
+            }
+            "convert_html" | "convert_jsx" | "convert_sfc" => {
+                let input = req_str(&args, "input")?;
+                if input.len() > MAX_CONVERT_INPUT_BYTES {
+                    return Err("input exceeds 8 MiB convert limit".into());
+                }
+                let target = html_target(&args)?;
+                let component = opt_str(&args, "component")?.unwrap_or("ConvertedPage");
+                let code = match name.as_str() {
+                    "convert_html" => html_convert::convert_html(input, target, component),
+                    "convert_jsx" => jsx_convert::convert_jsx(input, target, component),
+                    _ => {
+                        let kind = opt_str(&args, "kind")?.unwrap_or("vue");
+                        let format = SfcFormat::parse(kind).ok_or_else(|| {
+                            format!("kind must be vue, svelte, or astro (got '{kind}')")
+                        })?;
+                        sfc_convert::convert_sfc(input, format, target, component)
+                    }
+                };
+                Ok((code, false))
+            }
+            "port" => {
+                let source = req_str(&args, "source")?.to_string();
+                let output = req_str(&args, "output")?.to_string();
+                let framework_id = req_str(&args, "framework")?.to_string();
+                let dry_run = opt_bool(&args, "dry_run", true)?;
+                let confirm = opt_bool(&args, "confirm", false)?;
+                if !dry_run && !confirm {
+                    return Err(
+                        "refusing to write: port requires dry_run=false AND confirm=true for a real write; run with dry_run=true (default) to preview first"
+                            .into(),
+                    );
+                }
+                let fw = frameworks::find(&framework_id).ok_or_else(|| {
+                    format!("unknown framework '{framework_id}' (see frameworks tool)")
+                })?;
+                let limits = SafetyLimits {
+                    dry_run,
+                    ..SafetyLimits::default()
+                };
+                let opts = PortOptions {
+                    source: PathBuf::from(source),
+                    output: PathBuf::from(output),
+                    copy_assets: opt_bool(&args, "copy_assets", false)?,
+                    files_only: false,
+                    resume: opt_bool(&args, "resume", false)?,
+                    limits,
+                };
+                let report = porter::run_port(&opts, fw).map_err(|e| e.message)?;
+                Ok((report.to_json(), false))
+            }
+            other => Err(format!("unknown tool '{other}'")),
+        }
+    })();
+    match outcome {
+        Ok((text, is_error)) => tool_result(text, is_error),
+        Err(message) => tool_error(message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(text: &str) -> Value {
+        let response = handle_message(text).expect("response expected");
+        json::parse(&response).expect("valid JSON response")
+    }
+
+    #[test]
+    fn initialize_ping_and_unknown_method() {
+        let init = call(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#,
+        );
+        let result = init.get("result").unwrap();
+        assert_eq!(result.get("protocolVersion").unwrap().as_str(), Some("2025-03-26"));
+        assert_eq!(
+            result.get("serverInfo").unwrap().get("name").unwrap().as_str(),
+            Some("rustport")
+        );
+        assert!(result.get("capabilities").unwrap().get("tools").is_some());
+
+        let ping = call(r#"{"jsonrpc":"2.0","id":"p","method":"ping"}"#);
+        assert!(ping.get("result").is_some());
+
+        let unknown = call(r#"{"jsonrpc":"2.0","id":2,"method":"nope/nope"}"#);
+        assert_eq!(
+            unknown.get("error").unwrap().get("code"),
+            Some(&Value::Number(-32601.0))
+        );
+
+        // Notifications never get a reply.
+        assert!(handle_message(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
+    }
+
+    #[test]
+    fn malformed_input_is_parse_error_not_panic() {
+        for bad in ["not json", "{", "", "[1,2", "{\"id\":1}"] {
+            if bad.is_empty() {
+                continue;
+            }
+            let resp = call(bad);
+            assert!(resp.get("error").is_some(), "{bad}: {resp:?}");
+        }
+        let parse_err = call("not json");
+        assert_eq!(
+            parse_err.get("error").unwrap().get("code"),
+            Some(&Value::Number(-32700.0))
+        );
+    }
+
+    #[test]
+    fn tools_list_and_convert_call() {
+        let list = call(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+        let tools = match list.get("result").unwrap().get("tools").unwrap() {
+            Value::Array(t) => t.clone(),
+            _ => panic!("tools array"),
+        };
+        assert_eq!(tools.len(), 7);
+        assert!(tools.iter().any(|t| t.get("name").unwrap().as_str() == Some("port")));
+
+        let conv = call(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"convert_jsx","arguments":{"input":"const A = () => <p>hi</p>;","framework":"leptos"}}}"#,
+        );
+        let result = conv.get("result").unwrap();
+        assert_eq!(result.get("isError"), Some(&Value::Bool(false)));
+        let text = match result.get("content").unwrap() {
+            Value::Array(items) => items[0].get("text").unwrap().as_str().unwrap().to_string(),
+            _ => panic!("content array"),
+        };
+        assert!(text.contains("view!"), "{text}");
+
+        let bad = call(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"convert_jsx","arguments":{"framework":"leptos"}}}"#,
+        );
+        assert_eq!(
+            bad.get("result").unwrap().get("isError"),
+            Some(&Value::Bool(true))
+        );
+    }
+
+    #[test]
+    fn port_write_requires_confirm() {
+        let resp = call(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"port","arguments":{"source":"/tmp","output":"/tmp/out","framework":"dioxus","dry_run":false}}}"#,
+        );
+        let result = resp.get("result").unwrap();
+        assert_eq!(result.get("isError"), Some(&Value::Bool(true)));
+        let text = match result.get("content").unwrap() {
+            Value::Array(items) => items[0].get("text").unwrap().as_str().unwrap().to_string(),
+            _ => panic!("content array"),
+        };
+        assert!(text.contains("confirm=true"), "{text}");
+    }
+}

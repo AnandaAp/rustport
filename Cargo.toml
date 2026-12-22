@@ -1,6 +1,6 @@
 [package]
 name = "rustport"
-version = "0.1.2-alpha03"
+version = "0.1.2-beta01"
 edition = "2021"
 description = "Agent-safe 100% Rust CLI tool for scanning and porting Web/Desktop apps to Rust frameworks"
 license = "MIT"

@@ -16,6 +16,7 @@ use rustport::doctor;
 use rustport::frameworks::{self, HtmlTarget};
 use rustport::html_convert;
 use rustport::jsx_convert;
+use rustport::mcp;
 use rustport::porter::{self, PortOptions};
 use rustport::safety::{ErrorKind, SafetyError, SafetyLimits};
 use rustport::scanner;
@@ -43,6 +44,7 @@ USAGE:
                 [--max-files N] [--max-bytes N] [--json]
   rustport completions <bash|zsh|fish|powershell>
   rustport doctor [--json]
+  rustport mcp   (MCP server over stdio for coding agents)
 
 AGENT-SAFETY GUARANTEES:
   * Source directory is strictly read-only.
@@ -77,6 +79,7 @@ fn main() -> ExitCode {
         "port" => cmd_port(rest),
         "completions" => cmd_completions(rest),
         "doctor" => cmd_doctor(rest),
+        "mcp" => cmd_mcp(rest),
         other => {
             eprintln!("error: unknown command '{other}' (try `rustport --help`)");
             ExitCode::from(2)
@@ -442,6 +445,14 @@ fn cmd_doctor(args: &[String]) -> ExitCode {
         code
     } else {
         ExitCode::from(1)
+    }
+}
+
+fn cmd_mcp(args: &[String]) -> ExitCode {
+    match args {
+        [] => ExitCode::from(mcp::run_mcp_stdio() as u8),
+        [flag] if matches!(flag.as_str(), "-h" | "--help") => print_help(),
+        _ => usage_err("mcp takes no arguments (stdio JSON-RPC server)"),
     }
 }
 

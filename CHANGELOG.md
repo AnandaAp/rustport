@@ -4,6 +4,38 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2-beta01] - 2026-12-22
+
+### Added
+
+- MCP server mode: `rustport mcp` serves Model Context Protocol over stdio
+  (JSON-RPC 2.0, hand-rolled, zero dependencies) with `scan`, `frameworks`,
+  `doctor`, `convert_html`, `convert_jsx`, `convert_sfc`, and `port` tools.
+  `port` defaults to dry-run; writes require `dry_run: false` plus
+  `confirm: true`. Malformed input returns JSON-RPC parse errors, never a
+  panic; request lines are size-bounded.
+- Semantic JSX conversion for `dioxus`/`leptos`/`yew`: `useState` becomes
+  target state declarations, DOM event handlers become target handler syntax
+  with the original body kept as a TODO comment, `.map` lists become
+  iterator/`For` rendering with keys preserved, `&&`/ternary conditionals
+  become target conditional rendering, and identifier children render as
+  expressions. Unrecognized patterns stay visible placeholders.
+
+### Fixed
+
+- Dogfood on two real projects (a React/Vite portfolio and a React/Vite
+  frontend): media assets (`.mp4`, `.webm`, audio, `.pdf`, `.txt`, `.xml`,
+  `.avif`) and data files under `public/`/`assets/` (lottie JSON) are now
+  classified and copied as assets instead of vanishing from accounting;
+  remaining unclassified files are listed as `other_files` in scan JSON and
+  as `unclassified` entries in `PORTING_STATE.json` pending.
+- Component/module/prop names keep camelCase word boundaries
+  (`AboutSection.tsx` -> `about_section.rs` / `AboutSection`,
+  `currentTheme` -> `current_theme`) instead of flattening.
+- HTML `<title>` surfaces as a port-to-head comment instead of being
+  dropped with the rest of `<head>`; JSX `ref` attributes become TODO
+  comments on targets without a `ref` attribute.
+
 ## [0.1.2-alpha03] - 2026-12-22
 
 ### Added

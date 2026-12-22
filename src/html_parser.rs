@@ -14,6 +14,24 @@ pub enum Node {
     Comment(String),
     /// JSX fragment (`<>...</>`); produced by `jsx_convert`, never by the HTML parser.
     Fragment(Vec<Node>),
+    /// JSX conditional rendering: `{cond && <X/>}` or `{cond ? <X/> : <Y/>}`.
+    /// `cond` is the raw JS condition text; renderers map simple forms to
+    /// Rust and keep complex forms as a visible TODO.
+    Conditional {
+        cond: String,
+        then: Vec<Node>,
+        else_: Vec<Node>,
+    },
+    /// JSX list rendering: `{items.map((item) => <li key={item.id}/>)}`.
+    List {
+        collection: String,
+        item: String,
+        index: Option<String>,
+        key: Option<String>,
+        body: Vec<Node>,
+    },
+    /// Simple identifier/member expression child: `{count}`, `{item.name}`.
+    Expr(String),
 }
 
 pub fn parse_nodes(input: &str) -> Vec<Node> {

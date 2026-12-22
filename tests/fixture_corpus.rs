@@ -23,7 +23,7 @@ const FIXTURES: &[Fixture] = &[
     Fixture {
         dir: "vite-react-ts",
         expected_stacks: &["React (Web)", "Vite (Web)"],
-        expected_modules: &["index.rs", "app.rs", "taskcard.rs", "main.rs"],
+        expected_modules: &["index.rs", "app.rs", "task_card.rs", "main.rs"],
     },
     Fixture {
         dir: "nextjs-app",
@@ -33,7 +33,7 @@ const FIXTURES: &[Fixture] = &[
     Fixture {
         dir: "vue-vite",
         expected_stacks: &["Vue (Web)", "Vite (Web)"],
-        expected_modules: &["index.rs", "app.rs", "pantryrow.rs"],
+        expected_modules: &["index.rs", "app.rs", "pantry_row.rs"],
     },
     Fixture {
         dir: "sveltekit",

@@ -1241,6 +1241,13 @@ fn build_porting_state(
             ),
         })
         .collect();
+    // Unclassified files (config, docs, lockfiles) are accounted, not dropped.
+    for f in &scan.other_files {
+        pending.push(format!(
+            "{{\"path\": {}, \"status\": \"unclassified\"}}",
+            json::escape(f)
+        ));
+    }
     for (path, reason) in &report.skipped_with_reason {
         if !scan.code_files.contains(path) {
             pending.push(format!(

@@ -301,7 +301,7 @@ fn convert_jsx_reads_stdin_and_missing_values_exit_two() {
     assert_eq!(out.status.code(), Some(0));
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(s.contains("class: \"card\""), "{s}");
-    assert!(s.contains("// rustport-expr: title"), "{s}");
+    assert!(s.contains("\"{title}\""), "{s}");
 
     for args in [
         &["convert-jsx", "--target", "dioxus", "--input"][..],
@@ -356,4 +356,68 @@ fn doctor_json_and_completions_scripts() {
         let out = run(args);
         assert_eq!(out.status.code(), Some(2), "expected exit 2 for {args:?}");
     }
+}
+
+#[test]
+fn mcp_stdio_initialize_tools_and_malformed_line() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/vite-react-ts");
+    let mut child = Command::new(bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05","capabilities":{{}},"clientInfo":{{"name":"test","version":"0"}}}}}}"#
+        )
+        .unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#).unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}"#).unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"scan","arguments":{{"source":{}}}}}}}"#,
+            rustport::json::escape(&fixture.display().to_string())
+        )
+        .unwrap();
+        writeln!(stdin, "this is not json").unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":4,"method":"ping"}}"#).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    // initialize, tools/list, scan, parse error, ping (notification silent).
+    assert_eq!(lines.len(), 5, "{stdout}");
+    let init = rustport::json::parse(lines[0]).unwrap();
+    assert_eq!(
+        init.get("result")
+            .unwrap()
+            .get("serverInfo")
+            .unwrap()
+            .get("name")
+            .unwrap()
+            .as_str(),
+        Some("rustport")
+    );
+    assert!(lines[1].contains("\"scan\"") && lines[1].contains("\"port\""), "{}", lines[1]);
+    let scan = rustport::json::parse(lines[2]).unwrap();
+    let structured = scan
+        .get("result")
+        .unwrap()
+        .get("structuredContent")
+        .expect("structuredContent present");
+    assert!(
+        structured
+            .get("detected_stacks")
+            .unwrap()
+            .to_json()
+            .contains("React"),
+        "{structured:?}"
+    );
+    assert!(lines[3].contains("-32700"), "{}", lines[3]);
+    assert!(lines[4].contains("\"id\":4"), "{}", lines[4]);
 }

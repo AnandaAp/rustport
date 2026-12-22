@@ -21,7 +21,7 @@ For **Web & Desktop** apps, `rustport` provides a **deterministic, inspectable s
 
 1. **Read-only project discovery** (`scan`) → detects stacks (React, Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Python Qt/Tk/FastAPI/Flask, Go, C/C++, C#), skips generated/dependency dirs (e.g., `.git`, `node_modules`, `target`), and recommends Rust targets.
 2. **Framework selector with trade-offs** (`frameworks`) → every supported Rust target includes a description, **pros**, **cons**, targets, and maturity.
-3. **Pure-Rust HTML/JSX/SFC → Rust UI conversion** (`convert-html`, `convert-jsx`, `convert-sfc`) → converts HTML markup, JSX/TSX components, and Vue/Svelte/Astro single-file components into `Dioxus rsx!`, `Leptos view!`, or `Yew html!`. JavaScript expressions become clearly-marked placeholders; business logic is ported separately.
+3. **Pure-Rust HTML/JSX/SFC → Rust UI conversion** (`convert-html`, `convert-jsx`, `convert-sfc`) → converts HTML markup, JSX/TSX components, and Vue/Svelte/Astro single-file components into `Dioxus rsx!`, `Leptos view!`, or `Yew html!`. Common JSX patterns (`useState`, event handlers, `.map` lists, `&&`/ternary conditionals) map to target idioms; other expressions become clearly-marked placeholders and business logic is ported separately.
 4. **Non-destructive project scaffolding** (`port`) → generates `Cargo.toml`, `src/main.rs`, converted UI modules, copied static assets (optional), `PORTING_MANIFEST.json`, `PORTING_STATE.json` (agent resume state), and `PORTING_PLAN.md` into an isolated `--output` directory.
 
 ### How `rustport` Compares
@@ -88,10 +88,10 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 - **Android / iOS:** `aarch64` (`.tar.gz`)
 
 ```bash
-# Example (Linux x86_64, current prerelease v0.1.2-alpha03)
-curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.1.2-alpha03/rustport-v0.1.2-alpha03-linux-x86_64.tar.gz \
+# Example (Linux x86_64, current prerelease v0.1.2-beta01)
+curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.1.2-beta01/rustport-v0.1.2-beta01-linux-x86_64.tar.gz \
   | tar -xz
-sudo mv rustport-v0.1.2-alpha03-linux-x86_64/rustport /usr/local/bin/
+sudo mv rustport-v0.1.2-beta01-linux-x86_64/rustport /usr/local/bin/
 rustport --help
 ```
 
@@ -189,6 +189,26 @@ rustport doctor --json
 rustport completions bash  # also: zsh, fish, powershell
 ```
 
+### 6. MCP server mode (for coding agents)
+
+`rustport mcp` runs a Model Context Protocol server over stdio (JSON-RPC 2.0,
+zero dependencies), exposing `scan`, `frameworks`, `doctor`, `convert_html`,
+`convert_jsx`, `convert_sfc`, and `port` as native tools. `port` is dry-run by
+default; a real write requires `dry_run: false` together with `confirm: true`.
+
+Client configuration example (Claude Code / Muse / other MCP clients):
+
+```json
+{
+  "mcpServers": {
+    "rustport": {
+      "command": "rustport",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
 ---
 
 ## Generated Output Structure
@@ -211,7 +231,7 @@ rustport completions bash  # also: zsh, fish, powershell
 
 ## Testing & Evidence
 
-`cargo test` runs **77 unit tests** plus **18 integration & CLI instrumentation tests** ([tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), and [tests/fixture_corpus.rs](./tests/fixture_corpus.rs)) covering the 12 scaffold matrix fixtures, a 6-project real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site), seeded mutation fuzzing of the JSX/SFC converters, HTML/JSX/SFC conversion, `--files-only`, `--resume`, CSS pipeline, `doctor`, `completions`, `--version`/`--help`, JSON `schema_version: 1`, symlink guards, bounded convert input, and injection escaping.
+`cargo test` runs **92 unit tests** plus **19 integration & CLI instrumentation tests** ([tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), and [tests/fixture_corpus.rs](./tests/fixture_corpus.rs)) covering the 12 scaffold matrix fixtures, a 6-project real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site), seeded mutation fuzzing of the JSX/SFC converters, semantic JSX conversion (`useState`, handlers, lists, conditionals), MCP server mode, HTML/JSX/SFC conversion, `--files-only`, `--resume`, CSS pipeline, `doctor`, `completions`, `--version`/`--help`, JSON `schema_version: 1`, symlink guards, bounded convert input, and injection escaping.
 
 | Stack / Language | Recommended Target | Scaffold Test |
 |---|---|---|
