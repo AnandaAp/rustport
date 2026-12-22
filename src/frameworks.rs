@@ -262,7 +262,10 @@ pub fn format_table_human() -> String {
 
 pub fn render_json() -> String {
     let items: Vec<String> = FRAMEWORKS.iter().map(|f| f.to_json()).collect();
-    format!("{{\n  \"frameworks\": [\n    {}\n  ]\n}}", items.join(",\n    "))
+    format!(
+        "{{\n  \"schema_version\": 1,\n  \"frameworks\": [\n    {}\n  ]\n}}",
+        items.join(",\n    ")
+    )
 }
 
 /// Interactive framework picker for human terminal sessions.

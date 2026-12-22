@@ -1,5 +1,8 @@
 name: Release
 
+permissions:
+  contents: read
+
 on:
   push:
     tags:
@@ -28,12 +31,13 @@ jobs:
       contents: read
       actions: write
     uses: ./.github/workflows/ci.yml
-    secrets: inherit
 
   build:
     name: Build (${{ matrix.platform }})
     needs: ci
     if: success()
+    permissions:
+      contents: read
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -71,6 +75,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -97,7 +103,7 @@ jobs:
           echo "CC_aarch64_linux_android=$LINKER" >> "$GITHUB_ENV"
 
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package release archive (Unix)
         if: matrix.archive == 'tar.gz'
@@ -145,11 +151,15 @@ jobs:
     name: Build (macOS x86_64, macOS aarch64, iOS aarch64)
     needs: ci
     if: success()
+    permissions:
+      contents: read
     runs-on: macos-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -171,7 +181,7 @@ jobs:
             PLATFORM="${entry%%:*}"
             TARGET="${entry##*:}"
             echo "=== Building $PLATFORM ($TARGET) ==="
-            cargo build --release --target "$TARGET"
+            cargo build --release --locked --target "$TARGET"
             PKG="rustport-${TAG}-${PLATFORM}"
             mkdir -p "dist/$PKG"
             cp "target/${TARGET}/release/rustport" "dist/$PKG/"
@@ -195,12 +205,13 @@ jobs:
     if: success()
     permissions:
       contents: write
-      actions: write
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Download all platform artifacts
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7

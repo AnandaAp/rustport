@@ -1,0 +1,18 @@
+body {
+  margin: 0;
+  font-family: Georgia, serif;
+}
+
+.topbar {
+  display: flex;
+  gap: 1rem;
+  padding: 1rem;
+  border-bottom: 1px solid #ddd;
+}
+
+.notes,
+.about {
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: 1rem;
+}

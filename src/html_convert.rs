@@ -1,62 +1,157 @@
 //! Pure-Rust HTML -> Rust UI markup converter (Dioxus RSX, Leptos view!, Yew html!).
+//!
+//! Also renders the semantic JSX nodes produced by `jsx_convert`
+//! (conditionals, list maps, event handlers, expression children) into
+//! each target's idiom. Anything not trivially mappable stays a visible
+//! TODO placeholder; nothing is silently dropped.
 
 use crate::frameworks::HtmlTarget;
 use crate::html_parser::{is_void_tag, parse_nodes, Node};
 use crate::safety;
 
+/// Sentinel prefix marking an attribute value as a JS event handler body.
+/// Written by `jsx_convert`; never present in HTML/SFC input.
+pub const HANDLER_SENTINEL: &str = "\u{2}handler\u{2}";
+/// Sentinel prefix marking an attribute value as a JSX `key={expr}`.
+pub const KEY_SENTINEL: &str = "\u{2}key\u{2}";
+/// Sentinel prefix marking a JSX spread attribute `{...props}`; the rest of
+/// the value is the spread expression text.
+pub const SPREAD_SENTINEL: &str = "\u{2}spread\u{2}";
+/// Sentinel prefix marking a JSX `ref={expr}` attribute value.
+pub const REF_SENTINEL: &str = "\u{2}ref\u{2}";
+/// Sentinel prefix marking a conditional class attribute
+/// (`className={cond ? "a" : "b"}`); payload fields are separated by
+/// `\u{3}`: condition, then-class, else-class, original expression.
+pub const COND_CLASS_SENTINEL: &str = "\u{2}condclass\u{2}";
+/// Sentinel prefix marking a non-spread JSX attribute expression container
+/// (`<div {expr} />`), kept visible instead of dropped.
+pub const ATTR_EXPR_SENTINEL: &str = "\u{2}attrexpr\u{2}";
+
 pub fn convert_html(html: &str, target: HtmlTarget, component_name: &str) -> String {
     let nodes = parse_nodes(html);
-    let body_nodes: Vec<Node> = extract_body_or_all(&nodes).into_iter().cloned().collect();
+    let mut body_nodes: Vec<Node> =
+        extract_body_or_all(&nodes).into_iter().cloned().collect();
+    // Dogfood: <head> (title/meta) used to vanish silently. Surface the
+    // title as a comment so the porter knows to wire document head.
+    if let Some(title) = find_title(&nodes) {
+        body_nodes.insert(
+            0,
+            Node::Comment(format!(
+                "document title (port to document head): {title}"
+            )),
+        );
+    }
     convert_nodes(&body_nodes, target, component_name)
+}
+
+fn find_title(nodes: &[Node]) -> Option<String> {
+    for node in nodes {
+        if let Node::Element { tag, children, .. } = node {
+            if tag.eq_ignore_ascii_case("title") {
+                let text: String = children
+                    .iter()
+                    .filter_map(|c| match c {
+                        Node::Text(t) => Some(t.trim().to_string()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !text.is_empty() {
+                    return Some(text);
+                }
+            }
+            if let Some(found) = find_title(children) {
+                return Some(found);
+            }
+        }
+    }
+    None
 }
 
 /// Render an already-parsed node tree (shared by HTML and JSX conversion).
 pub fn convert_nodes(nodes: &[Node], target: HtmlTarget, component_name: &str) -> String {
+    convert_nodes_with_prelude(nodes, target, component_name, &[])
+}
+
+/// Like `convert_nodes`, with declaration lines (e.g. converted `useState`
+/// hooks) emitted before the markup macro.
+pub fn convert_nodes_with_prelude(
+    nodes: &[Node],
+    target: HtmlTarget,
+    component_name: &str,
+    prelude: &[String],
+) -> String {
     let component_name = sanitize_component_name(component_name);
-    let body_nodes: Vec<&Node> = nodes.iter().collect();
+    let has_children = nodes.iter().any(node_has_children);
+    let prelude_text = if prelude.is_empty() {
+        String::new()
+    } else {
+        let mut s = String::new();
+        for line in prelude {
+            s.push_str("    ");
+            s.push_str(line);
+            s.push('\n');
+        }
+        s
+    };
 
     match target {
         HtmlTarget::DioxusRsx => {
             let mut inner = String::new();
-            for node in body_nodes {
+            for node in nodes {
                 render_dioxus(node, 2, &mut inner);
             }
             if inner.is_empty() {
                 inner.push_str("        // empty HTML input\n");
             }
+            let params = if has_children { "children: Element" } else { "" };
             format!(
-                "use dioxus::prelude::*;\n\n#[component]\npub fn {component_name}() -> Element {{\n    rsx! {{\n{inner}    }}\n}}\n"
+                "use dioxus::prelude::*;\n\n#[component]\npub fn {component_name}({params}) -> Element {{\n{prelude_text}    rsx! {{\n{inner}    }}\n}}\n"
             )
         }
         HtmlTarget::LeptosView => {
             let mut inner = String::new();
-            for node in body_nodes {
-                render_xml_macro(node, 2, &mut inner, false);
+            for node in nodes {
+                render_xml_macro(node, 2, &mut inner, XmlTarget::Leptos);
             }
             if inner.is_empty() {
                 inner.push_str("        // empty HTML input\n");
             }
+            let params = if has_children { "children: Children" } else { "" };
             format!(
-                "use leptos::prelude::*;\n\n#[component]\npub fn {component_name}() -> impl IntoView {{\n    view! {{\n{inner}    }}\n}}\n"
+                "use leptos::prelude::*;\n\n#[component]\npub fn {component_name}({params}) -> impl IntoView {{\n{prelude_text}    view! {{\n{inner}    }}\n}}\n"
             )
         }
         HtmlTarget::YewHtml => {
             let mut inner = String::new();
-            for node in body_nodes {
-                render_xml_macro(node, 2, &mut inner, true);
+            for node in nodes {
+                render_xml_macro(node, 2, &mut inner, XmlTarget::Yew);
             }
             if inner.is_empty() {
                 inner.push_str("        // empty HTML input\n");
             }
-            format!(
-                "use yew::prelude::*;\n\n#[function_component({component_name})]\npub fn {fn_name}() -> Html {{\n    html! {{\n{inner}    }}\n}}\n",
-                fn_name = to_snake_case(&component_name)
-            )
+            if has_children {
+                format!(
+                    "use yew::prelude::*;\n\n#[derive(Properties, PartialEq)]\npub struct {component_name}Props {{\n    #[prop_or_default]\n    pub children: Html,\n}}\n\n#[function_component({component_name})]\npub fn {fn_name}(props: &{component_name}Props) -> Html {{\n{prelude_text}    html! {{\n{inner}    }}\n}}\n",
+                    fn_name = to_snake_case(&component_name)
+                )
+            } else {
+                format!(
+                    "use yew::prelude::*;\n\n#[function_component({component_name})]\npub fn {fn_name}() -> Html {{\n{prelude_text}    html! {{\n{inner}    }}\n}}\n",
+                    fn_name = to_snake_case(&component_name)
+                )
+            }
         }
         HtmlTarget::None => {
             "// Target framework does not use HTML-like macro syntax.\n".to_string()
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum XmlTarget {
+    Leptos,
+    Yew,
 }
 
 fn sanitize_component_name(raw: &str) -> String {
@@ -98,6 +193,11 @@ fn sanitize_comment(raw: &str) -> String {
         .collect::<String>()
 }
 
+/// Sanitize text placed inside a `/* ... */` block comment.
+fn sanitize_block_comment(raw: &str) -> String {
+    sanitize_comment(raw).replace("*/", "* /")
+}
+
 fn extract_body_or_all(nodes: &[Node]) -> Vec<&Node> {
     for node in nodes {
         if let Node::Element { tag, children, .. } = node {
@@ -123,7 +223,7 @@ fn escape_dioxus_string(s: &str) -> String {
     safety::escape_rust_format_str(s)
 }
 
-fn to_snake_case(s: &str) -> String {
+pub(crate) fn to_snake_case(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 4);
     let chars: Vec<char> = s.chars().collect();
     for (i, &ch) in chars.iter().enumerate() {
@@ -131,7 +231,8 @@ fn to_snake_case(s: &str) -> String {
             if i > 0 {
                 let prev = chars[i - 1];
                 let next_is_lower = chars.get(i + 1).is_some_and(|c| c.is_ascii_lowercase());
-                if prev != '_' && (prev.is_ascii_lowercase() || prev.is_ascii_digit() || next_is_lower)
+                if prev != '_'
+                    && (prev.is_ascii_lowercase() || prev.is_ascii_digit() || next_is_lower)
                 {
                     out.push('_');
                 }
@@ -142,6 +243,191 @@ fn to_snake_case(s: &str) -> String {
         }
     }
     out
+}
+
+/// Map a simple JS identifier/member expression (`item`, `item.name`,
+/// `props.isOpen`) to Rust form with snake_case segments. None when the
+/// expression is anything more complex.
+pub(crate) fn rust_member_expr(expr: &str) -> Option<String> {
+    let trimmed = expr.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if matches!(trimmed, "null" | "undefined" | "true" | "false" | "this") {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for part in trimmed.split('.') {
+        let part = part.trim();
+        let mut chars = part.chars();
+        let first = chars.next()?;
+        if !(first.is_ascii_alphabetic() || first == '_' || first == '$') {
+            return None;
+        }
+        if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$') {
+            return None;
+        }
+        let cleaned = part.replace('$', "_");
+        let snake = to_snake_case(&cleaned);
+        if safety::is_rust_keyword(&snake) {
+            parts.push(format!("r#{snake}"));
+        } else {
+            parts.push(snake);
+        }
+    }
+    Some(parts.join("."))
+}
+
+/// Map a JS condition to Rust when it is a simple form (identifier,
+/// negation, comparison against a literal). Otherwise returns `true`
+/// plus the original condition for a visible TODO comment.
+fn rust_condition(cond: &str) -> (String, Option<String>) {
+    let trimmed = cond.trim();
+    if let Some(rest) = trimmed.strip_prefix('!') {
+        if !rest.starts_with('=') {
+            if let Some(expr) = rust_member_expr(rest) {
+                return (format!("!{expr}"), None);
+            }
+        }
+    }
+    for (js_op, rust_op) in [
+        ("===", "=="),
+        ("!==", "!="),
+        ("==", "=="),
+        ("!=", "!="),
+        (">=", ">="),
+        ("<=", "<="),
+        (">", ">"),
+        ("<", "<"),
+    ] {
+        if let Some(idx) = trimmed.find(js_op) {
+            let (lhs, rhs) = (&trimmed[..idx], &trimmed[idx + js_op.len()..]);
+            if let (Some(l), Some(r)) = (rust_member_expr(lhs), rust_literal(rhs)) {
+                return (format!("{l} {rust_op} {r}"), None);
+            }
+            if let (Some(l), Some(r)) = (rust_literal(lhs), rust_member_expr(rhs)) {
+                return (format!("{l} {rust_op} {r}"), None);
+            }
+        }
+    }
+    if let Some(expr) = rust_member_expr(trimmed) {
+        return (expr, None);
+    }
+    ("true".to_string(), Some(trimmed.to_string()))
+}
+
+fn node_has_children(node: &Node) -> bool {
+    match node {
+        Node::Children => true,
+        Node::Element { children, .. } => children.iter().any(node_has_children),
+        Node::Fragment(children) => children.iter().any(node_has_children),
+        Node::Conditional { then, else_, .. } => {
+            then.iter().any(node_has_children) || else_.iter().any(node_has_children)
+        }
+        Node::List { body, .. } => body.iter().any(node_has_children),
+        Node::Text(_) | Node::Comment(_) | Node::Expr(_) => false,
+    }
+}
+
+/// Parse a conditional-class sentinel payload into
+/// (rust condition, then class, else class) when the condition maps to
+/// simple Rust; None keeps the original expression as a TODO placeholder.
+fn cond_class_parts(payload: &str) -> Option<(String, String, String)> {
+    let mut fields = payload.split('\u{3}');
+    let cond = fields.next()?;
+    let then_class = fields.next()?;
+    let else_class = fields.next()?;
+    let (rust_cond, todo) = rust_condition(cond);
+    if todo.is_some() {
+        return None;
+    }
+    Some((
+        rust_cond,
+        then_class.to_string(),
+        else_class.to_string(),
+    ))
+}
+
+fn cond_class_original(payload: &str) -> &str {
+    payload.split('\u{3}').nth(3).unwrap_or(payload)
+}
+
+/// JS literal (string/number/bool) in Rust form.
+pub(crate) fn rust_literal(expr: &str) -> Option<String> {
+    let trimmed = expr.trim();
+    match trimmed {
+        "true" | "false" => return Some(trimmed.to_string()),
+        _ => {}
+    }
+    if trimmed.parse::<f64>().is_ok()
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))
+    {
+        return Some(trimmed.to_string());
+    }
+    let mut chars = trimmed.chars();
+    let quote = chars.next()?;
+    if matches!(quote, '\'' | '"')
+        && trimmed.len() >= 2
+        && trimmed.ends_with(quote)
+        && !trimmed[1..trimmed.len() - 1].contains(quote)
+        && !trimmed.contains('\\')
+    {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        return Some(format!("\"{}\"", escape_rust_string(inner)));
+    }
+    None
+}
+
+/// DOM event name for a JSX handler prop (`onClick` -> `click`), when the
+/// prop is a known DOM event. Custom props (`onToggleTheme`) return None.
+fn dom_event_name(attr: &str) -> Option<&'static str> {
+    let rest = attr.strip_prefix("on")?;
+    if rest.is_empty() || !rest.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        return None;
+    }
+    match rest {
+        "Click" => Some("click"),
+        "DoubleClick" => Some("dblclick"),
+        "Change" => Some("change"),
+        "Input" => Some("input"),
+        "Submit" => Some("submit"),
+        "KeyDown" => Some("keydown"),
+        "KeyUp" => Some("keyup"),
+        "KeyPress" => Some("keypress"),
+        "MouseEnter" => Some("mouseenter"),
+        "MouseLeave" => Some("mouseleave"),
+        "MouseOver" => Some("mouseover"),
+        "MouseOut" => Some("mouseout"),
+        "MouseDown" => Some("mousedown"),
+        "MouseUp" => Some("mouseup"),
+        "MouseMove" => Some("mousemove"),
+        "Focus" => Some("focus"),
+        "Blur" => Some("blur"),
+        "Scroll" => Some("scroll"),
+        "Load" => Some("load"),
+        "Error" => Some("error"),
+        "ContextMenu" => Some("contextmenu"),
+        "TouchStart" => Some("touchstart"),
+        "TouchEnd" => Some("touchend"),
+        "TouchMove" => Some("touchmove"),
+        "PointerDown" => Some("pointerdown"),
+        "PointerUp" => Some("pointerup"),
+        "PointerMove" => Some("pointermove"),
+        "DragStart" => Some("dragstart"),
+        "DragEnter" => Some("dragenter"),
+        "DragLeave" => Some("dragleave"),
+        "Drag" => Some("drag"),
+        "AnimationEnd" => Some("animationend"),
+        "TransitionEnd" => Some("transitionend"),
+        "DragEnd" => Some("dragend"),
+        "DragOver" => Some("dragover"),
+        "Drop" => Some("drop"),
+        "Wheel" => Some("wheel"),
+        "Resize" => Some("resize"),
+        _ => None,
+    }
 }
 
 fn dioxus_attr_name(name: &str) -> String {
@@ -163,9 +449,52 @@ fn dioxus_attr_name(name: &str) -> String {
         "patternunits" => "pattern_units".to_string(),
         "clippathunits" => "clip_path_units".to_string(),
         "maskunits" => "mask_units".to_string(),
+        "stroke-width" | "strokewidth" => "stroke_width".to_string(),
+        "stroke-linecap" | "strokelinecap" => "stroke_linecap".to_string(),
+        "stroke-linejoin" | "strokelinejoin" => "stroke_linejoin".to_string(),
+        "stroke-dasharray" | "strokedasharray" => "stroke_dasharray".to_string(),
+        "stroke-dashoffset" | "strokedashoffset" => "stroke_dashoffset".to_string(),
+        "stroke-miterlimit" | "strokemiterlimit" => "stroke_miterlimit".to_string(),
+        "stroke-opacity" | "strokeopacity" => "stroke_opacity".to_string(),
+        "fill-opacity" | "fillopacity" => "fill_opacity".to_string(),
+        "fill-rule" | "fillrule" => "fill_rule".to_string(),
+        "clip-rule" | "cliprule" => "clip_rule".to_string(),
+        "clip-path" | "clippath" => "clip_path".to_string(),
+        "text-anchor" | "textanchor" => "text_anchor".to_string(),
+        "dominant-baseline" | "dominantbaseline" => "dominant_baseline".to_string(),
+        "stop-color" | "stopcolor" => "stop_color".to_string(),
+        "stop-opacity" | "stopopacity" => "stop_opacity".to_string(),
         other if other.contains('-') => format!("\"{other}\""),
+        // Dogfood: camelCase props were flattened (currentTheme ->
+        // currenttheme); keep word boundaries as snake_case instead.
+        _ if name.chars().any(|c| c.is_ascii_uppercase()) => {
+            let snake = to_snake_case(name);
+            if safety::is_rust_keyword(&snake) {
+                format!("r#{snake}")
+            } else {
+                snake
+            }
+        }
         other => other.to_string(),
     }
+}
+
+/// Clone list body, injecting `key` into the root element (dioxus/yew) or
+/// removing it (leptos, where the key lives on the `For` component).
+fn list_body_with_key(body: &[Node], key: &Option<String>, inject: bool) -> Vec<Node> {
+    let mut body = body.to_vec();
+    if let Some(Node::Element { attrs, .. }) = body.first_mut() {
+        attrs.retain(|(k, _)| k != "key");
+        if inject {
+            if let Some(key_expr) = key {
+                attrs.insert(
+                    0,
+                    ("key".to_string(), Some(format!("{KEY_SENTINEL}{key_expr}"))),
+                );
+            }
+        }
+    }
+    body
 }
 
 fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
@@ -188,15 +517,66 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
                 render_dioxus(ch, indent, out);
             }
         }
+        Node::Expr(expr) => {
+            let mapped = rust_member_expr(expr).unwrap_or_else(|| expr.clone());
+            out.push_str(&format!("{pad}\"{}\"\n", format!("{{{mapped}}}")));
+        }
+        Node::Children => {
+            out.push_str(&format!("{pad}{{children}}\n"));
+        }
+        Node::Conditional { cond, then, else_ } => {
+            let (rust_cond, todo) = rust_condition(cond);
+            if let Some(original) = todo {
+                out.push_str(&format!(
+                    "{pad}// TODO port condition: {}\n",
+                    sanitize_comment(&original)
+                ));
+            }
+            out.push_str(&format!("{pad}if {rust_cond} {{\n"));
+            for ch in then {
+                render_dioxus(ch, indent + 1, out);
+            }
+            if else_.is_empty() {
+                out.push_str(&format!("{pad}}}\n"));
+            } else {
+                out.push_str(&format!("{pad}}} else {{\n"));
+                for ch in else_ {
+                    render_dioxus(ch, indent + 1, out);
+                }
+                out.push_str(&format!("{pad}}}\n"));
+            }
+        }
+        Node::List {
+            collection,
+            item,
+            index,
+            key,
+            body,
+        } => {
+            let coll = rust_member_expr(collection).unwrap_or_else(|| collection.clone());
+            let item_name = to_snake_case(item);
+            match index {
+                Some(idx) => out.push_str(&format!(
+                    "{pad}for ({}, {item_name}) in {coll}.into_iter().enumerate() {{\n",
+                    to_snake_case(idx)
+                )),
+                None => out.push_str(&format!("{pad}for {item_name} in {coll} {{\n")),
+            }
+            for ch in list_body_with_key(body, key, true) {
+                render_dioxus(&ch, indent + 1, out);
+            }
+            out.push_str(&format!("{pad}}}\n"));
+        }
         Node::Element {
             tag,
             attrs,
             children,
             self_closing,
         } => {
+            let is_component = tag.chars().next().is_some_and(|c| c.is_ascii_uppercase());
             let tag_ident = if tag.contains('-') {
                 format!("\"{}\"", tag.to_ascii_lowercase())
-            } else if tag.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            } else if is_component {
                 // JSX component tag: keep case (member expressions collapse to last segment).
                 tag.rsplit('.').next().unwrap_or(tag).to_string()
             } else {
@@ -204,6 +584,91 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
             };
             out.push_str(&format!("{pad}{tag_ident} {{\n"));
             for (k, v) in attrs {
+                if let Some(spread) = v.as_deref().and_then(|val| val.strip_prefix(SPREAD_SENTINEL))
+                {
+                    out.push_str(&format!(
+                        "{pad}    // TODO port spread props: {{...{}}}\n",
+                        sanitize_comment(spread)
+                    ));
+                    continue;
+                }
+                if let Some(expr) =
+                    v.as_deref().and_then(|val| val.strip_prefix(ATTR_EXPR_SENTINEL))
+                {
+                    out.push_str(&format!(
+                        "{pad}    // TODO port attribute expression: {{{}}}\n",
+                        sanitize_comment(expr)
+                    ));
+                    continue;
+                }
+                if k == "ref" {
+                    // Dioxus rsx has no ref attribute; surface it as a TODO.
+                    let raw = v.clone().unwrap_or_default();
+                    let val = raw.strip_prefix(REF_SENTINEL).unwrap_or(&raw);
+                    out.push_str(&format!(
+                        "{pad}    // TODO port ref manually (dioxus onmounted/use_signal): {}\n",
+                        sanitize_comment(val)
+                    ));
+                    continue;
+                }
+                if let Some(payload) =
+                    v.as_deref().and_then(|val| val.strip_prefix(COND_CLASS_SENTINEL))
+                {
+                    match cond_class_parts(payload) {
+                        Some((rust_cond, then_class, else_class)) => {
+                            out.push_str(&format!(
+                                "{pad}    class: if {rust_cond} {{ \"{}\" }} else {{ \"{}\" }},\n",
+                                escape_dioxus_string(&then_class),
+                                escape_dioxus_string(&else_class)
+                            ));
+                        }
+                        None => {
+                            out.push_str(&format!(
+                                "{pad}    // TODO port conditional class: {}\n",
+                                sanitize_comment(cond_class_original(payload))
+                            ));
+                            out.push_str(&format!(
+                                "{pad}    class: \"{{{{rustport: {}}}}}\",\n",
+                                escape_dioxus_string(&sanitize_comment(
+                                    cond_class_original(payload)
+                                ))
+                            ));
+                        }
+                    }
+                    continue;
+                }
+                if let Some(val) = v {
+                    if let Some(handler) = val.strip_prefix(HANDLER_SENTINEL) {
+                        if !is_component {
+                            if let Some(event) = dom_event_name(k) {
+                                out.push_str(&format!(
+                                    "{pad}    on{event}: move |_| {{ /* TODO port handler: {} */ }},\n",
+                                    sanitize_block_comment(handler)
+                                ));
+                                continue;
+                            }
+                        }
+                        // Component callback prop: keep as placeholder string.
+                        let key = dioxus_attr_name(k);
+                        out.push_str(&format!(
+                            "{pad}    {key}: \"{{{{rustport: {}}}}}\",\n",
+                            escape_dioxus_string(&sanitize_comment(handler))
+                        ));
+                        continue;
+                    }
+                    if let Some(key_expr) = val.strip_prefix(KEY_SENTINEL) {
+                        match rust_member_expr(key_expr) {
+                            Some(mapped) => {
+                                out.push_str(&format!("{pad}    key: \"{{{mapped}}}\",\n"))
+                            }
+                            None => out.push_str(&format!(
+                                "{pad}    key: \"{{{{rustport: {}}}}}\",\n",
+                                escape_dioxus_string(&sanitize_comment(key_expr))
+                            )),
+                        }
+                        continue;
+                    }
+                }
                 let key = dioxus_attr_name(k);
                 match v {
                     Some(val) => {
@@ -227,14 +692,14 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
     }
 }
 
-fn render_xml_macro(node: &Node, indent: usize, out: &mut String, quote_text: bool) {
+fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTarget) {
     let pad = "    ".repeat(indent);
     match node {
         Node::Text(t) => {
             let trimmed = t.split_whitespace().collect::<Vec<_>>().join(" ");
             if !trimmed.is_empty() {
                 let esc = escape_rust_string(&trimmed);
-                if quote_text {
+                if target == XmlTarget::Yew {
                     out.push_str(&format!("{pad}{{ \"{esc}\" }}\n"));
                 } else {
                     out.push_str(&format!("{pad}\"{esc}\"\n"));
@@ -250,9 +715,133 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, quote_text: bo
         Node::Fragment(children) => {
             out.push_str(&format!("{pad}<>\n"));
             for ch in children {
-                render_xml_macro(ch, indent + 1, out, quote_text);
+                render_xml_macro(ch, indent + 1, out, target);
             }
             out.push_str(&format!("{pad}</>\n"));
+        }
+        Node::Expr(expr) => {
+            let mapped = rust_member_expr(expr).unwrap_or_else(|| expr.clone());
+            out.push_str(&format!("{pad}{{ {mapped} }}\n"));
+        }
+        Node::Children => match target {
+            XmlTarget::Leptos => out.push_str(&format!("{pad}{{children()}}\n")),
+            XmlTarget::Yew => {
+                out.push_str(&format!("{pad}{{ props.children.clone() }}\n"))
+            }
+        },
+        Node::Conditional { cond, then, else_ } => {
+            let (rust_cond, todo) = rust_condition(cond);
+            if let Some(original) = todo {
+                out.push_str(&format!(
+                    "{pad}// TODO port condition: {}\n",
+                    sanitize_comment(&original)
+                ));
+            }
+            match target {
+                XmlTarget::Leptos => {
+                    if else_.is_empty() {
+                        out.push_str(&format!("{pad}<Show when=move || {rust_cond}>\n"));
+                    } else {
+                        out.push_str(&format!(
+                            "{pad}<Show when=move || {rust_cond} fallback=|| view! {{\n"
+                        ));
+                        for ch in else_ {
+                            render_xml_macro(ch, indent + 2, out, target);
+                        }
+                        out.push_str(&format!("{pad}    }}>\n"));
+                    }
+                    for ch in then {
+                        render_xml_macro(ch, indent + 1, out, target);
+                    }
+                    out.push_str(&format!("{pad}</Show>\n"));
+                }
+                XmlTarget::Yew => {
+                    out.push_str(&format!("{pad}{{ if {rust_cond} {{\n"));
+                    out.push_str(&format!("{pad}    html! {{\n"));
+                    out.push_str(&format!("{pad}        <>\n"));
+                    for ch in then {
+                        render_xml_macro(ch, indent + 3, out, target);
+                    }
+                    out.push_str(&format!("{pad}        </>\n"));
+                    out.push_str(&format!("{pad}    }}\n"));
+                    if else_.is_empty() {
+                        out.push_str(&format!("{pad}}} else {{\n"));
+                        out.push_str(&format!("{pad}    html! {{}}\n"));
+                    } else {
+                        out.push_str(&format!("{pad}}} else {{\n"));
+                        out.push_str(&format!("{pad}    html! {{\n"));
+                        out.push_str(&format!("{pad}        <>\n"));
+                        for ch in else_ {
+                            render_xml_macro(ch, indent + 3, out, target);
+                        }
+                        out.push_str(&format!("{pad}        </>\n"));
+                        out.push_str(&format!("{pad}    }}\n"));
+                    }
+                    out.push_str(&format!("{pad}}} }}\n"));
+                }
+            }
+        }
+        Node::List {
+            collection,
+            item,
+            index,
+            key,
+            body,
+        } => {
+            let coll = rust_member_expr(collection).unwrap_or_else(|| collection.clone());
+            let item_name = to_snake_case(item);
+            match target {
+                XmlTarget::Leptos => {
+                    if index.is_some() {
+                        out.push_str(&format!(
+                            "{pad}// TODO: map index is not exposed by leptos For children\n"
+                        ));
+                    }
+                    let key_closure = match key {
+                        Some(key_expr) => match rust_member_expr(key_expr) {
+                            Some(mapped) => format!("|{item_name}| {mapped}.clone()"),
+                            None => {
+                                out.push_str(&format!(
+                                    "{pad}// TODO port key: {}\n",
+                                    sanitize_comment(key_expr)
+                                ));
+                                format!("|{item_name}| {item_name}.clone()")
+                            }
+                        },
+                        None => {
+                            out.push_str(&format!(
+                                "{pad}// TODO: add a stable key for this list\n"
+                            ));
+                            format!("|{item_name}| {item_name}.clone()")
+                        }
+                    };
+                    out.push_str(&format!("{pad}<For\n"));
+                    out.push_str(&format!("{pad}    each=move || {coll}.clone()\n"));
+                    out.push_str(&format!("{pad}    key={key_closure}\n"));
+                    out.push_str(&format!(
+                        "{pad}    children=move |{item_name}| view! {{\n"
+                    ));
+                    for ch in list_body_with_key(body, key, false) {
+                        render_xml_macro(&ch, indent + 2, out, target);
+                    }
+                    out.push_str(&format!("{pad}    }}\n"));
+                    out.push_str(&format!("{pad}/>\n"));
+                }
+                XmlTarget::Yew => {
+                    let iter_expr = match index {
+                        Some(idx) => format!(
+                            "{coll}.iter().enumerate().map(|({}, {item_name})| html! {{",
+                            to_snake_case(idx)
+                        ),
+                        None => format!("{coll}.iter().map(|{item_name}| html! {{"),
+                    };
+                    out.push_str(&format!("{pad}{{ for {iter_expr}\n"));
+                    for ch in list_body_with_key(body, key, true) {
+                        render_xml_macro(&ch, indent + 1, out, target);
+                    }
+                    out.push_str(&format!("{pad}}}) }}\n"));
+                }
+            }
         }
         Node::Element {
             tag,
@@ -267,16 +856,128 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, quote_text: bo
                 tag.to_ascii_lowercase()
             };
             let is_void = !is_component && is_void_tag(&tag_name);
+            let mut pre_comments: Vec<String> = Vec::new();
             let mut attr_str = String::new();
             for (k, v) in attrs {
-                match v {
-                    Some(val) => {
-                        attr_str.push_str(&format!(" {k}=\"{}\"", escape_rust_string(val)));
+                if let Some(spread) = v.as_deref().and_then(|val| val.strip_prefix(SPREAD_SENTINEL))
+                {
+                    pre_comments.push(format!("TODO port spread props: {{...{spread}}}"));
+                    continue;
+                }
+                if let Some(expr) =
+                    v.as_deref().and_then(|val| val.strip_prefix(ATTR_EXPR_SENTINEL))
+                {
+                    pre_comments.push(format!("TODO port attribute expression: {{{expr}}}"));
+                    continue;
+                }
+                if k == "ref" {
+                    let raw = v.clone().unwrap_or_default();
+                    let val = raw.strip_prefix(REF_SENTINEL).unwrap_or(&raw);
+                    match target {
+                        XmlTarget::Leptos => {
+                            pre_comments.push(format!(
+                                "TODO port ref manually (leptos node_ref): {val}"
+                            ));
+                        }
+                        XmlTarget::Yew => match rust_member_expr(val) {
+                            Some(mapped) => {
+                                attr_str.push_str(&format!(" ref={{{mapped}.clone()}}"));
+                            }
+                            None => {
+                                pre_comments.push(format!(
+                                    "TODO port ref manually (yew use_node_ref): {val}"
+                                ));
+                            }
+                        },
                     }
-                    None => {
-                        attr_str.push_str(&format!(" {k}"));
+                    continue;
+                }
+                if let Some(payload) =
+                    v.as_deref().and_then(|val| val.strip_prefix(COND_CLASS_SENTINEL))
+                {
+                    match cond_class_parts(payload) {
+                        Some((rust_cond, then_class, else_class)) => match target {
+                            XmlTarget::Leptos => attr_str.push_str(&format!(
+                                " class=move || if {rust_cond} {{ \"{}\" }} else {{ \"{}\" }}",
+                                escape_rust_string(&then_class),
+                                escape_rust_string(&else_class)
+                            )),
+                            XmlTarget::Yew => attr_str.push_str(&format!(
+                                " class={{if {rust_cond} {{ \"{}\" }} else {{ \"{}\" }}}}",
+                                escape_rust_string(&then_class),
+                                escape_rust_string(&else_class)
+                            )),
+                        },
+                        None => {
+                            pre_comments.push(format!(
+                                "TODO port conditional class: {}",
+                                cond_class_original(payload)
+                            ));
+                            attr_str.push_str(&format!(
+                                " class=\"{{rustport: {}}}\"",
+                                escape_rust_string(&sanitize_comment(
+                                    cond_class_original(payload)
+                                ))
+                            ));
+                        }
+                    }
+                    continue;
+                }
+                if let Some(val) = v {
+                    if let Some(handler) = val.strip_prefix(HANDLER_SENTINEL) {
+                        if !is_component {
+                            if let Some(event) = dom_event_name(k) {
+                                match target {
+                                    XmlTarget::Leptos => attr_str.push_str(&format!(
+                                        " on:{event}=move |_| {{ /* TODO port handler: {} */ }}",
+                                        sanitize_block_comment(handler)
+                                    )),
+                                    XmlTarget::Yew => attr_str.push_str(&format!(
+                                        " on{event}={{Callback::from(move |_| {{ /* TODO port handler: {} */ }})}}",
+                                        sanitize_block_comment(handler)
+                                    )),
+                                }
+                                continue;
+                            }
+                        }
+                        let name = xml_attr_name(k, is_component);
+                        attr_str.push_str(&format!(
+                            " {name}=\"{{rustport: {}}}\"",
+                            escape_rust_string(&sanitize_comment(handler))
+                        ));
+                        continue;
+                    }
+                    if let Some(key_expr) = val.strip_prefix(KEY_SENTINEL) {
+                        if target == XmlTarget::Leptos {
+                            pre_comments.push(format!(
+                                "TODO port key (leptos keys live on For): {key_expr}"
+                            ));
+                            continue;
+                        }
+                        match rust_member_expr(key_expr) {
+                            Some(mapped) => {
+                                attr_str.push_str(&format!(" key={{{mapped}.clone()}}"))
+                            }
+                            None => attr_str.push_str(&format!(
+                                " key=\"{{rustport: {}}}\"",
+                                escape_rust_string(&sanitize_comment(key_expr))
+                            )),
+                        }
+                        continue;
                     }
                 }
+                let name = xml_attr_name(k, is_component);
+                match v {
+                    Some(val) => {
+                        attr_str.push_str(&format!(" {name}=\"{}\"", escape_rust_string(val)));
+                    }
+                    None => {
+                        attr_str.push_str(&format!(" {name}"));
+                    }
+                }
+            }
+            for comment in pre_comments {
+                out.push_str(&format!("{pad}// {}\n", sanitize_comment(&comment)));
             }
             if *self_closing || is_void || children.is_empty() {
                 if is_void {
@@ -287,11 +988,26 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, quote_text: bo
             } else {
                 out.push_str(&format!("{pad}<{tag_name}{attr_str}>\n"));
                 for ch in children {
-                    render_xml_macro(ch, indent + 1, out, quote_text);
+                    render_xml_macro(ch, indent + 1, out, target);
                 }
                 out.push_str(&format!("{pad}</{tag_name}>\n"));
             }
         }
+    }
+}
+
+/// Attribute name for leptos/yew macros. Component props become snake_case
+/// (dogfood: currentTheme was flattened); element attributes keep their
+/// HTML/SVG names.
+fn xml_attr_name(name: &str, is_component: bool) -> String {
+    if is_component
+        && !name.contains('-')
+        && !name.contains(':')
+        && name.chars().any(|c| c.is_ascii_uppercase())
+    {
+        to_snake_case(name)
+    } else {
+        name.to_string()
     }
 }
 
@@ -351,5 +1067,34 @@ mod tests {
         let out = convert_html(html, HtmlTarget::DioxusRsx, "Icon");
         assert!(out.contains("view_box: \"0 0 10 10\""));
         assert!(out.contains("preserve_aspect_ratio: \"xMidYMid meet\""));
+    }
+
+    #[test]
+    fn title_surfaces_as_comment_not_silent_drop() {
+        let html = "<html><head><title>My Page</title></head><body><p>Hi</p></body></html>";
+        let out = convert_html(html, HtmlTarget::DioxusRsx, "Home");
+        assert!(out.contains("// document title (port to document head): My Page"), "{out}");
+        assert!(out.contains("\"Hi\""), "{out}");
+    }
+
+    #[test]
+    fn camel_case_props_become_snake_case_not_flattened() {
+        assert_eq!(dioxus_attr_name("currentTheme"), "current_theme");
+        assert_eq!(dioxus_attr_name("onToggleTheme"), "on_toggle_theme");
+        assert_eq!(xml_attr_name("currentTheme", true), "current_theme");
+        assert_eq!(xml_attr_name("viewBox", false), "viewBox");
+    }
+
+    #[test]
+    fn rust_condition_maps_simple_forms_only() {
+        assert_eq!(rust_condition("isMenuOpen"), ("is_menu_open".into(), None));
+        assert_eq!(rust_condition("!ready"), ("!ready".into(), None));
+        assert_eq!(
+            rust_condition("currentTheme === 'dark'"),
+            ("current_theme == \"dark\"".into(), None)
+        );
+        let (expr, todo) = rust_condition("items.length > 0 && ready");
+        assert_eq!(expr, "true");
+        assert!(todo.is_some());
     }
 }

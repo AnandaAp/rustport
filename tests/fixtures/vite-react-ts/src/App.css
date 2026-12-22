@@ -1,0 +1,25 @@
+.board {
+  max-width: 42rem;
+  margin: 0 auto;
+  padding: 2rem 1rem;
+}
+
+.board-header {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+}
+
+.task-list {
+  list-style: none;
+  padding: 0;
+}
+
+.task.done span {
+  text-decoration: line-through;
+}
+
+.badge {
+  margin-left: 0.5rem;
+  font-size: 0.75rem;
+}

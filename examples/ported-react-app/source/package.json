@@ -1,0 +1,5 @@
+{
+  "name": "ported-react-app-source",
+  "private": true,
+  "dependencies": { "react": "19.0.0" }
+}

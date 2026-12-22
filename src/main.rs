@@ -1,4 +1,4 @@
-//! rustport — Agent-safe 100% Rust CLI tool for scanning and porting Web/Desktop apps to Rust.
+//! rustport -> Agent-safe 100% Rust CLI + MCP server for scanning and porting web/desktop/backend apps to Rust.
 //!
 //! Exit codes:
 //!   0 = success
@@ -6,41 +6,46 @@
 //!   2 = usage or agent-safety violation
 
 use std::env;
-use std::fs;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use rustport::completions;
+use rustport::config;
 use rustport::doctor;
 use rustport::frameworks::{self, HtmlTarget};
 use rustport::html_convert;
 use rustport::jsx_convert;
+use rustport::mcp;
 use rustport::porter::{self, PortOptions};
 use rustport::safety::{ErrorKind, SafetyError, SafetyLimits};
 use rustport::scanner;
+use rustport::sfc_convert::{self, SfcFormat};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Hard cap for `convert-html` / `convert-jsx` input (file or stdin).
+/// Hard cap for `convert-html` / `convert-jsx` / `convert-sfc` input (file or stdin).
 /// Exceeding it is a safety limit, so it exits 2 like other guardrails;
 /// plain read failures remain runtime errors (exit 1).
 const MAX_CONVERT_INPUT_BYTES: u64 = 8 * 1024 * 1024;
 
 fn print_help() -> ExitCode {
     write_stdout(&format!(
-        r#"rustport v{VERSION} — Agent-safe 100% Rust Web/Desktop -> Rust porting CLI
+        r#"rustport v{VERSION} -> Agent-safe 100% Rust web/desktop/backend -> Rust porting CLI + MCP server
 
 USAGE:
   rustport frameworks [--json]
-  rustport scan --source <DIR> [--max-files N] [--max-bytes N] [--json]
+  rustport scan --source <DIR> [--max-files N] [--max-bytes N] [--no-config] [--json]
   rustport convert-html [--input <FILE>] --target <dioxus|leptos|yew> [--component <NAME>]
   rustport convert-jsx [--input <FILE>] --target <dioxus|leptos|yew> [--component <NAME>]
+  rustport convert-sfc [--input <FILE>] --target <dioxus|leptos|yew> [--format <vue|svelte|astro>] [--component <NAME>]
   rustport port --source <DIR> --output <DIR> [--framework <ID>]
-                [--files-only] [--copy-assets] [--dry-run] [--force]
-                [--max-files N] [--max-bytes N] [--json]
+                [--files-only] [--copy-assets] [--no-copy-assets] [--resume]
+                [--dry-run] [--force] [--max-files N] [--max-bytes N]
+                [--no-config] [--json]
   rustport completions <bash|zsh|fish|powershell>
   rustport doctor [--json]
+  rustport mcp   (MCP server over stdio for coding agents)
 
 AGENT-SAFETY GUARANTEES:
   * Source directory is strictly read-only.
@@ -50,6 +55,9 @@ AGENT-SAFETY GUARANTEES:
   * --dry-run previews every action without touching disk.
   * Non-interactive stdin never blocks; pass --framework <ID> for agents.
   * Exit codes: 0 = ok, 1 = error, 2 = usage/safety block.
+  * Optional rustport.toml in the source root or cwd sets framework,
+    copy_assets, max_files, and exclude patterns; CLI flags override
+    it and --no-config disables it. Unknown keys warn in the output.
 "#
     ))
 }
@@ -69,11 +77,13 @@ fn main() -> ExitCode {
     match cmd {
         "frameworks" => cmd_frameworks(rest),
         "scan" => cmd_scan(rest),
-        "convert-html" => cmd_convert(rest, false),
-        "convert-jsx" => cmd_convert(rest, true),
+        "convert-html" => cmd_convert(rest, ConvertCmd::Html),
+        "convert-jsx" => cmd_convert(rest, ConvertCmd::Jsx),
+        "convert-sfc" => cmd_convert(rest, ConvertCmd::Sfc),
         "port" => cmd_port(rest),
         "completions" => cmd_completions(rest),
         "doctor" => cmd_doctor(rest),
+        "mcp" => cmd_mcp(rest),
         other => {
             eprintln!("error: unknown command '{other}' (try `rustport --help`)");
             ExitCode::from(2)
@@ -131,6 +141,8 @@ fn parse_limit_u64(args: &[String], i: &mut usize) -> Result<u64, ExitCode> {
 fn cmd_scan(args: &[String]) -> ExitCode {
     let mut source: Option<PathBuf> = None;
     let mut limits = SafetyLimits::default();
+    let mut max_files_cli: Option<usize> = None;
+    let mut no_config = false;
     let mut as_json = false;
 
     let mut i = 0;
@@ -144,13 +156,14 @@ fn cmd_scan(args: &[String]) -> ExitCode {
                 Err(code) => return code,
             },
             "--max-files" => match parse_limit_usize(args, &mut i) {
-                Ok(n) => limits.max_files = n,
+                Ok(n) => max_files_cli = Some(n),
                 Err(code) => return code,
             },
             "--max-bytes" => match parse_limit_u64(args, &mut i) {
                 Ok(n) => limits.max_bytes = n,
                 Err(code) => return code,
             },
+            "--no-config" => no_config = true,
             "--json" => as_json = true,
             flag => return usage_err(&format!("unknown flag '{flag}' for scan")),
         }
@@ -162,7 +175,20 @@ fn cmd_scan(args: &[String]) -> ExitCode {
         None => return usage_err("scan requires --source <DIR>"),
     };
 
-    match scanner::scan_project(&source, &limits) {
+    let source_canon = match rustport::safety::validate_source_dir(&source) {
+        Ok(c) => c,
+        Err(e) => return handle_err(&e),
+    };
+    let cfg = match config::load_config(&source_canon, no_config) {
+        Ok(c) => c,
+        Err(e) => return handle_err(&e),
+    };
+    // CLI flags override config; config overrides defaults.
+    limits.max_files = max_files_cli.or(cfg.max_files).unwrap_or(limits.max_files);
+    if let Err(e) = limits.validate() {
+        return handle_err(&e);
+    }
+    match scanner::scan_project_with_config(&source, &limits, &cfg.exclude, &cfg.warnings) {
         Ok(scan) => {
             if as_json {
                 write_stdout(&format!("{}\n", scan.to_json()))
@@ -174,10 +200,22 @@ fn cmd_scan(args: &[String]) -> ExitCode {
     }
 }
 
-fn cmd_convert(args: &[String], jsx: bool) -> ExitCode {
-    let cmd_name = if jsx { "convert-jsx" } else { "convert-html" };
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConvertCmd {
+    Html,
+    Jsx,
+    Sfc,
+}
+
+fn cmd_convert(args: &[String], kind: ConvertCmd) -> ExitCode {
+    let cmd_name = match kind {
+        ConvertCmd::Html => "convert-html",
+        ConvertCmd::Jsx => "convert-jsx",
+        ConvertCmd::Sfc => "convert-sfc",
+    };
     let mut input: Option<PathBuf> = None;
     let mut target: Option<String> = None;
+    let mut format: Option<String> = None;
     let mut component = "ConvertedPage".to_string();
 
     let mut i = 0;
@@ -198,6 +236,10 @@ fn cmd_convert(args: &[String], jsx: bool) -> ExitCode {
                 Ok(v) => component = v.to_string(),
                 Err(code) => return code,
             },
+            "--format" if kind == ConvertCmd::Sfc => match next_val(args, &mut i, "--format") {
+                Ok(v) => format = Some(v.to_string()),
+                Err(code) => return code,
+            },
             flag => return usage_err(&format!("unknown flag '{flag}' for {cmd_name}")),
         }
         i += 1;
@@ -210,15 +252,51 @@ fn cmd_convert(args: &[String], jsx: bool) -> ExitCode {
         _ => return usage_err(&format!("{cmd_name} requires --target <dioxus|leptos|yew>")),
     };
 
+    // SFC format: --format wins, then the --input extension; stdin without
+    // --format is ambiguous and rejected as a usage error.
+    let sfc_format = if kind == ConvertCmd::Sfc {
+        let detected = format
+            .as_deref()
+            .and_then(SfcFormat::parse)
+            .or_else(|| {
+                input
+                    .as_deref()
+                    .and_then(|p| p.extension())
+                    .and_then(|e| SfcFormat::from_extension(&e.to_string_lossy()))
+            });
+        match detected {
+            Some(f) => Some(f),
+            None if format.is_some() => {
+                return usage_err("convert-sfc --format must be <vue|svelte|astro>");
+            }
+            None => {
+                return usage_err(
+                    "convert-sfc needs --format <vue|svelte|astro> when the format cannot be detected from --input",
+                );
+            }
+        }
+    } else {
+        None
+    };
+
     let html_src = match read_convert_input(input.as_deref()) {
         Ok(s) => s,
         Err(code) => return code,
     };
 
-    if jsx {
-        write_stdout(&jsx_convert::convert_jsx(&html_src, html_target, &component))
-    } else {
-        write_stdout(&html_convert::convert_html(&html_src, html_target, &component))
+    match kind {
+        ConvertCmd::Html => {
+            write_stdout(&html_convert::convert_html(&html_src, html_target, &component))
+        }
+        ConvertCmd::Jsx => {
+            write_stdout(&jsx_convert::convert_jsx(&html_src, html_target, &component))
+        }
+        ConvertCmd::Sfc => write_stdout(&sfc_convert::convert_sfc(
+            &html_src,
+            sfc_format.expect("sfc format resolved above"),
+            html_target,
+            &component,
+        )),
     }
 }
 
@@ -226,11 +304,17 @@ fn cmd_convert(args: &[String], jsx: bool) -> ExitCode {
 /// Oversize input is a safety block (exit 2); I/O failure is runtime (exit 1).
 fn read_convert_input(path: Option<&std::path::Path>) -> Result<String, ExitCode> {
     let mut reader: Box<dyn Read> = match path {
-        Some(p) => match fs::File::open(p) {
+        // Regular files only, no symlink following: a FIFO/device input
+        // must not hang the converter, and a symlinked input is refused
+        // like every other rustport read.
+        Some(p) => match rustport::safety::open_file_nofollow(p) {
             Ok(f) => Box::new(f),
             Err(e) => {
-                eprintln!("error: failed to read '{}': {e}", p.display());
-                return Err(ExitCode::from(1));
+                eprintln!("error: failed to read '{}': {}", p.display(), e.message);
+                return Err(ExitCode::from(match e.kind {
+                    ErrorKind::Safety => 2,
+                    ErrorKind::Runtime => 1,
+                }));
             }
         },
         None => Box::new(io::stdin()),
@@ -263,8 +347,11 @@ fn cmd_port(args: &[String]) -> ExitCode {
     let mut source: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut fw_id: Option<String> = None;
-    let mut copy_assets = false;
+    let mut copy_assets_cli: Option<bool> = None;
+    let mut max_files_cli: Option<usize> = None;
+    let mut no_config = false;
     let mut files_only = false;
+    let mut resume = false;
     let mut as_json = false;
     let mut limits = SafetyLimits::default();
 
@@ -286,13 +373,16 @@ fn cmd_port(args: &[String]) -> ExitCode {
                 Ok(v) => fw_id = Some(v.to_string()),
                 Err(code) => return code,
             },
-            "--copy-assets" => copy_assets = true,
+            "--copy-assets" => copy_assets_cli = Some(true),
+            "--no-copy-assets" => copy_assets_cli = Some(false),
             "--files-only" => files_only = true,
+            "--resume" => resume = true,
             "--dry-run" => limits.dry_run = true,
             "--force" => limits.allow_overwrite = true,
+            "--no-config" => no_config = true,
             "--json" => as_json = true,
             "--max-files" => match parse_limit_usize(args, &mut i) {
-                Ok(n) => limits.max_files = n,
+                Ok(n) => max_files_cli = Some(n),
                 Err(code) => return code,
             },
             "--max-bytes" => match parse_limit_u64(args, &mut i) {
@@ -313,6 +403,21 @@ fn cmd_port(args: &[String]) -> ExitCode {
         None => return usage_err("port requires --output <DIR>"),
     };
 
+    let source_canon = match rustport::safety::validate_source_dir(&source) {
+        Ok(c) => c,
+        Err(e) => return handle_err(&e),
+    };
+    let cfg = match config::load_config(&source_canon, no_config) {
+        Ok(c) => c,
+        Err(e) => return handle_err(&e),
+    };
+    // CLI flags override config; config overrides defaults.
+    let copy_assets = copy_assets_cli.or(cfg.copy_assets).unwrap_or(false);
+    limits.max_files = max_files_cli.or(cfg.max_files).unwrap_or(limits.max_files);
+    if let Err(e) = limits.validate() {
+        return handle_err(&e);
+    }
+    let fw_id = fw_id.or_else(|| cfg.framework.clone());
     let fw = match fw_id {
         Some(id) => match frameworks::find(&id) {
             Some(info) => info,
@@ -327,12 +432,18 @@ fn cmd_port(args: &[String]) -> ExitCode {
     if files_only && copy_assets {
         return usage_err("--files-only cannot be combined with --copy-assets");
     }
+    if files_only && resume {
+        return usage_err("--files-only cannot be combined with --resume");
+    }
 
     let opts = PortOptions {
         source,
         output,
         copy_assets,
         files_only,
+        resume,
+        exclude: cfg.exclude.clone(),
+        warnings: cfg.warnings.clone(),
         limits,
     };
 
@@ -381,6 +492,14 @@ fn cmd_doctor(args: &[String]) -> ExitCode {
         code
     } else {
         ExitCode::from(1)
+    }
+}
+
+fn cmd_mcp(args: &[String]) -> ExitCode {
+    match args {
+        [] => ExitCode::from(mcp::run_mcp_stdio() as u8),
+        [flag] if matches!(flag.as_str(), "-h" | "--help") => print_help(),
+        _ => usage_err("mcp takes no arguments (stdio JSON-RPC server)"),
     }
 }
 

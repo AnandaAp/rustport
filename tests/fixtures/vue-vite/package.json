@@ -1,0 +1,1 @@
+{"dependencies":{"vue":"^3.5.13"},"devDependencies":{"@vitejs/plugin-vue":"^5.2.1","vite":"^6.0.5"},"name":"pantry-list","private":true,"scripts":{"build":"vite build","dev":"vite"},"type":"module","version":"2.1.0"}

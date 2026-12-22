@@ -96,6 +96,99 @@ fn json_outputs_include_schema_version() {
     let _ = fs::remove_dir_all(&base);
 }
 
+fn json_keys(value: &rustport::json::Value) -> Vec<String> {
+    match value {
+        rustport::json::Value::Object(pairs) => {
+            pairs.iter().map(|(k, _)| k.clone()).collect()
+        }
+        other => panic!("expected JSON object, got {other:?}"),
+    }
+}
+
+fn parse_stdout_json(out: &Output) -> rustport::json::Value {
+    assert_eq!(out.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    rustport::json::parse(&String::from_utf8_lossy(&out.stdout)).expect("valid JSON stdout")
+}
+
+/// Snapshot-style schema guard (docs/JSON_SCHEMA.md): exact top-level key
+/// sets, in order, for scan/port/doctor/frameworks JSON on a fixture.
+/// Adding, removing, or reordering a field must update the doc and this
+/// test in the same change.
+#[test]
+fn json_schema_key_sets_are_stable() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vite-react-ts");
+    let fixture = fixture.to_str().unwrap();
+
+    let scan = parse_stdout_json(&run(&["scan", "--source", fixture, "--json"]));
+    assert_eq!(
+        json_keys(&scan),
+        [
+            "schema_version", "root", "project_name", "detected_stacks",
+            "recommended_frameworks", "total_files", "total_bytes",
+            "skipped_symlinks", "skipped_dirs", "truncated", "by_extension",
+            "html_files", "jsx_files", "sfc_files", "css_files", "asset_files",
+            "code_files_count", "other_files", "excluded_files", "warnings",
+        ]
+    );
+    assert_eq!(scan.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+
+    let base = temp_root("schema_keys");
+    let out_dir = base.join("ported");
+    let port = parse_stdout_json(&run(&[
+        "port",
+        "--source",
+        fixture,
+        "--output",
+        out_dir.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--dry-run",
+        "--json",
+    ]));
+    assert_eq!(
+        json_keys(&port),
+        [
+            "schema_version", "dry_run", "files_only", "framework", "output_dir",
+            "detected_stacks", "converted_html_count", "converted_jsx_count",
+            "converted_sfc_count", "copied_assets_count", "truncated", "resumed",
+            "already_done", "retried", "newly_converted", "written_files",
+            "skipped_files", "skipped_with_reason", "excluded_files",
+            "warnings", "assets",
+        ]
+    );
+    assert_eq!(port.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+    assert_eq!(port.get("dry_run"), Some(&rustport::json::Value::Bool(true)));
+    assert!(!out_dir.exists(), "dry-run must not write");
+    let _ = fs::remove_dir_all(&base);
+
+    let doctor = parse_stdout_json(&run(&["doctor", "--json"]));
+    assert_eq!(
+        json_keys(&doctor),
+        ["schema_version", "version", "frameworks", "ok", "checks"]
+    );
+    if let Some(rustport::json::Value::Array(checks)) = doctor.get("checks") {
+        assert!(!checks.is_empty());
+        assert_eq!(json_keys(&checks[0]), ["name", "passed", "detail"]);
+    } else {
+        panic!("doctor checks array missing");
+    }
+
+    let frameworks = parse_stdout_json(&run(&["frameworks", "--json"]));
+    assert_eq!(json_keys(&frameworks), ["schema_version", "frameworks"]);
+    if let Some(rustport::json::Value::Array(items)) = frameworks.get("frameworks") {
+        assert_eq!(items.len(), 8);
+        assert_eq!(
+            json_keys(&items[0]),
+            [
+                "id", "name", "category", "targets", "description", "pros", "cons",
+                "best_for", "maturity", "auto_html_convert",
+            ]
+        );
+    } else {
+        panic!("frameworks array missing");
+    }
+}
+
 #[test]
 fn convert_html_reads_from_stdin_and_sanitizes_component() {
     let mut child = Command::new(bin())
@@ -196,17 +289,15 @@ fn distinguishes_runtime_io_exit_one_from_safety_exit_two() {
     fs::create_dir_all(&src).unwrap();
     fs::write(src.join("index.html"), "<html><body><h1>Hi</h1></body></html>").unwrap();
 
-    // Runtime/IO error: parent of output is a regular file, not a directory -> exit 1.
-    let blocker = base.join("blocker");
-    fs::write(&blocker, "not a dir").unwrap();
+    // Runtime/IO error: convert-html input file does not exist -> exit 1 on
+    // every OS. (Port path problems are safety blocks, exit 2, on Windows.)
+    let missing = base.join("missing.html");
     let io_fail = run(&[
-        "port",
-        "--source",
-        src.to_str().unwrap(),
-        "--output",
-        blocker.join("out").to_str().unwrap(),
-        "--framework",
+        "convert-html",
+        "--target",
         "dioxus",
+        "--input",
+        missing.to_str().unwrap(),
     ]);
     assert_eq!(
         io_fail.status.code(),
@@ -301,7 +392,7 @@ fn convert_jsx_reads_stdin_and_missing_values_exit_two() {
     assert_eq!(out.status.code(), Some(0));
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(s.contains("class: \"card\""), "{s}");
-    assert!(s.contains("// rustport-expr: title"), "{s}");
+    assert!(s.contains("\"{title}\""), "{s}");
 
     for args in [
         &["convert-jsx", "--target", "dioxus", "--input"][..],
@@ -356,4 +447,157 @@ fn doctor_json_and_completions_scripts() {
         let out = run(args);
         assert_eq!(out.status.code(), Some(2), "expected exit 2 for {args:?}");
     }
+}
+
+#[test]
+fn mcp_stdio_initialize_tools_and_malformed_line() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/vite-react-ts");
+    let mut child = Command::new(bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05","capabilities":{{}},"clientInfo":{{"name":"test","version":"0"}}}}}}"#
+        )
+        .unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#).unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}"#).unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"scan","arguments":{{"source":{}}}}}}}"#,
+            rustport::json::escape(&fixture.display().to_string())
+        )
+        .unwrap();
+        writeln!(stdin, "this is not json").unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":4,"method":"ping"}}"#).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    // initialize, tools/list, scan, parse error, ping (notification silent).
+    assert_eq!(lines.len(), 5, "{stdout}");
+    let init = rustport::json::parse(lines[0]).unwrap();
+    assert_eq!(
+        init.get("result")
+            .unwrap()
+            .get("serverInfo")
+            .unwrap()
+            .get("name")
+            .unwrap()
+            .as_str(),
+        Some("rustport")
+    );
+    assert!(lines[1].contains("\"scan\"") && lines[1].contains("\"port\""), "{}", lines[1]);
+    let scan = rustport::json::parse(lines[2]).unwrap();
+    let structured = scan
+        .get("result")
+        .unwrap()
+        .get("structuredContent")
+        .expect("structuredContent present");
+    assert!(
+        structured
+            .get("detected_stacks")
+            .unwrap()
+            .to_json()
+            .contains("React"),
+        "{structured:?}"
+    );
+    assert_eq!(
+        structured.get("schema_version"),
+        Some(&rustport::json::Value::Number(1.0)),
+        "{structured:?}"
+    );
+    assert!(lines[3].contains("-32700"), "{}", lines[3]);
+    assert!(lines[4].contains("\"id\":4"), "{}", lines[4]);
+}
+
+#[test]
+fn config_file_precedence_warnings_and_no_config() {
+    let base = temp_root("config");
+    let src = base.join("app");
+    let out = base.join("ported");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("index.html"), "<html><body>Hi</body></html>").unwrap();
+    fs::write(src.join("style.css"), "body{}").unwrap();
+    fs::write(src.join("debug.log"), "x").unwrap();
+    fs::write(
+        src.join("rustport.toml"),
+        "framework = \"leptos\"\ncopy_assets = true\nmax_files = 50\nexclude = [\"*.log\"]\nbogus_key = 1\n",
+    )
+    .unwrap();
+
+    // Config supplies framework + copy_assets + exclude; unknown key warns.
+    let port = run(&[
+        "port", "--source", src.to_str().unwrap(),
+        "--output", out.to_str().unwrap(), "--dry-run", "--json",
+    ]);
+    let json = parse_stdout_json(&port);
+    assert_eq!(json.get("framework").and_then(|v| v.as_str()), Some("leptos"));
+    assert_eq!(json.get("copied_assets_count"), Some(&rustport::json::Value::Number(1.0)));
+    let stdout = String::from_utf8_lossy(&port.stdout);
+    assert!(stdout.contains("bogus_key"), "{stdout}");
+    assert!(stdout.contains("debug.log"), "{stdout}");
+
+    // CLI framework overrides config.
+    let port2 = run(&[
+        "port", "--source", src.to_str().unwrap(),
+        "--output", out.to_str().unwrap(),
+        "--framework", "dioxus", "--no-copy-assets", "--dry-run", "--json",
+    ]);
+    let json2 = parse_stdout_json(&port2);
+    assert_eq!(json2.get("framework").and_then(|v| v.as_str()), Some("dioxus"));
+    assert_eq!(json2.get("copied_assets_count"), Some(&rustport::json::Value::Number(0.0)));
+
+    // --no-config ignores the file entirely (framework required again
+    // in non-interactive mode, so this exits 2).
+    let port3 = run(&[
+        "port", "--source", src.to_str().unwrap(),
+        "--output", out.to_str().unwrap(), "--no-config", "--dry-run", "--json",
+    ]);
+    assert_eq!(port3.status.code(), Some(2));
+
+    // Scan honors exclude + warnings; --no-config does not.
+    let scan = run(&["scan", "--source", src.to_str().unwrap(), "--json"]);
+    let scan_json = parse_stdout_json(&scan);
+    assert!(format!("{:?}", scan_json.get("excluded_files")).contains("debug.log"));
+    let scan2 = run(&["scan", "--source", src.to_str().unwrap(), "--no-config", "--json"]);
+    let scan2_json = parse_stdout_json(&scan2);
+    assert_eq!(
+        scan2_json.get("excluded_files"),
+        Some(&rustport::json::Value::Array(vec![]))
+    );
+    // CLI --max-files overrides config max_files.
+    let scan3 = run(&[
+        "scan", "--source", src.to_str().unwrap(),
+        "--max-files", "1", "--json",
+    ]);
+    let scan3_json = parse_stdout_json(&scan3);
+    assert_eq!(scan3_json.get("truncated"), Some(&rustport::json::Value::Bool(true)));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn malformed_config_exits_two() {
+    let base = temp_root("bad_config");
+    let src = base.join("app");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("index.html"), "<html></html>").unwrap();
+    for bad in [
+        "framework = leptos\n",
+        "exclude = [\"../outside\"]\n",
+        "max_files = 0\n",
+    ] {
+        fs::write(src.join("rustport.toml"), bad).unwrap();
+        let scan = run(&["scan", "--source", src.to_str().unwrap(), "--json"]);
+        assert_eq!(scan.status.code(), Some(2), "{bad}");
+        assert!(String::from_utf8_lossy(&scan.stderr).contains("config error"));
+    }
+    let _ = fs::remove_dir_all(&base);
 }

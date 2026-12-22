@@ -1,0 +1,27 @@
+---
+const { title } = Astro.props;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>{title} | Harbor Guide</title>
+  </head>
+  <body>
+    <header class="site-header">
+      <a href="/">Harbor Guide</a>
+    </header>
+    <slot />
+    <footer>
+      <small>Charts checked weekly, weather permitting.</small>
+    </footer>
+  </body>
+</html>
+
+<style>
+  .site-header {
+    padding: 1rem;
+    border-bottom: 1px solid #ccd6dd;
+  }
+</style>

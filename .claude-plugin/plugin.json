@@ -1,7 +1,7 @@
 {
   "name": "rustport",
-  "version": "0.1.1",
-  "description": "Agent-safe porting of Web and Desktop projects into Rust frameworks using the std-only rustport CLI.",
+  "version": "0.1.2",
+  "description": "Agent-safe CLI + MCP server: scan React, Next.js, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Node, Python, Go, C/C++ and C# projects, convert HTML/JSX/SFC UI, scaffold resumable ports to 8 Rust frameworks (dioxus, leptos, yew, egui, iced, slint, tauri, axum). Std-only.",
   "author": {
     "name": "AnandaAp",
     "url": "https://github.com/AnandaAp"

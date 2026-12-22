@@ -86,7 +86,6 @@ fn doctor_base() -> Option<PathBuf> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let leaf = format!("rustport-doctor-{}-{nanos}", std::process::id());
     let mut candidates = vec![std::env::temp_dir()];
     #[cfg(unix)]
     candidates.push(PathBuf::from("/tmp"));
@@ -94,23 +93,42 @@ fn doctor_base() -> Option<PathBuf> {
         candidates.push(cwd);
     }
     for base in candidates {
-        let dir = base.join(&leaf);
-        if fs::create_dir_all(&dir).is_err() {
-            continue;
-        }
-        let canon = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-        #[cfg(unix)]
-        {
-            let blocked = [
-                "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/run", "/sbin",
-                "/sys", "/usr", "/var", "/private/etc", "/private/var", "/System",
-            ];
-            if blocked.iter().any(|p| canon.starts_with(p)) {
-                let _ = fs::remove_dir_all(&dir);
-                continue;
+        // Exclusive create only: a pre-planted symlink or directory at
+        // a predictable temp path must never be adopted (the checks
+        // write into it and the tree is removed afterwards).
+        for attempt in 0..16u32 {
+            let leaf = format!(
+                "rustport-doctor-{}-{}-{attempt}",
+                std::process::id(),
+                nanos
+            );
+            let dir = base.join(&leaf);
+            match fs::create_dir(&dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => break,
             }
+            let canon = match fs::canonicalize(&dir) {
+                Ok(c) => c,
+                Err(_) => {
+                    let _ = fs::remove_dir(&dir);
+                    break;
+                }
+            };
+            #[cfg(unix)]
+            {
+                let blocked = [
+                    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/run",
+                    "/sbin", "/sys", "/usr", "/var", "/private/etc", "/private/var",
+                    "/System", "/Library", "/root",
+                ];
+                if blocked.iter().any(|p| canon.starts_with(p)) {
+                    let _ = fs::remove_dir(&dir);
+                    break;
+                }
+            }
+            return Some(canon);
         }
-        return Some(canon);
     }
     None
 }
@@ -207,6 +225,9 @@ fn run_guardrail_checks(base: &Path, checks: &mut Vec<DoctorCheck>) {
         output: out.clone(),
         copy_assets: false,
         files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
         limits: SafetyLimits {
             dry_run: true,
             ..SafetyLimits::default()

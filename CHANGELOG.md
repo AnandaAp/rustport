@@ -4,17 +4,199 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.1] - 2026-12-22
+## [0.1.2] - 2026-12-22
 
-Stable release promoting `0.1.1-alpha01` and `0.1.1-alpha02`:
+Stable release of the 0.1.2 alpha/beta line. Highlights since 0.1.1:
+
+- Port honesty: truncated and skipped-with-reason files are reported,
+  every scanned file is accounted for, and `PORTING_STATE.json`
+  separates converted modules from preexisting ones.
+- JSX/TSX and SFC (Vue, Svelte, Astro) conversion with semantic hooks
+  mapping (`useState`, `useEffect`, `useRef`, handlers, lists,
+  conditionals, `{children}`, spread props) for Dioxus, Leptos, Yew.
+- `port --resume` continues from `PORTING_STATE.json`, retrying
+  skipped files; CSS pipeline records stylesheets with `used_by`.
+- MCP server mode (`rustport mcp`): seven native tools for agents,
+  dry-run by default, writes require explicit confirmation.
+- Stable JSON output with `schema_version: 1`, documented in
+  `docs/JSON_SCHEMA.md` and locked by snapshot tests.
+- Cross-platform path safety (Windows, macOS, Linux), optional
+  `rustport.toml` config, and an asset pipeline with `referenced_by`.
+- Security audit with all findings patched and regression-tested;
+  zero external dependencies. 141 tests green.
+
+## [0.1.2-beta03] - 2026-12-22
+
+### Added
+
+- Cross-platform path safety for every OS, not only Windows: generated
+  filenames sanitize Windows reserved device names (any extension),
+  invalid/control characters, and trailing dots/spaces, cap component
+  length, and dedupe case-insensitive collisions (NTFS/APFS)
+  deterministically. Windows drive (any letter), UNC, root-relative,
+  and backslash-traversal paths are refused on any host OS;
+  source/output overlap is case-insensitive on Windows/macOS; macOS
+  `/private` system prefixes and Linux `/root` are blocked. JSON and
+  state paths use forward slashes.
+- Optional `rustport.toml` config (source root, then cwd) with
+  `framework`, `copy_assets`, `max_files`, and `exclude` glob
+  patterns. CLI flags override config (`--no-copy-assets` included),
+  `--no-config` disables lookup, unknown keys warn in the output,
+  malformed or hostile config exits `2`, and excluded files are
+  reported in scan/port output and state, never silently dropped.
+- Asset pipeline: images/fonts/media referenced from converted files
+  and copied CSS are copied under `assets/` with relative structure
+  preserved, simple-string references in generated code are rewritten
+  to the copied path, and mappings are recorded in
+  `PORTING_STATE.json` `assets` with `referenced_by` (also in port
+  JSON). Unreferenced public assets are still copied.
+- Committed example at `examples/ported-react-app/` (hand-written
+  React source plus the generated Dioxus scaffold, clearly labeled);
+  excluded from the crates.io package to keep it small.
+- `SECURITY.md` reporting policy and `docs/SECURITY_AUDIT.md`.
+
+### Security
+
+- Full-codebase audit with patches and regression tests (details and
+  residual risks in `docs/SECURITY_AUDIT.md`): doctor temp-dir
+  symlink adoption, case-insensitive overlap bypass, non-C: Windows
+  system paths, unbounded reads/copies after size checks (one
+  cumulative `--max-bytes` budget, enforced during copy), resume-state
+  backslash traversal, JSON duplicate keys/strict numbers/node cap,
+  MCP unknown-argument rejection and batch cap, convert input
+  symlink/FIFO refusal, bounded `--max-files`/`--max-bytes` ranges,
+  scanner entry caps, stepwise no-symlink output creation, and
+  workflow hardening (least-privilege permissions, no
+  `secrets: inherit`, `persist-credentials: false`, `--locked`
+  everywhere). Zero third-party dependencies verified in
+  `Cargo.lock`; no shell-out and no `unsafe` in `src/`.
+
+## [0.1.2-beta02] - 2026-12-22
+
+### Added
+
+- Deep JSX expression conversion for `dioxus`/`leptos`/`yew`: `useEffect`
+  becomes dioxus `use_effect`, leptos `Effect::new`, or yew
+  `use_effect`/`use_effect_with` (simple identifier deps mapped, other deps
+  named in a comment) with non-trivial bodies carried as TODO comments;
+  `useRef` becomes an honest typed placeholder per target (dioxus
+  `use_signal`, leptos `NodeRef` comment, yew `use_node_ref`) naming the
+  React type and initial value; `{children}`/`{props.children}` renders
+  through the target children prop with a matching component signature;
+  spread props (`{...props}`) on DOM elements and components become visible
+  TODO placeholders naming the spread; simple conditional classes
+  (`className={cond ? "a" : "b"}`, `cond && "a"`) become target conditional
+  class expressions, with complex conditions kept as TODO placeholders.
+  Nothing is dropped silently: previously invisible `useEffect`/`useRef`
+  logic now surfaces in generated code.
+- Stable JSON schema: every JSON object (`scan`, `port`, `doctor`,
+  `frameworks`, `PORTING_MANIFEST.json`, `PORTING_STATE.json`, MCP
+  `structuredContent`) carries `"schema_version": 1` as its first key,
+  documented in `docs/JSON_SCHEMA.md` (fields, types, exit codes) and
+  guarded by exact key-set snapshot tests so schema drift fails tests.
+- Publish rehearsal (no publish): `cargo publish --dry-run`,
+  `cargo package --list`, local `cargo install --path .` smoke test, and a
+  crates.io name-availability check, recorded in `docs/TEST_EVIDENCE.md`.
+
+## [0.1.2-beta01] - 2026-12-22
+
+### Added
+
+- MCP server mode: `rustport mcp` serves Model Context Protocol over stdio
+  (JSON-RPC 2.0, hand-rolled, zero dependencies) with `scan`, `frameworks`,
+  `doctor`, `convert_html`, `convert_jsx`, `convert_sfc`, and `port` tools.
+  `port` defaults to dry-run; writes require `dry_run: false` plus
+  `confirm: true`. Malformed input returns JSON-RPC parse errors, never a
+  panic; request lines are size-bounded.
+- Semantic JSX conversion for `dioxus`/`leptos`/`yew`: `useState` becomes
+  target state declarations, DOM event handlers become target handler syntax
+  with the original body kept as a TODO comment, `.map` lists become
+  iterator/`For` rendering with keys preserved, `&&`/ternary conditionals
+  become target conditional rendering, and identifier children render as
+  expressions. Unrecognized patterns stay visible placeholders.
 
 ### Fixed
 
-- Sorted `fs::read_dir` entries in `scanner::walk_dir` for deterministic
-  `max_files`/`max_bytes` truncation across Linux, macOS, and Windows.
-- Consolidated `macos-x86_64`, `macos-aarch64`, and `ios-aarch64` release
-  builds onto a single `macos-latest` runner job (`build-apple`) to prevent
-  runner queue starvation.
+- Dogfood on two real projects (a React/Vite portfolio and a React/Vite
+  frontend): media assets (`.mp4`, `.webm`, audio, `.pdf`, `.txt`, `.xml`,
+  `.avif`) and data files under `public/`/`assets/` (lottie JSON) are now
+  classified and copied as assets instead of vanishing from accounting;
+  remaining unclassified files are listed as `other_files` in scan JSON and
+  as `unclassified` entries in `PORTING_STATE.json` pending.
+- Component/module/prop names keep camelCase word boundaries
+  (`AboutSection.tsx` -> `about_section.rs` / `AboutSection`,
+  `currentTheme` -> `current_theme`) instead of flattening.
+- HTML `<title>` surfaces as a port-to-head comment instead of being
+  dropped with the rest of `<head>`; JSX `ref` attributes become TODO
+  comments on targets without a `ref` attribute.
+
+## [0.1.2-alpha03] - 2026-12-22
+
+### Added
+
+- Real-world fixture corpus: hand-written project trees under
+  `tests/fixtures/` (Vite React TS, Next.js app router, Vue Vite,
+  SvelteKit, Astro, plain static site) with an integration suite
+  asserting expected stack detection and full port accounting (every
+  HTML/JSX/SFC/CSS/asset file converted, copied, or skipped with reason;
+  dry-run writes nothing).
+- Converter fuzz hardening: seeded deterministic mutation tests
+  (2,400 cases each) for the JSX and SFC converters covering truncation,
+  fragment insertion, and slice replacement across all three markup
+  targets; conversion always terminates with output, never panics.
+
+## [0.1.2-alpha02] - 2026-12-22
+
+### Added
+
+- SFC conversion: `convert-sfc` subcommand and automatic `.vue`, `.svelte`,
+  and `.astro` conversion during `port` (including `--files-only`) for
+  `dioxus`, `leptos`, and `yew`. Vue template directives, Svelte blocks and
+  events, Astro frontmatter, and expressions become clearly-marked
+  placeholder comments; script/style blocks are noted, never dropped
+  silently. Scanner and manifest gain `sfc_files`; port JSON gains
+  `converted_sfc_count`. Format comes from `--format` or the `--input`
+  extension; stdin requires `--format`.
+- Resume mode: `port --resume` reads and validates the existing
+  `PORTING_STATE.json` before writing (bounded, nofollow; malformed,
+  wrong-framework, or traversal-carrying state exits `2` and is left
+  untouched). Converted modules are left alone, previously skipped files
+  are retried under current limits, and new sources are processed. Port
+  JSON gains `resumed`, `already_done`, `retried`, and `newly_converted`;
+  state gains a `module_sources` mapping. Cannot combine with
+  `--files-only`.
+- CSS pipeline: with `--copy-assets`, copied stylesheets are recorded in
+  `PORTING_STATE.json` as `styles` (`source`, `copied_to`, `used_by`
+  converted modules whose markup references classes in the same directory
+  tree), listed in a `PORTING_PLAN.md` Styles section, and named in a
+  header comment of converted modules in their directory tree. CSS that
+  is not copied keeps its `skipped_with_reason` accounting.
+
+## [0.1.2-alpha01] - 2026-12-22
+
+### Fixed
+
+- Port honesty: `port --json` now reports `truncated` and
+  `skipped_with_reason` (byte cap, invalid UTF-8, unreadable, not
+  requested); no scanned HTML/JSX/CSS/asset file is dropped silently.
+  `PORTING_STATE.json` lists only modules actually written as
+  `converted_modules`; pre-existing handwritten modules are reported
+  separately as `preexisting_modules`, and skipped files appear in
+  `pending` with their reason.
+- JSX converter: explicitly closed void tags (`<br></br>`) no longer drop
+  the wrapper element; regex literals are treated as opaque during
+  extraction; line comments inside opening tags, `yield`/`await` JSX,
+  SVG camelCase attributes, and `disabled={false}` are handled; the
+  nesting depth cap surfaces as a placeholder comment.
+- Scanner: stack detection parses package.json dependency keys instead of
+  substring search (keywords/scripts no longer false-positive), with
+  extension, config-file, `src-tauri/`, and one-level monorepo
+  (`apps/*/`, `packages/*/`) fallbacks. Config checks are nofollow +
+  is-file; oversized or non-UTF-8 package.json degrades to a bounded
+  partial parse.
+- Unix filenames containing backslashes are reported faithfully and port
+  converts them; shell completions include short flags and
+  `--framework`/`--target` value completion in every shell.
 
 ## [0.1.1-alpha02] - 2026-12-22
 

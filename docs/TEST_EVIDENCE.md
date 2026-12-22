@@ -1,6 +1,6 @@
-# Test Evidence — Multi-Language Porting Matrix
+# Test Evidence → Multi-Language Porting Matrix
 
-Verification output from running `cargo test` on **Linux (`x86_64`)** for `rustport` v0.1.1, covering library unit tests (`src/lib.rs`) and CLI integration suites ([tests/cli_instrumentation.rs](../tests/cli_instrumentation.rs) and [tests/porting_matrix.rs](../tests/porting_matrix.rs)).
+Verification output from running `cargo test` on **Linux (`x86_64`)** for `rustport` v0.1.2, covering library unit tests (`src/lib.rs`) and CLI integration suites ([tests/cli_instrumentation.rs](../tests/cli_instrumentation.rs), [tests/porting_matrix.rs](../tests/porting_matrix.rs), and [tests/fixture_corpus.rs](../tests/fixture_corpus.rs)).
 
 Every case runs three end-to-end steps against a temporary fixture under `target/rustport-matrix/` (cleaned up after each run; avoids macOS `/var/folders` hitting the `/var` safety block):
 
@@ -15,8 +15,8 @@ Every case runs three end-to-end steps against a temporary fixture under `target
 | 1 | `html_static` | `index.html`, `styles.css` | `Static HTML/CSS/JS (Web)` | `dioxus` | `dioxus` | Yes (`src/converted/index.rs`) | PASS |
 | 2 | `react_vite` | `package.json`, `index.html`, `src/App.tsx` | `React (Web)` | `dioxus` | `dioxus` | Yes (`index.rs`, `app.rs` from JSX) | PASS |
 | 3 | `nextjs` | `package.json`, `src/app/page.tsx` | `Next.js (Web)` | `leptos` | `leptos` | Yes (`page.rs` from JSX) | PASS |
-| 4 | `vue` | `package.json`, `index.html`, `src/App.vue` | `Vue (Web)` | `yew` | `yew` | Yes (`src/converted/index.rs`) | PASS |
-| 5 | `svelte` | `package.json`, `index.html`, `src/App.svelte` | `Svelte (Web)` | `dioxus` | `dioxus` | Yes (`src/converted/index.rs`) | PASS |
+| 4 | `vue` | `package.json`, `index.html`, `src/App.vue` | `Vue (Web)` | `yew` | `yew` | Yes (`index.rs`, `app.rs` from SFC) | PASS |
+| 5 | `svelte` | `package.json`, `index.html`, `src/App.svelte` | `Svelte (Web)` | `dioxus` | `dioxus` | Yes (`index.rs`, `app.rs` from SFC) | PASS |
 | 6 | `electron_desktop` | `package.json`, `index.html`, `main.js` | `Electron (Desktop)` | `tauri` | `tauri` | No (keeps Web UI) | PASS |
 | 7 | `nodejs_backend` | `package.json`, `server.js` | `Node.js Backend` | `axum` | `axum` | No | PASS |
 | 8 | `python_desktop` | `requirements.txt`, `app.py` | `Python Desktop (Qt/Tk)` | `egui` | `egui` | No | PASS |
@@ -27,7 +27,7 @@ Every case runs three end-to-end steps against a temporary fixture under `target
 
 *(Additional source extensions classified into `code_files_pending_port` during scan: `.java`, `.kt`, `.php`, `.rb`, `.rs`, `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.vue`, `.svelte`, `.py`, `.go`, `.c`, `.h`, `.cpp`, `.cc`, `.hpp`, `.cs`.)*
 
-## HTML/JSX Markup Conversion & Safety Verification
+## HTML/JSX/SFC Markup Conversion & Safety Verification
 
 - `convert_html_supports_all_markup_targets`: PASS (`dioxus` outputs `rsx!` with `view_box`, `leptos` outputs `view!`, `yew` outputs `html!` with snake_case `pub fn sample_page() -> Html`).
 - `port_files_only_generates_only_rs_files`: PASS (`--files-only` writes only `<page>.rs` for HTML targets or `<pkg_name>.rs` for non-HTML targets with no `Cargo.toml`/`src/`/manifest/plan; `--files-only --dry-run` writes nothing; `--files-only --copy-assets` exits `2`).
@@ -35,25 +35,173 @@ Every case runs three end-to-end steps against a temporary fixture under `target
 - JSX conversion: PASS (`convert-jsx` fragments/components/`className` mapping, expression placeholders, generics/comparisons/strings ignored; scanner detects Angular/Astro/Nuxt/SvelteKit).
 - `doctor --json`: PASS (catalog, blocked system dir, source overlap, symlinked parent, dry-run no-writes; exit `0`).
 - `completions` for bash/zsh/fish/PowerShell: PASS (all commands and flags present; unknown shell exits `2`).
-- Bounded convert input: PASS (input over 8 MiB exits `2` for both convert commands).
+- Bounded convert input: PASS (input over 8 MiB exits `2` for all convert commands).
+- Port honesty: PASS (`truncated` + `skipped_with_reason` in port JSON; invalid UTF-8 accounted; handwritten converted modules not claimed in `PORTING_STATE.json`).
+- JSX converter audit fixes: PASS (explicit void close keeps wrapper, regex literals opaque, line comments in tags, `yield`/`await`, SVG camelCase attrs, boolean attrs, depth-cap comment).
+- Scanner audit fixes: PASS (dependency-key parsing, keywords/scripts false positives rejected, extension/monorepo/`src-tauri` fallbacks, nofollow config checks).
+- SFC conversion: PASS (Vue directives/nested template, Svelte `{#if}`/`{#each}`/events, Astro frontmatter; script/style noted as placeholders; porter converts `.vue`/`.svelte`, non-HTML targets account SFC as `framework_no_html_target`).
+- Resume mode: PASS (done modules untouched with `already_done`, skipped retried after cap raised, new sources converted, dry-run plans only; malformed/traversal/wrong-framework state exits `2` with state untouched).
+- CSS pipeline: PASS (copied CSS recorded in state `styles` with `used_by`, plan Styles section, module header comments; no-CSS projects unchanged; uncopied CSS keeps `copy_assets_not_requested` accounting).
+- Fixture corpus: PASS (6 hand-written project trees under `tests/fixtures/` scan with expected stacks; dry-run port accounts every HTML/JSX/SFC/CSS/asset file with zero skips and zero writes; one real port writes non-empty modules).
+- Converter fuzz: PASS (seeded LCG mutation, 2,400 cases each for JSX and SFC converters across dioxus/leptos/yew; no panic, output always produced).
+- Semantic JSX conversion: PASS (`useState` -> dioxus `use_signal` / leptos `signal` / yew `use_state`, DOM handlers -> target handler syntax with TODO body, `.map` -> dioxus `for` / leptos `For` with key closure / yew iterator `html!`, `&&`/ternary -> dioxus `if`/`else` / leptos `Show`+fallback / yew `if` expression, identifier children as expressions; complex conditions keep structure with a TODO and `true` placeholder).
+- Deep JSX expressions (beta02): PASS (`useEffect` -> dioxus `use_effect` / leptos `Effect::new` / yew `use_effect`+`use_effect_with` with body TODO and deps mapped or named, `useRef` -> dioxus `use_signal` placeholder / leptos `NodeRef` comment / yew `use_node_ref` with React type and initial value named, `{children}` -> target children prop + signature, spread props on DOM and components -> TODO naming the spread, conditional class ternary/`&&` -> target conditional class with complex conditions as TODO; per-pattern tests for all three targets, fuzz seeds extended with the new patterns).
+- Stable JSON schema (beta02): PASS (`schema_version: 1` first key on scan/port/doctor/frameworks JSON, manifest/state files, and MCP `structuredContent`; exact key-set snapshot test on the Vite React TS fixture for scan and port dry-run plus doctor/frameworks, so schema drift fails tests; fields/types/exit codes in [JSON_SCHEMA.md](JSON_SCHEMA.md)).
+- MCP server mode: PASS (stdio JSON-RPC `initialize`/`ping`/`tools/list`/`tools/call` for 7 tools, `structuredContent` for JSON results, malformed line -> `-32700`, unknown method -> `-32601`, notifications silent, `port` write refused without `dry_run: false` + `confirm: true`).
+
+## Dogfood: Two Real Projects (v0.1.2-beta01)
+
+Read-only `scan --json` and `port --dry-run --json` (dioxus + leptos) against
+two real React/Vite projects, plus real ports into a temp output for output
+inspection. Sources were never modified.
+
+| Project | Files | Stacks | Converted | Copied (css+assets) | Skipped w/ reason | Truncated |
+|---|---|---|---|---|---|---|
+| Portfolio site (React 19 + Vite + Tailwind) | 39 | React, Vite | 13 | 9 | 0 | no |
+| Gamelan analysis frontend (React 18 + Vite) | 34 | React, Vite | 10 | 16 | 0 | no |
+
+Findings fixed in beta01:
+
+- Public videos (`.mp4`/`.webm`, 10 files), `robots.txt`, `sitemap.xml`,
+  `public/index.md`, and lottie JSON under `src/assets/` were in no scan
+  bucket: not copied, not pending, not skipped. Media/text extensions are
+  now assets, data files under `public/`/`assets/` are assets, and every
+  remaining file is listed in scan `other_files` and `PORTING_STATE.json`
+  pending as `unclassified`. Both projects now account for every file.
+- Component/module/prop names were flattened (`ScrollReveal.tsx` ->
+  `scrollreveal.rs` / `Scrollreveal`, `currentTheme` -> `currenttheme`).
+  Names now keep word boundaries (`scroll_reveal.rs` / `ScrollReveal`,
+  `current_theme`).
+- Ternary/`&&` JSX branches (mobile nav, theme icons) collapsed into
+  truncated placeholder comments, losing whole subtrees. They now render
+  as target conditional structure (see semantic conversion above).
+- HTML `<title>` vanished with `<head>`; it now surfaces as a
+  port-to-head comment. JSX `ref` attributes became invalid `ref:` attrs;
+  they are TODO comments on dioxus/leptos now.
+- `useState(null)` produced invalid `signal(null)`; it maps to `None`.
+  `onDragEnter`/`onDragLeave` and leptos plain-element `key` attrs are
+  handled instead of leaking camelCase attribute names.
+
+Scoped down (honest limits, not fixed):
+
+- Expression attributes (template-literal `className`, `aria-label={...}`)
+  and complex child expressions (chained `.map` with block bodies,
+  `useEffect`/`useRef` logic, custom hooks) remain visible placeholders;
+  placeholder comments dropped from 16 to 7 in the portfolio port and the
+  remaining ones are genuinely non-trivial logic.
+- `index.html` conversion keeps body markup only (plus the title comment);
+  meta tags, preloads, and the module script tag need manual head wiring.
+- Generated components are scaffolds: state declarations and handler
+  signatures exist, but handler bodies, effects, and data flow are TODOs
+  for the porter. No claim that generated code compiles unedited.
+
+## Dogfood Re-Run: Portfolio Project (v0.1.2-beta02)
+
+Same method as beta01: release binary, real port of the React/Vite
+portfolio project into a temp output (`--framework dioxus --copy-assets`,
+source read-only), then count placeholder lines in generated `.rs` files
+under `src/` with `grep -r`.
+
+- `rustport-expr` placeholder comments: 7 -> 6. The resolved one is
+  `{children}` in `ScrollReveal`, which now renders through a dioxus
+  `children: Element` prop. The remaining 6 are genuinely non-trivial
+  expressions (block-body `.map`, template-literal ternaries, optional
+  chaining).
+- Total placeholder/TODO lines (`TODO|rustport:|rustport-expr`): 63 -> 71.
+  The increase is surfacing, not regression: 6 `useEffect` bodies and 3
+  `useRef` declarations that beta01 dropped silently now appear as target
+  hook skeletons with TODO comments (+9), minus the resolved `{children}`
+  placeholder (-1).
+- Port accounting unchanged: 13 converted (2 HTML + 11 JSX), 9 copied
+  assets, 0 skipped with reason, not truncated.
+
+Scoped down (honest limits, not fixed):
+
+- Template-literal `className` with interpolated ternaries, style objects,
+  and chained/block-body `.map` expressions remain visible placeholders;
+  only plain ternary/`&&` string-literal classes map semantically.
+- Effect bodies, cleanup functions, custom hooks, and DOM ref wiring are
+  TODO comments on target hook skeletons, not translated logic. Value refs
+  (`useRef(0)`) get the same placeholder shape as DOM refs, with the
+  initial value named.
+- Generated components are still scaffolds; no claim that generated code
+  compiles unedited.
+
+## Publish Rehearsal (v0.1.2-beta02, no publish)
+
+Run on the committed tree (clean working tree), no publish performed:
+
+- `cargo publish --dry-run`: PASS (exit 0). Packaged 77 files, 500.3 KiB
+  (116.5 KiB compressed), verification build of the packaged crate
+  succeeded, upload aborted due to dry run as expected. No metadata
+  findings to fix.
+- `cargo package --list`: PASS (77 files). Includes `src/`, `tests/`
+  with fixtures, `README.md`, `LICENSE`, `CHANGELOG.md`, `AGENTS.md`,
+  `CONTEXT.md`, `llms.txt`, and agent plugin manifests. Excluded as
+  configured in `Cargo.toml`: `.github/**`, `_tools/**`, `assets/**`,
+  `docs/**` (so this file and `JSON_SCHEMA.md` are repo-only). No
+  `target/` or stray files in the package.
+- `cargo install --path . --root /tmp/rustport-install-test` (root removed
+  first): PASS. Installed binary reports `rustport v0.1.2-beta02` and
+  `scan --source tests/fixtures/vite-react-ts --json` returns
+  `schema_version: 1`, stacks React + Vite, 7 files, not truncated.
+- crates.io name check: `curl https://crates.io/api/v1/crates/rustport`
+  without a User-Agent returns HTTP 403 (crates.io API requires one);
+  with a User-Agent it returns HTTP 404, "crate `rustport` does not
+  exist", so the name is likely free at rehearsal time. Availability is
+  only guaranteed by actually publishing, which was not done.
+
+## Cross-Platform Paths, Config, Assets, Security Audit (v0.1.2-beta03)
+
+- Portable generated names: PASS (reserved names with any extension,
+  invalid/control characters, trailing dots/spaces, component cap,
+  case-insensitive file/dir dedupe; simulated Windows/APFS rules on
+  Linux plus cfg-gated live tests for Windows/macOS CI).
+- Windows paths on any host: PASS (any-drive system dirs, drive
+  roots, UNC share roots, root-relative forms, backslash traversal
+  in output, safe-join, config exclude, and resume state).
+- `rustport.toml`: PASS (all four keys, multiline exclude array,
+  unknown-key/section warnings in output, CLI-over-config precedence
+  including `--no-copy-assets` and `--max-files`, `--no-config`,
+  malformed/hostile config exits `2`, excluded files reported in
+  scan/port/state and not copied).
+- Asset pipeline: PASS (referenced `/logo.png` and relative img copied
+  with structure preserved, reference rewritten in generated module,
+  CSS `url(...)` font recorded with `referenced_by`, unreferenced
+  public asset copied, `CON.png`/case-collision/trailing-dot names
+  sanitized and deduped on disk).
+- Security audit regressions: PASS (doctor exclusive temp dir,
+  case-insensitive overlap helper, unified byte budget with bounded
+  copy, JSON duplicate keys/strict numbers/node cap, MCP unknown
+  arguments + batch cap, convert symlink refusal, limit ranges).
+  Full findings: [SECURITY_AUDIT.md](SECURITY_AUDIT.md).
+- Example: `examples/ported-react-app/` generated by the release
+  binary (`--framework dioxus --copy-assets`), asset reference
+  rewritten to `assets/public/logo.svg`, excluded from the crate
+  package via `Cargo.toml` `exclude`.
+- Test count: 119 unit + 22 integration = 141 (baseline beta02: 118).
 
 ## Raw `cargo test` Summary
 
 ```text
      Running unittests src/lib.rs
-running 41 tests
-test result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+running 119 tests
+test result: ok. 119 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
 
      Running tests/cli_instrumentation.rs
-running 12 tests
-test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+running 16 tests
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/fixture_corpus.rs
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 
      Running tests/porting_matrix.rs
 running 4 tests
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
 ```
 
-*(Tests in `tests/cli_instrumentation.rs` cover `--version`/`--help`, invalid usage/limits, JSON `schema_version: 1`, stdin sanitization, symlink guards, bounded convert input, `doctor`, `completions`, and malicious project-name escaping.)*
+*(Tests in `tests/cli_instrumentation.rs` cover `--version`/`--help`, invalid usage/limits, JSON `schema_version: 1` exact key-set snapshots, stdin sanitization, symlink guards, bounded convert input, `doctor`, `completions`, MCP stdio protocol, and malicious project-name escaping.)*
 
 ## Reproduce Locally
 
