@@ -10,4 +10,5 @@ pub mod json;
 pub mod porter;
 pub mod safety;
 pub mod scanner;
+pub mod sfc_convert;
 pub mod templates;

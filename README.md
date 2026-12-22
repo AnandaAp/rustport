@@ -4,7 +4,7 @@
 
 <h1 align="center">rustport</h1>
 
-> **Agent-safe, pure Rust CLI** for scanning and scaffolding **Web & Desktop** applications into Rust frameworks (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum`) — with **zero external dependencies** (standard library only).
+> **Agent-safe, pure Rust CLI** for scanning and scaffolding **Web & Desktop** applications into Rust frameworks (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum`) → with **zero external dependencies** (standard library only).
 
 [![Rust](https://img.shields.io/badge/rust-100%25%20std-orange?logo=rust)](https://www.rust-lang.org/)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](#why-zero-dependencies)
@@ -19,10 +19,10 @@
 
 For **Web & Desktop** apps, `rustport` provides a **deterministic, inspectable starting point**:
 
-1. **Read-only project discovery** (`scan`) — detects stacks (React, Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Python Qt/Tk/FastAPI/Flask, Go, C/C++, C#), skips generated/dependency dirs (e.g., `.git`, `node_modules`, `target`), and recommends Rust targets.
-2. **Framework selector with trade-offs** (`frameworks`) — every supported Rust target includes a description, **pros**, **cons**, targets, and maturity.
-3. **Pure-Rust HTML/JSX → Rust UI conversion** (`convert-html`, `convert-jsx`) — converts HTML markup and JSX/TSX components into `Dioxus rsx!`, `Leptos view!`, or `Yew html!`. JavaScript expressions become clearly-marked placeholders; business logic is ported separately.
-4. **Non-destructive project scaffolding** (`port`) — generates `Cargo.toml`, `src/main.rs`, converted UI modules, copied static assets (optional), `PORTING_MANIFEST.json`, `PORTING_STATE.json` (agent resume state), and `PORTING_PLAN.md` into an isolated `--output` directory.
+1. **Read-only project discovery** (`scan`) → detects stacks (React, Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Python Qt/Tk/FastAPI/Flask, Go, C/C++, C#), skips generated/dependency dirs (e.g., `.git`, `node_modules`, `target`), and recommends Rust targets.
+2. **Framework selector with trade-offs** (`frameworks`) → every supported Rust target includes a description, **pros**, **cons**, targets, and maturity.
+3. **Pure-Rust HTML/JSX/SFC → Rust UI conversion** (`convert-html`, `convert-jsx`, `convert-sfc`) → converts HTML markup, JSX/TSX components, and Vue/Svelte/Astro single-file components into `Dioxus rsx!`, `Leptos view!`, or `Yew html!`. JavaScript expressions become clearly-marked placeholders; business logic is ported separately.
+4. **Non-destructive project scaffolding** (`port`) → generates `Cargo.toml`, `src/main.rs`, converted UI modules, copied static assets (optional), `PORTING_MANIFEST.json`, `PORTING_STATE.json` (agent resume state), and `PORTING_PLAN.md` into an isolated `--output` directory.
 
 ### How `rustport` Compares
 
@@ -30,7 +30,7 @@ For **Web & Desktop** apps, `rustport` provides a **deterministic, inspectable s
 |---|---|---|---|
 | **C → Rust transpilers & de-unsafing** (`Corrode`, `C2Rust`, `Laertes`, `Crown`, `CRustS`, `DARPA TRACTOR`) | Low-level C codebases | Automated C-to-Rust translation (safety/de-unsafing passes follow separately) | Targets low-level C, not Web/Desktop frameworks |
 | **LLM-only migration** | Arbitrary codebases via prompts | Ad-hoc generated code | Non-deterministic; risks silent overwrites, missed files, or hallucinated structure |
-| **`rustport`** | **Web & Desktop → Rust frameworks** | Deterministic scaffold, converted HTML/JSX UI (`rsx!`/`view!`/`html!`), `PORTING_MANIFEST.json`, `PORTING_STATE.json`, `PORTING_PLAN.md` | **Agent-safe** (read-only `--source`, `--dry-run`, no silent overwrites, zero external deps) — built as the starting point for humans and AI agents |
+| **`rustport`** | **Web & Desktop → Rust frameworks** | Deterministic scaffold, converted HTML/JSX/SFC UI (`rsx!`/`view!`/`html!`), `PORTING_MANIFEST.json`, `PORTING_STATE.json`, `PORTING_PLAN.md` | **Agent-safe** (read-only `--source`, `--dry-run`, no silent overwrites, zero external deps) → built as the starting point for humans and AI agents |
 
 ---
 
@@ -53,15 +53,15 @@ Commands enforce the following filesystem and CLI guardrails (see [AGENTS.md](./
 - **No silent overwrites:** existing files in `--output` are skipped unless `--force` is explicitly passed.
 - **Preview mode:** `--dry-run` prints every planned action without touching the filesystem.
 - **Never hangs on stdin:** if stdin is non-interactive and `--framework` is omitted, exits with code `2`.
-- **Bounded limits:** `--max-files` (default `5000`) and `--max-bytes` (default `256 MiB`, cumulative across converted HTML/JSX sources and copied assets). `convert-html`/`convert-jsx` input is capped at 8 MiB.
+- **Bounded limits:** `--max-files` (default `5000`) and `--max-bytes` (default `256 MiB`, cumulative across converted HTML/JSX/SFC sources and copied assets). `convert-html`/`convert-jsx`/`convert-sfc` input is capped at 8 MiB.
 - **Deterministic exit codes:** `0` = success, `1` = runtime error, `2` = usage or safety violation.
-- **Machine-readable output:** `--json` supported on `frameworks`, `scan`, `port`, and `doctor`.
+- **Machine-readable output:** `--json` supported on `frameworks`, `scan`, `port`, and `doctor`. Port JSON reports `truncated` and `skipped_with_reason`; no scanned file is dropped silently.
 
 ---
 
 ## Supported Target Frameworks
 
-| ID | Framework | Category | Targets | Auto HTML/JSX Convert |
+| ID | Framework | Category | Targets | Auto HTML/JSX/SFC Convert |
 |---|---|---|---|---|
 | `dioxus` | **Dioxus** | Cross-platform | Web WASM, Desktop, Mobile, SSR | Yes (`rsx!`) |
 | `leptos` | **Leptos** | Web Fullstack | Web WASM, SSR, Hydration | Yes (`view!`) |
@@ -88,10 +88,10 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 - **Android / iOS:** `aarch64` (`.tar.gz`)
 
 ```bash
-# Example (Linux x86_64, current prerelease v0.1.1-alpha02)
-curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.1.1-alpha02/rustport-v0.1.1-alpha02-linux-x86_64.tar.gz \
+# Example (Linux x86_64, current prerelease v0.1.2-alpha03)
+curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.1.2-alpha03/rustport-v0.1.2-alpha03-linux-x86_64.tar.gz \
   | tar -xz
-sudo mv rustport-v0.1.1-alpha02-linux-x86_64/rustport /usr/local/bin/
+sudo mv rustport-v0.1.2-alpha03-linux-x86_64/rustport /usr/local/bin/
 rustport --help
 ```
 
@@ -145,6 +145,16 @@ cat ./src/App.tsx | rustport convert-jsx --target yew --component App
 
 Fragments, component tags, `className`/`htmlFor` mapping, and self-closing tags are handled. `{expression}` children become `// rustport-expr: ...` placeholder comments and expression attributes become placeholder strings; logic is never evaluated.
 
+### 3c. Convert Vue / Svelte / Astro SFC to Rust UI markup
+
+```bash
+rustport convert-sfc --input ./src/App.vue --target dioxus --component App
+rustport convert-sfc --input ./src/App.svelte --target leptos --component App
+cat ./src/Page.astro | rustport convert-sfc --format astro --target yew --component Page
+```
+
+Format is detected from the `--input` extension or set with `--format <vue|svelte|astro>` (required for stdin). Template markup converts like HTML; directives (`v-if`, `@click`, `on:click`, `client:load`, ...), expressions, and script/style/frontmatter blocks become placeholder comments, never silently dropped.
+
 ### 4. Port / scaffold into a new Rust project
 
 ```bash
@@ -162,9 +172,14 @@ rustport port --source ./my-app --output ./my-app-rust \
 # Generate standalone .rs file(s) only (no Cargo.toml, assets, manifest, state, or plan)
 rustport port --source ./my-app --output ./my-app-rs \
   --framework dioxus --files-only --json
+
+# Resume a previous port: leave converted modules untouched, retry skipped
+# files under current limits, pick up new sources
+rustport port --source ./my-app --output ./my-app-rust \
+  --framework dioxus --copy-assets --resume --json
 ```
 
-> Note: `--files-only` cannot be combined with `--copy-assets`. For HTML-convertible frameworks (`dioxus`, `leptos`, `yew`) with `.html`/`.jsx`/`.tsx` files, it writes each converted `<page>.rs` directly into `--output`. For non-HTML frameworks (or when no convertible files exist), it writes `<pkg_name>.rs` from the framework template.
+> Note: `--files-only` cannot be combined with `--copy-assets` or `--resume`. For HTML-convertible frameworks (`dioxus`, `leptos`, `yew`) with `.html`/`.jsx`/`.tsx`/`.vue`/`.svelte`/`.astro` files, it writes each converted `<page>.rs` directly into `--output`. For non-HTML frameworks (or when no convertible files exist), it writes `<pkg_name>.rs` from the framework template.
 
 ### 5. Self-check and shell completions
 
@@ -188,7 +203,7 @@ rustport completions bash  # also: zsh, fish, powershell
 │       └── <page>.rs
 ├── assets/                   # Copied CSS & static files (when --copy-assets is passed)
 ├── PORTING_MANIFEST.json     # Structured inventory for AI agents
-├── PORTING_STATE.json        # Converted modules + pending files for agent resume
+├── PORTING_STATE.json        # Converted modules, styles mapping + pending files for agent resume
 └── PORTING_PLAN.md           # Step-by-step migration checklist with pros/cons
 ```
 
@@ -196,7 +211,7 @@ rustport completions bash  # also: zsh, fish, powershell
 
 ## Testing & Evidence
 
-`cargo test` runs **41 unit tests** plus **16 integration & CLI instrumentation tests** ([tests/porting_matrix.rs](./tests/porting_matrix.rs) and [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs)) covering the 12 scaffold matrix fixtures, HTML/JSX conversion, `--files-only`, `doctor`, `completions`, `--version`/`--help`, JSON `schema_version: 1`, symlink guards, bounded convert input, and injection escaping.
+`cargo test` runs **77 unit tests** plus **18 integration & CLI instrumentation tests** ([tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), and [tests/fixture_corpus.rs](./tests/fixture_corpus.rs)) covering the 12 scaffold matrix fixtures, a 6-project real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site), seeded mutation fuzzing of the JSX/SFC converters, HTML/JSX/SFC conversion, `--files-only`, `--resume`, CSS pipeline, `doctor`, `completions`, `--version`/`--help`, JSON `schema_version: 1`, symlink guards, bounded convert input, and injection escaping.
 
 | Stack / Language | Recommended Target | Scaffold Test |
 |---|---|---|
@@ -224,11 +239,11 @@ cargo test --test porting_matrix    # language/stack matrix only
 
 ## Documentation
 
-- [AGENTS.md](./AGENTS.md) — Repo entry guide, operational contract, and safe workflow for AI coding agents.
-- [CONTEXT.md](./CONTEXT.md) — Repo map: module graph, CLI flow, change-impact (`Hits` / `Does not hit`), and test gaps.
-- [docs/TEST_EVIDENCE.md](./docs/TEST_EVIDENCE.md) — Recorded multi-language porting test evidence.
-- [skills/rustport/SKILL.md](./skills/rustport/SKILL.md) — Reusable agent skill for porting projects with the `rustport` CLI.
-- [CHANGELOG.md](./CHANGELOG.md) — Release history (Keep a Changelog format).
+- [AGENTS.md](./AGENTS.md) → Repo entry guide, operational contract, and safe workflow for AI coding agents.
+- [CONTEXT.md](./CONTEXT.md) → Repo map: module graph, CLI flow, change-impact (`Hits` / `Does not hit`), and test gaps.
+- [docs/TEST_EVIDENCE.md](./docs/TEST_EVIDENCE.md) → Recorded multi-language porting test evidence.
+- [skills/rustport/SKILL.md](./skills/rustport/SKILL.md) → Reusable agent skill for porting projects with the `rustport` CLI.
+- [CHANGELOG.md](./CHANGELOG.md) → Release history (Keep a Changelog format).
 
 ### AI Agent & Plugin Support
 
@@ -239,6 +254,7 @@ This repository ships thin manifests/pointers that all route to [AGENTS.md](./AG
 | **AGY (Antigravity)** | `plugin.json` |
 | **Gemini CLI** | `gemini-extension.json`, [GEMINI.md](./GEMINI.md) |
 | **Claude Code** | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, [CLAUDE.md](./CLAUDE.md) |
+| **Muse** | `.muse-plugin/plugin.json`, [MUSE.md](./MUSE.md) |
 | **Codex** | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` |
 | **OpenCode** | `opencode.json` |
 | **Grok** | `.grok-plugin/marketplace.json` |

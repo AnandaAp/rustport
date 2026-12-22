@@ -1,16 +1,17 @@
-# rustport — System Map & Context
+# rustport → System Map & Context
 
-Single-file map of `rustport` (sized intentionally for a 13-file modular crate; no `objects/`/`processes/`/`effects/` split needed). Source of truth is always the code in `src/`.
+Single-file map of `rustport` (sized intentionally for a 14-file modular crate; no `objects/`/`processes/`/`effects/` split needed). Source of truth is always the code in `src/`.
 
 ## CLI Flow
 
-Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 7 commands; exit codes `0` ok / `1` runtime error / `2` usage or safety block):
+Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 8 commands; exit codes `0` ok / `1` runtime error / `2` usage or safety block):
 
 - `frameworks [--json]` → `cmd_frameworks` → `frameworks::render_json` / `format_table_human`
 - `scan --source <DIR> ...` → `cmd_scan` → `scanner::scan_project` → `safety::validate_source_dir`
 - `convert-html [--input <FILE>] --target <ID>` → `cmd_convert` → `html_convert::convert_html` (input capped at 8 MiB)
 - `convert-jsx [--input <FILE>] --target <ID>` → `cmd_convert` → `jsx_convert::convert_jsx` (input capped at 8 MiB)
-- `port --source <DIR> --output <DIR> ...` → `cmd_port` → `frameworks::find` / `prompt_interactive` → `porter::run_port`
+- `convert-sfc [--input <FILE>] --target <ID> [--format <vue|svelte|astro>]` → `cmd_convert` → `sfc_convert::convert_sfc` (format from `--format` or `--input` extension; stdin requires `--format`; input capped at 8 MiB)
+- `port --source <DIR> --output <DIR> [--resume] ...` → `cmd_port` → `frameworks::find` / `prompt_interactive` → `porter::run_port` (`--resume` reads/validates existing `PORTING_STATE.json` before writing; malformed/traversal state exits `2` untouched)
 - `completions <bash|zsh|fish|powershell>` → `cmd_completions` → `completions::completion_script`
 - `doctor [--json]` → `cmd_doctor` → `doctor::run_doctor` (exit `1` if any check fails)
 
@@ -18,19 +19,20 @@ Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 7 commands; exit cod
 
 | File | Lines | Owns | Direct `crate::` imports | Unit tests |
 |---|---|---|---|---|
-| [src/lib.rs](src/lib.rs) | 13 | Public library module exports shared by CLI and integration tests | *(re-exports)* | unit tests run via `cargo test --lib` |
-| [src/main.rs](src/main.rs) | 399 | Thin CLI entrypoint, arg parsing helpers, `--version`/`--help`, `BrokenPipe`-safe stdout, exit codes | `rustport::*` | covered by [tests/cli_instrumentation.rs](tests/cli_instrumentation.rs) |
-| [src/completions.rs](src/completions.rs) | 191 | Static shell completion scripts (bash/zsh/fish/PowerShell) | *(leaf)* | yes |
-| [src/doctor.rs](src/doctor.rs) | 242 | `doctor` self-check: catalog + live guardrail checks in a temp dir | `frameworks`, `json`, `porter`, `safety` | yes |
+| [src/lib.rs](src/lib.rs) | 14 | Public library module exports shared by CLI and integration tests | *(re-exports)* | unit tests run via `cargo test --lib` |
+| [src/main.rs](src/main.rs) | 464 | Thin CLI entrypoint, arg parsing helpers, `--version`/`--help`, `BrokenPipe`-safe stdout, exit codes | `rustport::*` | covered by [tests/cli_instrumentation.rs](tests/cli_instrumentation.rs) |
+| [src/completions.rs](src/completions.rs) | 244 | Static shell completion scripts (bash/zsh/fish/PowerShell) | *(leaf)* | yes |
+| [src/doctor.rs](src/doctor.rs) | 245 | `doctor` self-check: catalog + live guardrail checks in a temp dir | `frameworks`, `json`, `porter`, `safety` | yes |
 | [src/frameworks.rs](src/frameworks.rs) | 322 | `HtmlTarget`, `FrameworkInfo`, `FRAMEWORKS`, human/JSON render, interactive prompt | `json`, `templates` | yes |
 | [src/templates.rs](src/templates.rs) | 322 | `cargo_toml()` and `main_rs()` scaffold templates (escaped `app_title`) | `safety` | yes |
 | [src/html_parser.rs](src/html_parser.rs) | 329 | Pure-Rust bounded-depth (`MAX_HTML_DEPTH = 128`) HTML tokenizer/parser, zero-alloc lookahead, `Node`, `is_void_tag` | *(leaf)* | yes (incl. seeded-LCG mutation test) |
-| [src/html_convert.rs](src/html_convert.rs) | 353 | `convert_html` for `dioxus` / `leptos` / `yew`, SVG attr mapping, component/comment/RSX sanitizing | `frameworks::HtmlTarget`, `html_parser`, `safety` | yes |
-| [src/jsx_convert.rs](src/jsx_convert.rs) | 655 | JSX/TSX extraction to shared `Node` tree, expression placeholders | `frameworks::HtmlTarget`, `html_convert`, `html_parser` | yes |
+| [src/html_convert.rs](src/html_convert.rs) | 370 | `convert_html` for `dioxus` / `leptos` / `yew`, SVG attr mapping, component/comment/RSX sanitizing | `frameworks::HtmlTarget`, `html_parser`, `safety` | yes |
+| [src/jsx_convert.rs](src/jsx_convert.rs) | 1021 | JSX/TSX extraction to shared `Node` tree, expression placeholders, seeded mutation fuzz test | `frameworks::HtmlTarget`, `html_convert`, `html_parser` | yes |
+| [src/sfc_convert.rs](src/sfc_convert.rs) | 786 | Vue/Svelte/Astro SFC template extraction to shared `Node` tree, directive/expression placeholders, seeded mutation fuzz test | `frameworks::HtmlTarget`, `html_convert`, `html_parser` | yes |
 | [src/json.rs](src/json.rs) | 49 | `escape`, `str_array`, `string_array` | *(leaf)* | yes |
-| [src/porter.rs](src/porter.rs) | 648 | `PortOptions` (`files_only`), `PortReport` (`schema_version`), `run_port`, `copy_asset_guarded`, `write_guarded`, `PORTING_PLAN.md`, `PORTING_MANIFEST.json` & `PORTING_STATE.json` | `frameworks`, `html_convert`, `jsx_convert`, `json`, `safety`, `scanner` | yes |
-| [src/safety.rs](src/safety.rs) | 562 | `SafetyLimits`, `SafetyError`, path normalization, traversal/overlap/system-dir/symlink checks, `safe_join`, `ensure_no_symlink_components`, Rust string escaping, `is_ignored_dir`, `sanitize_ident` | *(leaf)* | yes |
-| [src/scanner.rs](src/scanner.rs) | 528 | `ProjectScan`, `scan_project` (read-only stack detection & file classification) | `json`, `safety` | yes |
+| [src/porter.rs](src/porter.rs) | 2053 | `PortOptions` (`files_only`), `PortReport` (`schema_version`, `truncated`, `skipped_with_reason`, resume counts), `run_port` (incl. `--resume` state load/validation, CSS `styles` mapping), `copy_asset_guarded`, `write_guarded`, `PORTING_PLAN.md`, `PORTING_MANIFEST.json` & `PORTING_STATE.json` | `frameworks`, `html_convert`, `jsx_convert`, `json`, `safety`, `scanner` | yes |
+| [src/safety.rs](src/safety.rs) | 911 | `SafetyLimits`, `SafetyError`, path normalization, traversal/overlap/system-dir/symlink checks, `safe_join`, `ensure_no_symlink_components`, Rust string escaping, `is_ignored_dir`, `sanitize_ident` | *(leaf)* | yes |
+| [src/scanner.rs](src/scanner.rs) | 895 | `ProjectScan`, `scan_project` (read-only stack detection & file classification) | `json`, `safety` | yes |
 
 ## Change Impact
 
@@ -43,18 +45,19 @@ First-order only. Check outside referrers before renaming root docs or CLI flags
 | `src/frameworks.rs` (`HtmlTarget`, `FrameworkInfo`, `FRAMEWORKS`) | `main.rs`, `html_convert.rs` (on `HtmlTarget` changes), `porter.rs`, `README.md` framework table | `scanner.rs`, `json.rs` |
 | `src/html_convert.rs` (`convert_html`, `convert_nodes`) | `main.rs` (`convert-html`), `jsx_convert.rs`, `porter.rs` (converted UI modules for `dioxus`/`leptos`/`yew`) | `scanner.rs`, `tauri`/`axum`/`egui`/`iced`/`slint` |
 | `src/jsx_convert.rs` (`convert_jsx`, `extract_jsx_roots`) | `main.rs` (`convert-jsx`), `porter.rs` (converted JSX modules) | `scanner.rs`, `safety.rs` |
+| `src/sfc_convert.rs` (`convert_sfc`, `SfcFormat`) | `main.rs` (`convert-sfc`), `porter.rs` (converted SFC modules), `scanner.rs` (`sfc_files`) | `safety.rs` |
 | `src/completions.rs` / `src/doctor.rs` | `main.rs` (`completions` / `doctor` commands) | `porter.rs` scaffold output (doctor only dry-runs it) |
 | `src/scanner.rs` (`ProjectScan`, `scan_project`) | `main.rs` (`scan --json`), `porter.rs` (`PORTING_MANIFEST.json`, `PORTING_STATE.json`, `PORTING_PLAN.md`), stack matrix in [docs/TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md) | `frameworks.rs`, `html_convert.rs`, `safety.rs` |
-| `src/porter.rs` (`PortOptions`, `PortReport`, `run_port`) | `main.rs` (`port`), generated `PORTING_MANIFEST.json` / `PORTING_PLAN.md` | `scan`, `frameworks`, `convert-html` commands |
+| `src/porter.rs` (`PortOptions`, `PortReport`, `run_port`) | `main.rs` (`port`, `--resume`), generated `PORTING_MANIFEST.json` / `PORTING_STATE.json` / `PORTING_PLAN.md` | `scan`, `frameworks`, `convert-html` commands |
 | `tests/porting_matrix.rs` | [docs/TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md) (regenerate the table and raw output) | `src/` |
 | `skills/rustport/SKILL.md` or plugin manifests (`plugin.json`, `gemini-extension.json`, `opencode.json`, `.*-plugin/`) | Keep descriptions/versions aligned with `Cargo.toml` and routing aligned with [AGENTS.md](AGENTS.md); verify with [_tools/sync_check.py](_tools/sync_check.py) | `src/`, `tests/` |
 | `AGENTS.md` or `README.md` path/name | [.github/workflows/release.yml](.github/workflows/release.yml#L130) (Unix) & [#L146](.github/workflows/release.yml#L146) (Windows), [README.md](README.md#L48) | `src/`, `ci.yml` |
-| `Cargo.toml` version or dependencies | [release.yml](.github/workflows/release.yml#L125) (fallback tag parsing), binary size/supply-chain invariant | — |
+| `Cargo.toml` version or dependencies | [release.yml](.github/workflows/release.yml#L125) (fallback tag parsing), binary size/supply-chain invariant | → |
 
 ## Verification & Checks
 
 - Local check: `cargo test && cargo build --release`
-- Integration & instrumentation suites: [tests/porting_matrix.rs](tests/porting_matrix.rs) (12 supported stacks/languages, `--files-only` standalone `.rs` mode, HTML/JSX conversion for `dioxus`/`leptos`/`yew`, `PORTING_STATE.json`, and safety exit code `2` checks) and [tests/cli_instrumentation.rs](tests/cli_instrumentation.rs) (`--version`/`--help`, invalid usage/limits, JSON `schema_version`, stdin sanitization, symlink guards, bounded convert input, `doctor`, `completions`, malicious project-name escaping). Fixtures live under `target/` so macOS `/var/folders` does not trip the `/var` safety block. Recorded output: [docs/TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md).
+- Integration & instrumentation suites: [tests/fixture_corpus.rs](tests/fixture_corpus.rs) (6 hand-written project trees under `tests/fixtures/`: Vite React TS, Next.js, Vue, SvelteKit, Astro, static site; scan stacks + full dry-run port accounting), [tests/porting_matrix.rs](tests/porting_matrix.rs) (12 supported stacks/languages, `--files-only` standalone `.rs` mode, HTML/JSX/SFC conversion for `dioxus`/`leptos`/`yew`, `PORTING_STATE.json`, and safety exit code `2` checks) and [tests/cli_instrumentation.rs](tests/cli_instrumentation.rs) (`--version`/`--help`, invalid usage/limits, JSON `schema_version`, stdin sanitization, symlink guards, bounded convert input, `doctor`, `completions`, malicious project-name escaping). Fixtures live under `target/` so macOS `/var/folders` does not trip the `/var` safety block. Recorded output: [docs/TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md).
 - CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)): tests on Linux, Windows, macOS; `cargo check --release` on Android arm64 and iOS arm64; CLI smoke test runs `frameworks --json`, `scan --source . --json`, and `port --dry-run --json` on Linux.
 - Known test gap: `src/main.rs` has no inline `#[cfg(test)]` unit tests (covered via `tests/cli_instrumentation.rs`). `src/templates.rs` has inline unit tests; `src/html_parser.rs` has a seeded-LCG mutation robustness test.
 

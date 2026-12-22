@@ -4,6 +4,74 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2-alpha03] - 2026-12-22
+
+### Added
+
+- Real-world fixture corpus: hand-written project trees under
+  `tests/fixtures/` (Vite React TS, Next.js app router, Vue Vite,
+  SvelteKit, Astro, plain static site) with an integration suite
+  asserting expected stack detection and full port accounting (every
+  HTML/JSX/SFC/CSS/asset file converted, copied, or skipped with reason;
+  dry-run writes nothing).
+- Converter fuzz hardening: seeded deterministic mutation tests
+  (2,400 cases each) for the JSX and SFC converters covering truncation,
+  fragment insertion, and slice replacement across all three markup
+  targets; conversion always terminates with output, never panics.
+
+## [0.1.2-alpha02] - 2026-12-22
+
+### Added
+
+- SFC conversion: `convert-sfc` subcommand and automatic `.vue`, `.svelte`,
+  and `.astro` conversion during `port` (including `--files-only`) for
+  `dioxus`, `leptos`, and `yew`. Vue template directives, Svelte blocks and
+  events, Astro frontmatter, and expressions become clearly-marked
+  placeholder comments; script/style blocks are noted, never dropped
+  silently. Scanner and manifest gain `sfc_files`; port JSON gains
+  `converted_sfc_count`. Format comes from `--format` or the `--input`
+  extension; stdin requires `--format`.
+- Resume mode: `port --resume` reads and validates the existing
+  `PORTING_STATE.json` before writing (bounded, nofollow; malformed,
+  wrong-framework, or traversal-carrying state exits `2` and is left
+  untouched). Converted modules are left alone, previously skipped files
+  are retried under current limits, and new sources are processed. Port
+  JSON gains `resumed`, `already_done`, `retried`, and `newly_converted`;
+  state gains a `module_sources` mapping. Cannot combine with
+  `--files-only`.
+- CSS pipeline: with `--copy-assets`, copied stylesheets are recorded in
+  `PORTING_STATE.json` as `styles` (`source`, `copied_to`, `used_by`
+  converted modules whose markup references classes in the same directory
+  tree), listed in a `PORTING_PLAN.md` Styles section, and named in a
+  header comment of converted modules in their directory tree. CSS that
+  is not copied keeps its `skipped_with_reason` accounting.
+
+## [0.1.2-alpha01] - 2026-12-22
+
+### Fixed
+
+- Port honesty: `port --json` now reports `truncated` and
+  `skipped_with_reason` (byte cap, invalid UTF-8, unreadable, not
+  requested); no scanned HTML/JSX/CSS/asset file is dropped silently.
+  `PORTING_STATE.json` lists only modules actually written as
+  `converted_modules`; pre-existing handwritten modules are reported
+  separately as `preexisting_modules`, and skipped files appear in
+  `pending` with their reason.
+- JSX converter: explicitly closed void tags (`<br></br>`) no longer drop
+  the wrapper element; regex literals are treated as opaque during
+  extraction; line comments inside opening tags, `yield`/`await` JSX,
+  SVG camelCase attributes, and `disabled={false}` are handled; the
+  nesting depth cap surfaces as a placeholder comment.
+- Scanner: stack detection parses package.json dependency keys instead of
+  substring search (keywords/scripts no longer false-positive), with
+  extension, config-file, `src-tauri/`, and one-level monorepo
+  (`apps/*/`, `packages/*/`) fallbacks. Config checks are nofollow +
+  is-file; oversized or non-UTF-8 package.json degrades to a bounded
+  partial parse.
+- Unix filenames containing backslashes are reported faithfully and port
+  converts them; shell completions include short flags and
+  `--framework`/`--target` value completion in every shell.
+
 ## [0.1.1-alpha02] - 2026-12-22
 
 ### Added

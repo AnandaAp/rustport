@@ -1,0 +1,28 @@
+---
+import Base from "../layouts/Base.astro";
+
+const stops = [
+  { name: "North Pier", depth: "4.2 m", note: "Fuel and water" },
+  { name: "Old Customs Dock", depth: "2.8 m", note: "Day mooring only" },
+  { name: "Fish Market Steps", depth: "1.9 m", note: "Busy before dawn" },
+];
+const updated = "Tuesday";
+---
+
+<Base title="Stops">
+  <main class="stops">
+    <h1>Harbor stops</h1>
+    <p>Soundings updated {updated}.</p>
+    <ul>
+      {
+        stops.map((stop) => (
+          <li>
+            <strong>{stop.name}</strong>
+            <span>depth {stop.depth}</span>
+            <span>{stop.note}</span>
+          </li>
+        ))
+      }
+    </ul>
+  </main>
+</Base>

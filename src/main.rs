@@ -19,10 +19,11 @@ use rustport::jsx_convert;
 use rustport::porter::{self, PortOptions};
 use rustport::safety::{ErrorKind, SafetyError, SafetyLimits};
 use rustport::scanner;
+use rustport::sfc_convert::{self, SfcFormat};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Hard cap for `convert-html` / `convert-jsx` input (file or stdin).
+/// Hard cap for `convert-html` / `convert-jsx` / `convert-sfc` input (file or stdin).
 /// Exceeding it is a safety limit, so it exits 2 like other guardrails;
 /// plain read failures remain runtime errors (exit 1).
 const MAX_CONVERT_INPUT_BYTES: u64 = 8 * 1024 * 1024;
@@ -36,8 +37,9 @@ USAGE:
   rustport scan --source <DIR> [--max-files N] [--max-bytes N] [--json]
   rustport convert-html [--input <FILE>] --target <dioxus|leptos|yew> [--component <NAME>]
   rustport convert-jsx [--input <FILE>] --target <dioxus|leptos|yew> [--component <NAME>]
+  rustport convert-sfc [--input <FILE>] --target <dioxus|leptos|yew> [--format <vue|svelte|astro>] [--component <NAME>]
   rustport port --source <DIR> --output <DIR> [--framework <ID>]
-                [--files-only] [--copy-assets] [--dry-run] [--force]
+                [--files-only] [--copy-assets] [--resume] [--dry-run] [--force]
                 [--max-files N] [--max-bytes N] [--json]
   rustport completions <bash|zsh|fish|powershell>
   rustport doctor [--json]
@@ -69,8 +71,9 @@ fn main() -> ExitCode {
     match cmd {
         "frameworks" => cmd_frameworks(rest),
         "scan" => cmd_scan(rest),
-        "convert-html" => cmd_convert(rest, false),
-        "convert-jsx" => cmd_convert(rest, true),
+        "convert-html" => cmd_convert(rest, ConvertCmd::Html),
+        "convert-jsx" => cmd_convert(rest, ConvertCmd::Jsx),
+        "convert-sfc" => cmd_convert(rest, ConvertCmd::Sfc),
         "port" => cmd_port(rest),
         "completions" => cmd_completions(rest),
         "doctor" => cmd_doctor(rest),
@@ -174,10 +177,22 @@ fn cmd_scan(args: &[String]) -> ExitCode {
     }
 }
 
-fn cmd_convert(args: &[String], jsx: bool) -> ExitCode {
-    let cmd_name = if jsx { "convert-jsx" } else { "convert-html" };
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConvertCmd {
+    Html,
+    Jsx,
+    Sfc,
+}
+
+fn cmd_convert(args: &[String], kind: ConvertCmd) -> ExitCode {
+    let cmd_name = match kind {
+        ConvertCmd::Html => "convert-html",
+        ConvertCmd::Jsx => "convert-jsx",
+        ConvertCmd::Sfc => "convert-sfc",
+    };
     let mut input: Option<PathBuf> = None;
     let mut target: Option<String> = None;
+    let mut format: Option<String> = None;
     let mut component = "ConvertedPage".to_string();
 
     let mut i = 0;
@@ -198,6 +213,10 @@ fn cmd_convert(args: &[String], jsx: bool) -> ExitCode {
                 Ok(v) => component = v.to_string(),
                 Err(code) => return code,
             },
+            "--format" if kind == ConvertCmd::Sfc => match next_val(args, &mut i, "--format") {
+                Ok(v) => format = Some(v.to_string()),
+                Err(code) => return code,
+            },
             flag => return usage_err(&format!("unknown flag '{flag}' for {cmd_name}")),
         }
         i += 1;
@@ -210,15 +229,51 @@ fn cmd_convert(args: &[String], jsx: bool) -> ExitCode {
         _ => return usage_err(&format!("{cmd_name} requires --target <dioxus|leptos|yew>")),
     };
 
+    // SFC format: --format wins, then the --input extension; stdin without
+    // --format is ambiguous and rejected as a usage error.
+    let sfc_format = if kind == ConvertCmd::Sfc {
+        let detected = format
+            .as_deref()
+            .and_then(SfcFormat::parse)
+            .or_else(|| {
+                input
+                    .as_deref()
+                    .and_then(|p| p.extension())
+                    .and_then(|e| SfcFormat::from_extension(&e.to_string_lossy()))
+            });
+        match detected {
+            Some(f) => Some(f),
+            None if format.is_some() => {
+                return usage_err("convert-sfc --format must be <vue|svelte|astro>");
+            }
+            None => {
+                return usage_err(
+                    "convert-sfc needs --format <vue|svelte|astro> when the format cannot be detected from --input",
+                );
+            }
+        }
+    } else {
+        None
+    };
+
     let html_src = match read_convert_input(input.as_deref()) {
         Ok(s) => s,
         Err(code) => return code,
     };
 
-    if jsx {
-        write_stdout(&jsx_convert::convert_jsx(&html_src, html_target, &component))
-    } else {
-        write_stdout(&html_convert::convert_html(&html_src, html_target, &component))
+    match kind {
+        ConvertCmd::Html => {
+            write_stdout(&html_convert::convert_html(&html_src, html_target, &component))
+        }
+        ConvertCmd::Jsx => {
+            write_stdout(&jsx_convert::convert_jsx(&html_src, html_target, &component))
+        }
+        ConvertCmd::Sfc => write_stdout(&sfc_convert::convert_sfc(
+            &html_src,
+            sfc_format.expect("sfc format resolved above"),
+            html_target,
+            &component,
+        )),
     }
 }
 
@@ -265,6 +320,7 @@ fn cmd_port(args: &[String]) -> ExitCode {
     let mut fw_id: Option<String> = None;
     let mut copy_assets = false;
     let mut files_only = false;
+    let mut resume = false;
     let mut as_json = false;
     let mut limits = SafetyLimits::default();
 
@@ -288,6 +344,7 @@ fn cmd_port(args: &[String]) -> ExitCode {
             },
             "--copy-assets" => copy_assets = true,
             "--files-only" => files_only = true,
+            "--resume" => resume = true,
             "--dry-run" => limits.dry_run = true,
             "--force" => limits.allow_overwrite = true,
             "--json" => as_json = true,
@@ -327,12 +384,16 @@ fn cmd_port(args: &[String]) -> ExitCode {
     if files_only && copy_assets {
         return usage_err("--files-only cannot be combined with --copy-assets");
     }
+    if files_only && resume {
+        return usage_err("--files-only cannot be combined with --resume");
+    }
 
     let opts = PortOptions {
         source,
         output,
         copy_assets,
         files_only,
+        resume,
         limits,
     };
 

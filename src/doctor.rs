@@ -207,6 +207,7 @@ fn run_guardrail_checks(base: &Path, checks: &mut Vec<DoctorCheck>) {
         output: out.clone(),
         copy_assets: false,
         files_only: false,
+        resume: false,
         limits: SafetyLimits {
             dry_run: true,
             ..SafetyLimits::default()

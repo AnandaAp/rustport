@@ -40,17 +40,19 @@ Follow the safety rules and exit-code contract in [AGENTS.md](../../AGENTS.md) s
 ## 3. After the scaffold
 
 1. Read `<OUT>/PORTING_MANIFEST.json` (`code_files_pending_port`, `html_files`, `jsx_files`,
-   `css_files`, `asset_files`), `<OUT>/PORTING_STATE.json` (converted modules, pending files),
+   `sfc_files`, `css_files`, `asset_files`), `<OUT>/PORTING_STATE.json` (modules actually written, pre-existing modules, `module_sources`, `styles` mapping, pending/skipped files with reasons); check `truncated` and `skipped_with_reason` in the port JSON,
    and `<OUT>/PORTING_PLAN.md`.
 2. Port logic, state, routing, and API calls module by module.
 3. Run `cargo check` and `cargo test` inside `<OUT>` and fix what breaks.
 
-Only `dioxus`, `leptos`, and `yew` get HTML/JSX converted automatically. For one file:
-`$BIN convert-html --input page.html --target dioxus --component Page` or
-`$BIN convert-jsx --input App.tsx --target dioxus --component App` (expressions become placeholders).
+Only `dioxus`, `leptos`, and `yew` get HTML/JSX/SFC converted automatically. For one file:
+`$BIN convert-html --input page.html --target dioxus --component Page`,
+`$BIN convert-jsx --input App.tsx --target dioxus --component App`, or
+`$BIN convert-sfc --input App.vue --target dioxus --component App` (directives/expressions become placeholders; stdin needs `--format <vue|svelte|astro>`).
+To continue a previous port without touching converted modules, re-run `port` with `--resume` and check `already_done`/`retried`/`newly_converted` in the JSON.
 Self-check with `$BIN doctor --json`; shell completions via `$BIN completions <bash|zsh|fish|powershell>`.
 For standalone `.rs` file(s) from a folder (no `Cargo.toml`, `assets/`, manifest, state, or plan):
-`$BIN port --source <SRC> --output <OUT> --framework <id> --files-only --json` (cannot combine with `--copy-assets`).
+`$BIN port --source <SRC> --output <OUT> --framework <id> --files-only --json` (cannot combine with `--copy-assets` or `--resume`).
 
 ## 4. Self-awareness & evolution
 

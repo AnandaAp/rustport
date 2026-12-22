@@ -1,0 +1,15 @@
+{
+  "name": "rustport",
+  "version": "0.1.2-alpha03",
+  "description": "Agent-safe porting of Web and Desktop projects into Rust frameworks using the std-only rustport CLI.",
+  "author": {
+    "name": "AnandaAp",
+    "url": "https://github.com/AnandaAp"
+  },
+  "homepage": "https://github.com/AnandaAp/rustport",
+  "repository": "https://github.com/AnandaAp/rustport",
+  "license": "MIT",
+  "keywords": ["rust", "porting", "migration", "dioxus", "leptos", "yew", "tauri", "axum"],
+  "skills": "./skills/",
+  "instructions": "./AGENTS.md"
+}

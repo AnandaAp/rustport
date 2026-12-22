@@ -1,0 +1,1 @@
+{"dependencies":{"astro":"^5.1.1"},"name":"harbor-guide","scripts":{"build":"astro build","dev":"astro dev"},"type":"module","version":"3.0.0"}
