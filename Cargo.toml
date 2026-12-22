@@ -1,6 +1,6 @@
 [package]
 name = "rustport"
-version = "0.1.2-beta02"
+version = "0.1.2-beta03"
 edition = "2021"
 description = "Port React, Vue, Svelte and Astro apps to Dioxus, Leptos or Yew. Agent-safe CLI and MCP server, zero dependencies."
 license = "MIT"
@@ -9,7 +9,7 @@ homepage = "https://github.com/AnandaAp/rustport"
 documentation = "https://docs.rs/rustport"
 readme = "README.md"
 keywords = ["porting", "migration", "react", "dioxus", "leptos"]
-exclude = [".github/**", "_tools/**", "assets/**", "docs/**"]
+exclude = [".github/**", "_tools/**", "assets/**", "docs/**", "examples/**"]
 categories = ["command-line-utilities", "development-tools"]
 rust-version = "1.70"
 

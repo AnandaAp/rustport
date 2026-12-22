@@ -55,6 +55,8 @@ MCP clients can run `$BIN mcp` (stdio JSON-RPC) for native `scan`/`frameworks`/`
 For standalone `.rs` file(s) from a folder (no `Cargo.toml`, `assets/`, manifest, state, or plan):
 `$BIN port --source <SRC> --output <OUT> --framework <id> --files-only --json` (cannot combine with `--copy-assets` or `--resume`).
 
+Optional `rustport.toml` in the source root or cwd sets `framework`, `copy_assets`, `max_files`, and `exclude` patterns; CLI flags override it, `--no-config` disables it, unknown keys warn in the output, and excluded files are reported (`excluded_files`), never silently dropped.
+
 ## 4. Self-awareness & evolution
 
 Whenever you change **architecture, modules, CLI flags/exit codes, safety rules, frameworks, or

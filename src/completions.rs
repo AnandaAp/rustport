@@ -34,6 +34,8 @@ pub const FLAGS: &[&str] = &[
     "--force",
     "--max-files",
     "--max-bytes",
+    "--no-config",
+    "--no-copy-assets",
 ];
 
 pub const SHORT_FLAGS: &[&str] = &["-h", "-V", "-s", "-o", "-f", "-i", "-t", "-c"];

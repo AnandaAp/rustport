@@ -14,6 +14,9 @@ const BLOCKED_OUTPUT_PREFIXES: &[&str] = &[
     "/lib64",
     "/private/etc",
     "/private/var",
+    "/Library",
+    "/Applications",
+    "/root",
     "/proc",
     "/run",
     "/sbin",
@@ -29,6 +32,24 @@ pub struct SafetyLimits {
     pub max_bytes: u64,
     pub allow_overwrite: bool,
     pub dry_run: bool,
+}
+
+impl SafetyLimits {
+    /// Reject absurd limits before they size allocations or traversal.
+    pub fn validate(&self) -> Result<(), SafetyError> {
+        if self.max_files == 0 || self.max_files > crate::config::MAX_MAX_FILES {
+            return Err(SafetyError::new(format!(
+                "safety block: --max-files must be between 1 and {}",
+                crate::config::MAX_MAX_FILES
+            )));
+        }
+        if self.max_bytes == 0 || self.max_bytes > 16 * 1024 * 1024 * 1024 {
+            return Err(SafetyError::new(
+                "safety block: --max-bytes must be between 1 and 17179869184 (16 GiB)",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Default for SafetyLimits {
@@ -123,13 +144,33 @@ pub fn normalize_lexical(path: &Path) -> Result<PathBuf, SafetyError> {
 
 /// Reject raw paths containing `..` segments when strictly validating user/agent inputs.
 pub fn reject_parent_traversal(path: &Path, label: &str) -> Result<(), SafetyError> {
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+    // Split on both separators: a backslash ".." segment is traversal on
+    // Windows even when this binary runs on Unix (and vice versa the
+    // generated scaffold may be moved between operating systems).
+    let raw = path.to_string_lossy();
+    if path.components().any(|c| matches!(c, Component::ParentDir))
+        || raw.split(['/', '\\']).any(|seg| seg == "..")
+    {
         return Err(SafetyError::new(format!(
             "safety block: {label} path must not contain '..' traversal ({})",
             path.display()
         )));
     }
+    if raw.chars().any(|c| c.is_control()) {
+        return Err(SafetyError::new(format!(
+            "safety block: {label} path contains control characters"
+        )));
+    }
     Ok(())
+}
+
+/// True for Windows drive (`C:`, `C:\\...`, `C:/...`) or UNC
+/// (`\\\\server\\share`) prefixes in a path string, on any host OS.
+pub fn has_windows_drive_or_unc(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    (bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic())
+        || raw.starts_with("\\\\")
+        || raw.starts_with("//")
 }
 
 /// Validate a read-only source directory.
@@ -160,39 +201,92 @@ fn check_blocked_output_path(path: &Path) -> Result<(), SafetyError> {
             "safety block: refusing to write to filesystem root '/'",
         ));
     }
+    // Windows rules apply to the path string on every host OS, so a
+    // drive/UNC/system path is refused even when simulated on Unix.
+    {
+        let raw = path.to_string_lossy().replace('/', "\\");
+        let lower = raw.to_ascii_lowercase();
+        let bytes = lower.as_bytes();
+        let is_drive = bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic();
+        if is_drive {
+            let rest = &lower[2..];
+            if rest.is_empty() || rest == "\\" {
+                return Err(SafetyError::new(
+                    "safety block: refusing to write to drive root",
+                ));
+            }
+            for dir in ["windows", "program files", "program files (x86)", "programdata"] {
+                let prefix = format!("\\{dir}");
+                if rest == prefix || rest.starts_with(&format!("{prefix}\\")) {
+                    return Err(SafetyError::new(format!(
+                        "safety block: refusing to write inside protected system directory '{dir}'"
+                    )));
+                }
+            }
+        }
+        if lower.starts_with("\\\\") {
+            // UNC: refuse the share root itself (\\\\server\\share).
+            let parts: Vec<&str> = lower.trim_start_matches('\\').split('\\').filter(|s| !s.is_empty()).collect();
+            if parts.len() <= 2 {
+                return Err(SafetyError::new(
+                    "safety block: refusing to write to UNC share root",
+                ));
+            }
+        }
+        // Root-relative Windows system dirs (\\Windows\\...) on any drive.
+        for dir in ["windows", "program files", "program files (x86)", "programdata"] {
+            let prefix = format!("\\{dir}");
+            if lower == prefix || lower.starts_with(&format!("{prefix}\\")) {
+                return Err(SafetyError::new(format!(
+                    "safety block: refusing to write inside protected system directory '{dir}'"
+                )));
+            }
+        }
+    }
     #[cfg(unix)]
     for prefix in BLOCKED_OUTPUT_PREFIXES {
         let p = Path::new(prefix);
-        if path == p || path.starts_with(p) {
+        if path == p || path.starts_with(p) || starts_with_case_insensitive(path, p) {
             return Err(SafetyError::new(format!(
                 "safety block: refusing to write inside protected system directory '{}'",
                 prefix
             )));
         }
     }
-    #[cfg(windows)]
-    {
-        let lower = path.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
-        let win_blocked = [
-            "c:\\windows",
-            "c:\\program files",
-            "c:\\program files (x86)",
-            "c:\\programdata",
-        ];
-        if lower.len() <= 3 && lower.ends_with(":\\") {
-            return Err(SafetyError::new(
-                "safety block: refusing to write to drive root",
-            ));
-        }
-        for prefix in win_blocked {
-            if lower == prefix || lower.starts_with(&format!("{prefix}\\")) {
-                return Err(SafetyError::new(format!(
-                    "safety block: refusing to write inside protected system directory '{prefix}'"
-                )));
+    Ok(())
+}
+
+/// Component-wise prefix check. Case-insensitive on Windows and
+/// macOS/iOS (default APFS), where `SRC/out` and `src` are the same
+/// directory; exact on Linux/Android. The case-insensitive form is
+/// also compiled on other hosts for tests via
+/// `starts_with_case_insensitive` directly.
+pub fn starts_with_case_insensitive(path: &Path, prefix: &Path) -> bool {
+    let mut path_comps = path.components();
+    for prefix_comp in prefix.components() {
+        match path_comps.next() {
+            Some(comp) => {
+                let a = comp.as_os_str().to_string_lossy().to_lowercase();
+                let b = prefix_comp.as_os_str().to_string_lossy().to_lowercase();
+                if a != b {
+                    return false;
+                }
             }
+            None => return false,
         }
     }
-    Ok(())
+    true
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    {
+        starts_with_case_insensitive(a, b)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
+    {
+        a.starts_with(b)
+    }
 }
 
 /// MSRV 1.70-compatible check for `NotFound` or Unix `ENOTDIR` (avoids 1.83+ `ErrorKind::NotADirectory`).
@@ -256,6 +350,9 @@ fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf, SafetyError> {
 /// Validate an output directory for safe non-destructive scaffolding.
 pub fn validate_output_dir(output: &Path, source_canon: &Path) -> Result<PathBuf, SafetyError> {
     reject_parent_traversal(output, "output")?;
+    // Check the raw string too: on Unix a Windows drive path looks
+    // relative and would otherwise be joined onto the cwd first.
+    check_blocked_output_path(output)?;
     let norm = normalize_lexical(output)?;
     check_blocked_output_path(&norm)?;
 
@@ -291,12 +388,12 @@ pub fn validate_output_dir(output: &Path, source_canon: &Path) -> Result<PathBuf
 
     let norm_src = strip_windows_verbatim(source_canon);
 
-    if norm_out == norm_src || norm_out.starts_with(&norm_src) {
+    if paths_overlap(&norm_out, &norm_src) {
         return Err(SafetyError::new(
             "safety block: output directory must not be the source directory or inside it",
         ));
     }
-    if norm_src.starts_with(&norm_out) {
+    if paths_overlap(&norm_src, &norm_out) {
         return Err(SafetyError::new(
             "safety block: output directory must not be a parent of the source directory",
         ));
@@ -325,6 +422,22 @@ pub fn safe_join(output_root: &Path, rel: &Path) -> Result<PathBuf, SafetyError>
         )));
     }
     reject_parent_traversal(rel, "target")?;
+    if has_windows_drive_or_unc(&rel.to_string_lossy()) {
+        return Err(SafetyError::new(format!(
+            "safety block: refusing drive/UNC relative path '{}'",
+            rel.display()
+        )));
+    }
+    for comp in rel.components() {
+        if let Component::Normal(part) = comp {
+            let part = part.to_string_lossy();
+            if crate::paths::is_windows_reserved(&part) {
+                return Err(SafetyError::new(format!(
+                    "safety block: refusing Windows reserved name '{part}' in generated path"
+                )));
+            }
+        }
+    }
     let joined = output_root.join(rel);
     if !joined.starts_with(output_root) {
         return Err(SafetyError::new(format!(
@@ -487,6 +600,69 @@ pub fn open_file_nofollow(path: &Path) -> Result<fs::File, SafetyError> {
     Ok(file)
 }
 
+/// Create every missing ancestor of `dir` one component at a time,
+/// refusing symlinked components (unlike `create_dir_all`, which
+/// happily traverses a pre-planted symlink).
+fn create_ancestors_no_symlink(dir: &Path) -> Result<(), SafetyError> {
+    let mut chain: Vec<PathBuf> = Vec::new();
+    let mut cur = dir;
+    loop {
+        match fs::symlink_metadata(cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(SafetyError::new(format!(
+                        "safety block: refusing to traverse symlink ({})",
+                        cur.display()
+                    )));
+                }
+                if !meta.is_dir() {
+                    return Err(SafetyError::new(format!(
+                        "safety block: path component is not a directory ({})",
+                        cur.display()
+                    )));
+                }
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                chain.push(cur.to_path_buf());
+                match cur.parent() {
+                    Some(parent) if parent != cur => cur = parent,
+                    _ => break,
+                }
+            }
+            Err(e) => {
+                return Err(SafetyError::runtime(format!(
+                    "cannot inspect path ({}): {e}",
+                    cur.display()
+                )));
+            }
+        }
+    }
+    for path in chain.into_iter().rev() {
+        match fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let meta = fs::symlink_metadata(&path).map_err(|e| {
+                    SafetyError::runtime(format!("cannot inspect directory ({}): {e}", path.display()))
+                })?;
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(SafetyError::new(format!(
+                        "safety block: refusing to traverse symlink ({})",
+                        path.display()
+                    )));
+                }
+            }
+            Err(e) => {
+                return Err(SafetyError::runtime(format!(
+                    "cannot create directory ({}): {e}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Create `out_root/rel_dir` step-by-step without traversing symlinks, then verify
 /// the canonical directory stays strictly inside canonical `out_root`.
 pub fn create_dir_all_no_symlink(out_root: &Path, rel_dir: &Path) -> Result<PathBuf, SafetyError> {
@@ -506,12 +682,7 @@ pub fn create_dir_all_no_symlink(out_root: &Path, rel_dir: &Path) -> Result<Path
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir_all(out_root).map_err(|e| {
-                SafetyError::runtime(format!(
-                    "cannot create output root ({}): {e}",
-                    out_root.display()
-                ))
-            })?;
+            create_ancestors_no_symlink(out_root)?;
         }
         Err(e) => {
             return Err(SafetyError::runtime(format!(
@@ -735,7 +906,9 @@ pub fn sanitize_ident(raw: &str) -> String {
     } else {
         trimmed
     };
-    if is_rust_keyword(&candidate) {
+    if is_rust_keyword(&candidate) || crate::paths::is_windows_reserved(&candidate) {
+        // A module file "con.rs" / package "aux" is a reserved device
+        // name on Windows; keep generated names portable.
         format!("{candidate}_page")
     } else {
         candidate
@@ -928,5 +1101,62 @@ mod tests {
         assert!(!outside.join("nested").exists());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn windows_paths_blocked_on_any_host() {
+        let src = std::env::temp_dir().join("rustport-src-win-test");
+        for bad in [
+            r"D:\Windows\System32",
+            r"E:\Program Files\app",
+            r"F:\",
+            r"\\server\share",
+            r"\Windows\evil",
+            r"..\evil",
+            "C:/ProgramData/app",
+        ] {
+            assert!(
+                validate_output_dir(Path::new(bad), &src).is_err(),
+                "{bad} must be blocked"
+            );
+        }
+        assert!(has_windows_drive_or_unc(r"C:\app"));
+        assert!(has_windows_drive_or_unc(r"\\server\share\app"));
+        assert!(!has_windows_drive_or_unc("relative/app"));
+    }
+
+    #[test]
+    fn case_insensitive_prefix_simulates_windows_and_apfs() {
+        assert!(starts_with_case_insensitive(
+            Path::new("/Users/App/SRC/out"),
+            Path::new("/users/app/src")
+        ));
+        assert!(!starts_with_case_insensitive(
+            Path::new("/Users/App/src2"),
+            Path::new("/users/app/src")
+        ));
+        assert!(!starts_with_case_insensitive(
+            Path::new("/a"),
+            Path::new("/a/b")
+        ));
+    }
+
+    #[test]
+    fn safe_join_rejects_backslash_drive_and_reserved() {
+        let root = Path::new("/tmp/out");
+        assert!(safe_join(root, Path::new(r"..\escape")).is_err());
+        assert!(safe_join(root, Path::new(r"C:\evil")).is_err());
+        assert!(safe_join(root, Path::new("assets/CON.png")).is_err());
+        assert!(safe_join(root, Path::new("assets/logo.png")).is_ok());
+        assert_eq!(sanitize_ident("con"), "con_page");
+        assert_eq!(sanitize_ident("aux"), "aux_page");
+    }
+
+    #[test]
+    fn limits_are_bounded() {
+        assert!(SafetyLimits::default().validate().is_ok());
+        assert!(SafetyLimits { max_files: 0, ..SafetyLimits::default() }.validate().is_err());
+        assert!(SafetyLimits { max_files: usize::MAX, ..SafetyLimits::default() }.validate().is_err());
+        assert!(SafetyLimits { max_bytes: u64::MAX, ..SafetyLimits::default() }.validate().is_err());
     }
 }

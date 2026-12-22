@@ -1,5 +1,8 @@
 name: CI
 
+permissions:
+  contents: read
+
 on:
   workflow_call:
   workflow_dispatch:
@@ -19,6 +22,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -31,10 +36,10 @@ jobs:
           cache-on-failure: false
 
       - name: Run unit tests
-        run: cargo test --locked 2>/dev/null || cargo test
+        run: cargo test --locked
 
       - name: Build release binary
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: CLI smoke test
         run: |
@@ -52,6 +57,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -64,10 +71,10 @@ jobs:
           cache-on-failure: false
 
       - name: Run unit tests
-        run: cargo test
+        run: cargo test --locked
 
       - name: Check release build
-        run: cargo check --release
+        run: cargo check --release --locked
 
   test-macos:
     name: Test & Verify (macOS)
@@ -76,6 +83,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -90,13 +99,13 @@ jobs:
           cache-on-failure: false
 
       - name: Run unit tests
-        run: cargo test
+        run: cargo test --locked
 
       - name: Check release build
-        run: cargo check --release
+        run: cargo check --release --locked
 
       - name: Check iOS release build
-        run: cargo check --release --target aarch64-apple-ios
+        run: cargo check --release --locked --target aarch64-apple-ios
 
   check-android:
     name: Check Build (Android arm64)
@@ -105,6 +114,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain (aarch64-linux-android)
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -112,7 +123,7 @@ jobs:
           targets: aarch64-linux-android
 
       - name: Check Android release build
-        run: cargo check --release --target aarch64-linux-android
+        run: cargo check --release --locked --target aarch64-linux-android
 
   purge-cache:
     name: Purge GitHub Actions Caches

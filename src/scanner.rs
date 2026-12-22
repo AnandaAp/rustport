@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::config;
 use crate::json;
 use crate::safety::{self, SafetyError, SafetyLimits};
 
@@ -28,6 +29,11 @@ pub struct ProjectScan {
     /// Files in no other bucket (config, docs, lockfiles, ...). Listed so
     /// scan/port accounting never silently drops a file.
     pub other_files: Vec<String>,
+    /// Files excluded by `rustport.toml` exclude patterns. Reported,
+    /// never silently dropped; not counted in `total_files`.
+    pub excluded_files: Vec<String>,
+    /// Config warnings (unknown keys/sections), surfaced in output.
+    pub warnings: Vec<String>,
 }
 
 impl ProjectScan {
@@ -58,10 +64,12 @@ impl ProjectScan {
                 "  \"css_files\": {},\n",
                 "  \"asset_files\": {},\n",
                 "  \"code_files_count\": {},\n",
-                "  \"other_files\": {}\n",
+                "  \"other_files\": {},\n",
+                "  \"excluded_files\": {},\n",
+                "  \"warnings\": {}\n",
                 "}}"
             ),
-            json::escape(&self.root.display().to_string()),
+            json::escape(&crate::paths::normalize_display(&self.root.display().to_string())),
             json::escape(&self.project_name),
             json::string_array(&self.detected_stacks),
             json::string_array(&self.recommended_frameworks),
@@ -78,6 +86,8 @@ impl ProjectScan {
             json::string_array(&self.asset_files),
             self.code_files.len(),
             json::string_array(&self.other_files),
+            json::string_array(&self.excluded_files),
+            json::string_array(&self.warnings),
         )
     }
 
@@ -104,6 +114,15 @@ impl ProjectScan {
         out.push_str(&format!("Assets      : {}\n", self.asset_files.len()));
         out.push_str(&format!("Code files  : {}\n", self.code_files.len()));
         out.push_str(&format!("Other files : {}\n", self.other_files.len()));
+        if !self.excluded_files.is_empty() {
+            out.push_str(&format!("Excluded    : {} file(s) by config\n", self.excluded_files.len()));
+            for f in &self.excluded_files {
+                out.push_str(&format!("  - {f}\n"));
+            }
+        }
+        for w in &self.warnings {
+            out.push_str(&format!("Warning     : {w}\n"));
+        }
         if !self.by_extension.is_empty() {
             out.push_str("Extensions  :\n");
             for (ext, count) in &self.by_extension {
@@ -116,6 +135,18 @@ impl ProjectScan {
 }
 
 pub fn scan_project(source: &Path, limits: &SafetyLimits) -> Result<ProjectScan, SafetyError> {
+    scan_project_with_config(source, limits, &[], &[])
+}
+
+/// Scan honoring config `exclude` patterns and carrying config warnings
+/// into the report so excluded files are accounted, not dropped.
+pub fn scan_project_with_config(
+    source: &Path,
+    limits: &SafetyLimits,
+    exclude: &[String],
+    warnings: &[String],
+) -> Result<ProjectScan, SafetyError> {
+    limits.validate()?;
     let root = safety::validate_source_dir(source)?;
     let project_name = root
         .file_name()
@@ -141,9 +172,11 @@ pub fn scan_project(source: &Path, limits: &SafetyLimits) -> Result<ProjectScan,
         asset_files: Vec::new(),
         code_files: Vec::new(),
         other_files: Vec::new(),
+        excluded_files: Vec::new(),
+        warnings: warnings.to_vec(),
     };
 
-    walk_dir(&root, limits, &mut scan)?;
+    walk_dir(&root, limits, exclude, &mut scan)?;
     detect_stacks(&root, &mut scan);
     recommend_frameworks(&mut scan);
 
@@ -154,6 +187,7 @@ pub fn scan_project(source: &Path, limits: &SafetyLimits) -> Result<ProjectScan,
     scan.asset_files.sort();
     scan.code_files.sort();
     scan.other_files.sort();
+    scan.excluded_files.sort();
 
     Ok(scan)
 }
@@ -161,11 +195,15 @@ pub fn scan_project(source: &Path, limits: &SafetyLimits) -> Result<ProjectScan,
 fn walk_dir(
     root: &Path,
     limits: &SafetyLimits,
+    exclude: &[String],
     scan: &mut ProjectScan,
 ) -> Result<(), SafetyError> {
     let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
     let max_dirs = limits.max_files.saturating_mul(4).max(1);
     let mut visited_dirs: usize = 0;
+    // Every regular file seen, including excluded ones, counts toward
+    // the traversal cap so exclude patterns cannot hide unbounded work.
+    let mut seen_files: usize = 0;
 
     while let Some(dir) = stack.pop() {
         if visited_dirs >= max_dirs {
@@ -188,11 +226,25 @@ fn walk_dir(
             }
         };
 
-        let mut sorted_entries: Vec<fs::DirEntry> = entries.filter_map(Result::ok).collect();
+        let entry_cap = limits.max_files.saturating_mul(4).saturating_add(1024);
+        let mut sorted_entries: Vec<fs::DirEntry> = Vec::new();
+        for entry in entries {
+            match entry {
+                Ok(e) => {
+                    if sorted_entries.len() >= entry_cap {
+                        scan.truncated = true;
+                        break;
+                    }
+                    sorted_entries.push(e);
+                }
+                // Unreadable entries are accounted, not silently dropped.
+                Err(_) => scan.skipped_dirs += 1,
+            }
+        }
         sorted_entries.sort_by_key(|e| e.file_name());
 
         for entry in sorted_entries {
-            if scan.total_files >= limits.max_files || scan.total_bytes >= limits.max_bytes {
+            if seen_files >= limits.max_files || scan.total_bytes >= limits.max_bytes {
                 scan.truncated = true;
                 return Ok(());
             }
@@ -223,6 +275,11 @@ fn walk_dir(
                 Ok(r) => safety::rel_display(r),
                 Err(_) => continue,
             };
+            seen_files += 1;
+            if config::is_excluded(&rel, exclude) {
+                scan.excluded_files.push(rel);
+                continue;
+            }
 
             scan.total_files += 1;
             scan.total_bytes = scan.total_bytes.saturating_add(meta.len());
@@ -957,5 +1014,27 @@ mod tests {
         let scan = scan_project(&dir2, &SafetyLimits::default()).unwrap();
         let _ = fs::remove_dir_all(&dir2);
         assert!(scan.detected_stacks.iter().any(|s| s.contains("Vue")), "{:?}", scan.detected_stacks);
+    }
+
+    #[test]
+    fn excluded_files_reported_not_counted() {
+        let dir = fixture_dir("excluded");
+        fs::create_dir_all(dir.join("src/gen")).unwrap();
+        fs::write(dir.join("index.html"), "<html></html>").unwrap();
+        fs::write(dir.join("debug.log"), "x").unwrap();
+        fs::write(dir.join("src/gen/page.tsx"), "export default () => <p/>;").unwrap();
+        let scan = scan_project_with_config(
+            &dir,
+            &SafetyLimits::default(),
+            &["*.log".to_string(), "src/gen".to_string()],
+            &["unknown config key 'x' ignored".to_string()],
+        )
+        .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(scan.excluded_files, vec!["debug.log", "src/gen/page.tsx"]);
+        assert_eq!(scan.total_files, 1);
+        assert_eq!(scan.html_files, vec!["index.html"]);
+        assert!(scan.to_json().contains("\"excluded_files\""));
+        assert!(scan.to_json().contains("unknown config key"));
     }
 }

@@ -4,6 +4,52 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2-beta03] - 2026-12-22
+
+### Added
+
+- Cross-platform path safety for every OS, not only Windows: generated
+  filenames sanitize Windows reserved device names (any extension),
+  invalid/control characters, and trailing dots/spaces, cap component
+  length, and dedupe case-insensitive collisions (NTFS/APFS)
+  deterministically. Windows drive (any letter), UNC, root-relative,
+  and backslash-traversal paths are refused on any host OS;
+  source/output overlap is case-insensitive on Windows/macOS; macOS
+  `/private` system prefixes and Linux `/root` are blocked. JSON and
+  state paths use forward slashes.
+- Optional `rustport.toml` config (source root, then cwd) with
+  `framework`, `copy_assets`, `max_files`, and `exclude` glob
+  patterns. CLI flags override config (`--no-copy-assets` included),
+  `--no-config` disables lookup, unknown keys warn in the output,
+  malformed or hostile config exits `2`, and excluded files are
+  reported in scan/port output and state, never silently dropped.
+- Asset pipeline: images/fonts/media referenced from converted files
+  and copied CSS are copied under `assets/` with relative structure
+  preserved, simple-string references in generated code are rewritten
+  to the copied path, and mappings are recorded in
+  `PORTING_STATE.json` `assets` with `referenced_by` (also in port
+  JSON). Unreferenced public assets are still copied.
+- Committed example at `examples/ported-react-app/` (hand-written
+  React source plus the generated Dioxus scaffold, clearly labeled);
+  excluded from the crates.io package to keep it small.
+- `SECURITY.md` reporting policy and `docs/SECURITY_AUDIT.md`.
+
+### Security
+
+- Full-codebase audit with patches and regression tests (details and
+  residual risks in `docs/SECURITY_AUDIT.md`): doctor temp-dir
+  symlink adoption, case-insensitive overlap bypass, non-C: Windows
+  system paths, unbounded reads/copies after size checks (one
+  cumulative `--max-bytes` budget, enforced during copy), resume-state
+  backslash traversal, JSON duplicate keys/strict numbers/node cap,
+  MCP unknown-argument rejection and batch cap, convert input
+  symlink/FIFO refusal, bounded `--max-files`/`--max-bytes` ranges,
+  scanner entry caps, stepwise no-symlink output creation, and
+  workflow hardening (least-privilege permissions, no
+  `secrets: inherit`, `persist-credentials: false`, `--locked`
+  everywhere). Zero third-party dependencies verified in
+  `Cargo.lock`; no shell-out and no `unsafe` in `src/`.
+
 ## [0.1.2-beta02] - 2026-12-22
 
 ### Added

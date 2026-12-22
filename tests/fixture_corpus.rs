@@ -106,6 +106,8 @@ fn fixture_corpus_scans_and_ports_with_full_accounting() {
                 copy_assets: true,
                 files_only: false,
                 resume: false,
+                exclude: Vec::new(),
+                warnings: Vec::new(),
                 limits: SafetyLimits {
                     dry_run: true,
                     ..SafetyLimits::default()
@@ -203,6 +205,8 @@ fn fixture_corpus_real_port_writes_nonempty_modules() {
             copy_assets: true,
             files_only: false,
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             limits: SafetyLimits::default(),
         },
         fw,

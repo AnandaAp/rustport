@@ -19,6 +19,10 @@ pub struct PortOptions {
     pub files_only: bool,
     /// Resume from an existing PORTING_STATE.json in the output directory.
     pub resume: bool,
+    /// Config exclude patterns (already applied by the scan).
+    pub exclude: Vec<String>,
+    /// Config warnings to surface in the report/state.
+    pub warnings: Vec<String>,
     pub limits: SafetyLimits,
 }
 
@@ -48,6 +52,20 @@ pub struct PortReport {
     pub retried: usize,
     /// Modules converted (or planned in dry-run) by this run.
     pub newly_converted: usize,
+    /// Config warnings (unknown keys/sections).
+    pub warnings: Vec<String>,
+    /// Copied assets with the modules/files that reference them.
+    pub assets: Vec<AssetMapping>,
+}
+
+/// One copied asset: source-relative path, generated target under
+/// `assets/`, and who references it (converted module paths and/or
+/// source stylesheet paths).
+#[derive(Debug, Clone)]
+pub struct AssetMapping {
+    pub source: String,
+    pub copied_to: String,
+    pub referenced_by: Vec<String>,
 }
 
 impl PortReport {
@@ -72,13 +90,16 @@ impl PortReport {
                 "  \"newly_converted\": {},\n",
                 "  \"written_files\": {},\n",
                 "  \"skipped_files\": {},\n",
-                "  \"skipped_with_reason\": [{}]\n",
+                "  \"skipped_with_reason\": [{}],\n",
+                "  \"excluded_files\": {},\n",
+                "  \"warnings\": {},\n",
+                "  \"assets\": [{}]\n",
                 "}}"
             ),
             self.dry_run,
             self.files_only,
             json::escape(&self.framework_id),
-            json::escape(&self.output_dir.display().to_string()),
+            json::escape(&crate::paths::normalize_display(&self.output_dir.display().to_string())),
             json::string_array(&self.scan.detected_stacks),
             self.converted_html_count,
             self.converted_jsx_count,
@@ -97,6 +118,18 @@ impl PortReport {
                     "{{\"path\": {}, \"reason\": {}}}",
                     json::escape(path),
                     json::escape(reason)
+                ))
+                .collect::<Vec<_>>()
+                .join(", "),
+            json::string_array(&self.scan.excluded_files),
+            json::string_array(&self.warnings),
+            self.assets
+                .iter()
+                .map(|a| format!(
+                    "{{\"source\": {}, \"copied_to\": {}, \"referenced_by\": {}}}",
+                    json::escape(&a.source),
+                    json::escape(&a.copied_to),
+                    json::string_array(&a.referenced_by)
                 ))
                 .collect::<Vec<_>>()
                 .join(", "),
@@ -139,6 +172,18 @@ impl PortReport {
                 out.push_str(&format!("  ~ {f}\n"));
             }
         }
+        for w in &self.warnings {
+            out.push_str(&format!("Warning        : {w}\n"));
+        }
+        if !self.scan.excluded_files.is_empty() {
+            out.push_str(&format!(
+                "Excluded       : {} file(s) by config\n",
+                self.scan.excluded_files.len()
+            ));
+            for f in &self.scan.excluded_files {
+                out.push_str(&format!("  - {f} (excluded_by_config)\n"));
+            }
+        }
         if !self.skipped_with_reason.is_empty() {
             out.push_str(&format!(
                 "Skipped (reason): {} file(s)\n",
@@ -161,6 +206,9 @@ struct PlannedModule {
     kind: ConvertKind,
     text: String,
     has_class: bool,
+    /// (original reference string, source-relative asset path) pairs
+    /// found in the source markup, for asset copying + rewriting.
+    asset_refs: Vec<(String, String)>,
 }
 
 /// A module that counts as converted (written/planned this run, or resumed).
@@ -191,7 +239,8 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
             "safety block: --resume cannot be combined with --files-only (no PORTING_STATE.json is written in files-only mode)",
         ));
     }
-    let scan = scanner::scan_project(&opts.source, &opts.limits)?;
+    opts.limits.validate()?;
+    let scan = scanner::scan_project_with_config(&opts.source, &opts.limits, &opts.exclude, &opts.warnings)?;
     let out_root = safety::validate_output_dir(&opts.output, &scan.root)?;
     // Resume state is parsed and validated before anything is written, so a
     // malformed or hostile state file fails cleanly (exit 2) and is never
@@ -220,7 +269,17 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
         already_done: 0,
         retried: 0,
         newly_converted: 0,
+        warnings: opts.warnings.clone(),
+        assets: Vec::new(),
     };
+    for excluded in &scan.excluded_files {
+        report
+            .skipped_with_reason
+            .push((excluded.clone(), "excluded_by_config".to_string()));
+    }
+    // One cumulative byte budget across converted sources and copied
+    // assets, matching the documented --max-bytes contract.
+    let mut byte_budget_used: u64 = 0;
 
     let pkg_name = safety::sanitize_ident(&scan.project_name);
     // Modules actually written (or planned in dry-run) by this run.
@@ -264,7 +323,6 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
     // 1. Convert HTML, JSX/TSX, and SFC files when the target framework uses HTML-like Rust macros.
     if fw.html_target != HtmlTarget::None {
         let mut used_mods: Vec<String> = Vec::new();
-        let mut converted_bytes: u64 = 0;
         let convert_list: Vec<(&String, ConvertKind)> = scan
             .html_files
             .iter()
@@ -327,7 +385,7 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
                 }
             };
             // Cumulative cap across all converted HTML/JSX sources, mirroring asset copying.
-            if converted_bytes.saturating_add(meta.len()) > opts.limits.max_bytes {
+            if byte_budget_used.saturating_add(meta.len()) > opts.limits.max_bytes {
                 report
                     .skipped_with_reason
                     .push((rel_html.clone(), "byte_cap_exceeded".to_string()));
@@ -343,10 +401,23 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
                 }
             };
             let mut source_bytes = Vec::new();
-            if std::io::Read::read_to_end(&mut src_file, &mut source_bytes).is_err() {
+            let remaining = opts.limits.max_bytes.saturating_sub(byte_budget_used);
+            if std::io::Read::read_to_end(
+                &mut std::io::Read::take(&mut src_file, remaining.saturating_add(1)),
+                &mut source_bytes,
+            )
+            .is_err()
+            {
                 report
                     .skipped_with_reason
                     .push((rel_html.clone(), "unreadable".to_string()));
+                continue;
+            }
+            if source_bytes.len() as u64 > remaining {
+                // File grew past the cap after the metadata check.
+                report
+                    .skipped_with_reason
+                    .push((rel_html.clone(), "byte_cap_exceeded".to_string()));
                 continue;
             }
             let source_text = match String::from_utf8(source_bytes) {
@@ -377,14 +448,16 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
                     sfc_convert::convert_sfc(&source_text, format, fw.html_target, &component_name)
                 }
             };
+            let asset_refs = extract_asset_refs(&source_text, rel_html, &scan);
             planned_modules.push(PlannedModule {
                 mod_name,
                 rel_source: rel_html.clone(),
                 kind,
                 text: converted,
                 has_class: source_has_class(&source_text),
+                asset_refs,
             });
-            converted_bytes = converted_bytes.saturating_add(meta.len());
+            byte_budget_used = byte_budget_used.saturating_add(meta.len());
         }
 
     }
@@ -409,6 +482,7 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
             planned_modules,
             true,
             &styles,
+            &[],
             &opts.limits,
             &mut report,
             &mut converted_mods,
@@ -458,14 +532,60 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
         &mut report,
     )?;
 
-    // 3. Optionally copy CSS and static assets safely (streaming via fs::copy, zero read on dry-run/skip).
+    // 3. Asset pipeline: copy CSS + static assets (referenced ones and
+    // unreferenced public assets alike) under assets/ with relative
+    // structure preserved, portable sanitized names, and
+    // case-insensitive collision deduplication. References from
+    // converted modules and stylesheets are recorded for
+    // PORTING_STATE and rewritten in generated code where the
+    // reference is a simple string match.
+    let mut asset_rewrites: Vec<(String, String)> = Vec::new();
     if opts.copy_assets {
-        let mut copy_list: Vec<(&String, bool)> =
-            Vec::with_capacity(scan.css_files.len() + scan.asset_files.len());
-        copy_list.extend(scan.css_files.iter().map(|f| (f, true)));
-        copy_list.extend(scan.asset_files.iter().map(|f| (f, false)));
-        let mut copied_bytes: u64 = 0;
-        for (rel, is_css) in copy_list {
+        // referenced_by: asset source rel -> referrers
+        let mut referenced_by: Vec<(String, Vec<String>)> = Vec::new();
+        let mut note_ref = |asset: &str, referrer: String| {
+            if let Some((_, list)) = referenced_by.iter_mut().find(|(a, _)| a == asset) {
+                if !list.contains(&referrer) {
+                    list.push(referrer);
+                }
+            } else {
+                referenced_by.push((asset.to_string(), vec![referrer]));
+            }
+        };
+        for module in &planned_modules {
+            for (_, asset) in &module.asset_refs {
+                note_ref(asset, format!("src/converted/{}.rs", module.mod_name));
+            }
+        }
+        // Stylesheet references (fonts/images via url(...) or strings).
+        for css_rel in &scan.css_files {
+            if let Some(text) = read_text_capped(&scan.root.join(css_rel), 1024 * 1024) {
+                for (_, asset) in extract_asset_refs(&text, css_rel, &scan) {
+                    note_ref(&asset, css_rel.clone());
+                }
+            }
+        }
+        // Copy list: css + assets + referenced files in other buckets
+        // (e.g. a referenced data file), sorted for determinism.
+        let mut copy_sources: Vec<String> = Vec::new();
+        for rel in scan.css_files.iter().chain(scan.asset_files.iter()) {
+            if !copy_sources.contains(rel) {
+                copy_sources.push(rel.clone());
+            }
+        }
+        for (asset, _) in &referenced_by {
+            if !copy_sources.contains(asset) {
+                copy_sources.push(asset.clone());
+            }
+        }
+        copy_sources.sort();
+        let targets: Vec<String> = copy_sources
+            .iter()
+            .map(|rel| format!("assets/{}", crate::paths::sanitize_rel_path(rel)))
+            .collect();
+        let targets = crate::paths::dedupe_case_insensitive(&targets);
+        for (rel, target) in copy_sources.iter().zip(targets.iter()) {
+            let is_css = scan.css_files.contains(rel);
             let src_path = scan.root.join(rel);
             let meta = match fs::symlink_metadata(&src_path) {
                 Ok(m) if !m.file_type().is_symlink() && m.is_file() => m,
@@ -476,35 +596,67 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
                     continue;
                 }
             };
-            if copied_bytes.saturating_add(meta.len()) > opts.limits.max_bytes {
+            if byte_budget_used.saturating_add(meta.len()) > opts.limits.max_bytes {
                 report
                     .skipped_with_reason
                     .push((rel.clone(), "byte_cap_exceeded".to_string()));
                 continue;
             }
-            let rel_target = PathBuf::from("assets").join(rel);
-            let copied =
-                copy_asset_guarded(&out_root, &src_path, &rel_target, &opts.limits, &mut report)?;
-            if copied {
-                copied_bytes = copied_bytes.saturating_add(meta.len());
-                report.copied_assets_count += 1;
+            let rel_target = PathBuf::from(target);
+            let remaining = opts.limits.max_bytes.saturating_sub(byte_budget_used);
+            let outcome = copy_asset_guarded(
+                &out_root,
+                &src_path,
+                &rel_target,
+                remaining,
+                &opts.limits,
+                &mut report,
+            )?;
+            match outcome {
+                CopyOutcome::Copied(bytes) => {
+                    byte_budget_used = byte_budget_used.saturating_add(bytes);
+                    report.copied_assets_count += 1;
+                }
+                CopyOutcome::AlreadyExists => {}
+                CopyOutcome::ByteCapExceeded => {
+                    report
+                        .skipped_with_reason
+                        .push((rel.clone(), "byte_cap_exceeded".to_string()));
+                    continue;
+                }
             }
-            // Record copied (or already-present) stylesheets for the
-            // PORTING_STATE styles mapping and module headers.
-            if is_css
-                && (copied
-                    || report
-                        .skipped_files
-                        .iter()
-                        .any(|f| f == &safety::rel_display(&rel_target)))
-            {
+            let referrers = referenced_by
+                .iter()
+                .find(|(a, _)| a == rel)
+                .map(|(_, list)| list.clone())
+                .unwrap_or_default();
+            report.assets.push(AssetMapping {
+                source: rel.clone(),
+                copied_to: target.clone(),
+                referenced_by: referrers,
+            });
+            if is_css {
                 styles.push(StyleMapping {
                     source: rel.clone(),
-                    copied_to: safety::rel_display(&rel_target),
+                    copied_to: target.clone(),
                     used_by: Vec::new(),
                 });
             }
         }
+        // Rewrite map for generated code: original reference string ->
+        // copied asset path, only for assets actually copied/planned.
+        for module in &planned_modules {
+            for (original, asset) in &module.asset_refs {
+                if let Some(mapping) = report.assets.iter().find(|a| &a.source == asset) {
+                    let pair = (original.clone(), mapping.copied_to.clone());
+                    if !asset_rewrites.contains(&pair) {
+                        asset_rewrites.push(pair);
+                    }
+                }
+            }
+        }
+        // Longest originals first so a short prefix cannot shadow.
+        asset_rewrites.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
     }
 
     if !opts.copy_assets {
@@ -522,6 +674,7 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
         planned_modules,
         false,
         &styles,
+        &asset_rewrites,
         &opts.limits,
         &mut report,
         &mut converted_mods,
@@ -529,6 +682,16 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
         &mut module_sources,
         &mut module_infos,
     )?;
+    // Referenced-by honesty: a module that turned out pre-existing was
+    // not rewritten, so it is not claimed as a referrer.
+    for asset in &mut report.assets {
+        asset.referenced_by.retain(|referrer| {
+            !referrer.starts_with("src/converted/")
+                || converted_mods
+                    .iter()
+                    .any(|m| referrer == &format!("src/converted/{m}.rs"))
+        });
+    }
     let all_mods: Vec<&String> = converted_mods.iter().chain(preexisting_mods.iter()).collect();
     if !all_mods.is_empty() {
         let mut mod_rs = String::from("// Auto-generated converted HTML/JSX/SFC modules.\n");
@@ -565,10 +728,12 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
             "  \"sfc_files\": {},\n",
             "  \"css_files\": {},\n",
             "  \"asset_files\": {},\n",
-            "  \"code_files_pending_port\": {}\n",
+            "  \"code_files_pending_port\": {},\n",
+            "  \"excluded_files\": {},\n",
+            "  \"warnings\": {}\n",
             "}}\n"
         ),
-        json::escape(&scan.root.display().to_string()),
+        json::escape(&crate::paths::normalize_display(&scan.root.display().to_string())),
         fw.to_json(),
         json::string_array(&scan.detected_stacks),
         json::string_array(&scan.html_files),
@@ -577,6 +742,8 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
         json::string_array(&scan.css_files),
         json::string_array(&scan.asset_files),
         json::string_array(&scan.code_files),
+        json::string_array(&scan.excluded_files),
+        json::string_array(&report.warnings),
     );
     write_guarded(
         &out_root,
@@ -650,12 +817,171 @@ fn style_applies(css_source: &str, module_source: &str) -> bool {
     module_dir == css_dir || module_dir.starts_with(&format!("{css_dir}/"))
 }
 
+
+/// Read a source text file with a hard cap (nofollow); None on any
+/// failure. Used for stylesheet reference scanning.
+fn read_text_capped(path: &Path, cap: u64) -> Option<String> {
+    let mut file = safety::open_file_nofollow(path).ok()?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(&mut file, cap + 1), &mut bytes).ok()?;
+    if bytes.len() as u64 > cap {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+const ASSET_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "svg", "webp", "avif", "ico", "woff", "woff2",
+    "ttf", "otf", "eot", "mp4", "webm", "mov", "m4v", "mp3", "wav", "ogg",
+    "oga", "flac", "pdf", "css",
+];
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && (bytes[i + 1] as char).is_ascii_hexdigit()
+            && (bytes[i + 2] as char).is_ascii_hexdigit()
+        {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("0");
+            out.push(u8::from_str_radix(hex, 16).unwrap_or(b'%'));
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Resolve a reference string to a source-relative asset path, or None.
+/// Handles root-relative (`/logo.png`, also via `public/`), relative
+/// (`./`, `../` staying inside the root), query/fragment suffixes, and
+/// percent-encoding. External/data/blob references are ignored.
+fn resolve_asset_ref(reference: &str, from_rel: &str, scan: &ProjectScan) -> Option<String> {
+    let clean = reference.split(['?', '#']).next().unwrap_or("");
+    if clean.is_empty()
+        || clean.contains("://")
+        || clean.starts_with("data:")
+        || clean.starts_with("blob:")
+        || clean.starts_with("mailto:")
+        || clean.starts_with("//")
+    {
+        return None;
+    }
+    let decoded = percent_decode(clean);
+    let ext = decoded
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !ASSET_EXTS.contains(&ext.as_str()) {
+        return None;
+    }
+    let known = |rel: &str| {
+        scan.asset_files.iter().any(|f| f == rel)
+            || scan.css_files.iter().any(|f| f == rel)
+            || scan.other_files.iter().any(|f| f == rel)
+    };
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(root_rel) = decoded.strip_prefix('/') {
+        candidates.push(root_rel.to_string());
+        candidates.push(format!("public/{root_rel}"));
+    } else {
+        // Lexically resolve against the referencing file's directory.
+        let mut parts: Vec<&str> = dir_of(from_rel)
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
+        let mut escaped = false;
+        for seg in decoded.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    if parts.pop().is_none() {
+                        escaped = true;
+                        break;
+                    }
+                }
+                s => parts.push(s),
+            }
+        }
+        if escaped {
+            return None;
+        }
+        candidates.push(parts.join("/"));
+        candidates.push(decoded.trim_start_matches("./").to_string());
+    }
+    candidates.into_iter().find(|c| known(c))
+}
+
+/// Extract asset references from source text: quoted strings and CSS
+/// `url(...)` values that resolve to known asset/css/other files.
+/// Returns (original reference, source-relative asset path) pairs.
+fn extract_asset_refs(text: &str, from_rel: &str, scan: &ProjectScan) -> Vec<(String, String)> {
+    let mut refs: Vec<(String, String)> = Vec::new();
+    let mut consider = |candidate: &str| {
+        let candidate = candidate.trim();
+        if candidate.is_empty() || candidate.len() > 512 {
+            return;
+        }
+        if let Some(asset) = resolve_asset_ref(candidate, from_rel, scan) {
+            let pair = (candidate.to_string(), asset);
+            if !refs.contains(&pair) {
+                refs.push(pair);
+            }
+        }
+    };
+    // Quoted strings.
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' || c == '\'' || c == '`' {
+            let mut j = i + 1;
+            let mut value = String::new();
+            while j < chars.len() && chars[j] != c && value.len() <= 512 {
+                if chars[j] == '\\' && j + 1 < chars.len() {
+                    j += 1;
+                }
+                value.push(chars[j]);
+                j += 1;
+            }
+            if j < chars.len() {
+                consider(&value);
+            }
+            i = j + 1;
+        } else {
+            i += 1;
+        }
+    }
+    // CSS url(...) unquoted values.
+    let lower = text.to_ascii_lowercase();
+    let mut search_from = 0;
+    while let Some(pos) = lower[search_from..].find("url(") {
+        let start = search_from + pos + 4;
+        if let Some(end_rel) = text[start..].find(')') {
+            let raw = text[start..start + end_rel].trim().trim_matches(['"', '\'']);
+            consider(raw);
+            search_from = start + end_rel + 1;
+        } else {
+            break;
+        }
+    }
+    refs.truncate(512);
+    refs
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_planned_modules(
     out_root: &Path,
     planned: Vec<PlannedModule>,
     files_only: bool,
     styles: &[StyleMapping],
+    asset_rewrites: &[(String, String)],
     limits: &SafetyLimits,
     report: &mut PortReport,
     converted_mods: &mut Vec<String>,
@@ -680,7 +1006,13 @@ fn write_planned_modules(
                 }
             }
         }
-        text.push_str(&module.text);
+        let mut body = module.text.clone();
+        for (original, copied_to) in asset_rewrites {
+            if body.contains(original.as_str()) {
+                body = body.replace(original.as_str(), copied_to);
+            }
+        }
+        text.push_str(&body);
         if write_guarded(out_root, &rel_target, text.as_bytes(), limits, report)? {
             match module.kind {
                 ConvertKind::Html => report.converted_html_count += 1,
@@ -709,13 +1041,23 @@ fn write_planned_modules(
     Ok(())
 }
 
+enum CopyOutcome {
+    Copied(u64),
+    AlreadyExists,
+    ByteCapExceeded,
+}
+
+/// Copy one asset with a hard byte cap enforced during the copy, so a
+/// file that grows after its metadata check cannot exceed the budget.
+/// An over-cap partial copy is removed and reported, never kept.
 fn copy_asset_guarded(
     out_root: &Path,
     src_path: &Path,
     rel: &Path,
+    max_bytes: u64,
     limits: &SafetyLimits,
     report: &mut PortReport,
-) -> Result<bool, SafetyError> {
+) -> Result<CopyOutcome, SafetyError> {
     let target = safety::safe_join(out_root, rel)?;
     safety::ensure_no_symlink_components(out_root, rel)?;
     let rel_str = safety::rel_display(rel);
@@ -723,10 +1065,12 @@ fn copy_asset_guarded(
     if limits.dry_run {
         if fs::symlink_metadata(&target).is_ok() && !limits.allow_overwrite {
             report.skipped_files.push(rel_str);
-            return Ok(false);
+            return Ok(CopyOutcome::AlreadyExists);
         }
         report.written_files.push(rel_str);
-        return Ok(true);
+        return Ok(CopyOutcome::Copied(
+            fs::symlink_metadata(src_path).map(|m| m.len()).unwrap_or(0),
+        ));
     }
 
     let mut src_file = safety::open_file_nofollow(src_path)?;
@@ -740,17 +1084,26 @@ fn copy_asset_guarded(
     let Some(mut dst_file) = safety::open_write_nofollow(&safe_target, limits.allow_overwrite)?
     else {
         report.skipped_files.push(rel_str);
-        return Ok(false);
+        return Ok(CopyOutcome::AlreadyExists);
     };
-    std::io::copy(&mut src_file, &mut dst_file).map_err(|e| {
+    let copied = std::io::copy(
+        &mut std::io::Read::take(&mut src_file, max_bytes.saturating_add(1)),
+        &mut dst_file,
+    )
+    .map_err(|e| {
         SafetyError::runtime(format!(
             "cannot copy asset ({} -> {}): {e}",
             src_path.display(),
             safe_target.display()
         ))
     })?;
+    drop(dst_file);
+    if copied > max_bytes {
+        let _ = fs::remove_file(&safe_target);
+        return Ok(CopyOutcome::ByteCapExceeded);
+    }
     report.written_files.push(rel_str);
-    Ok(true)
+    Ok(CopyOutcome::Copied(copied))
 }
 
 fn write_guarded(
@@ -915,19 +1268,22 @@ fn state_err(msg: &str) -> SafetyError {
 }
 
 fn parse_resume_state(text: &str, framework_id: &str) -> Result<ResumeState, SafetyError> {
-    let value = JsonParser::parse(text).map_err(|e| state_err(&e))?;
+    // Shared hardened JSON parser: bounded depth/nodes, duplicate keys
+    // rejected, strict numbers. (A second hand-rolled parser here was
+    // removed in the beta03 security audit.)
+    let value = json::parse(text).map_err(|e| state_err(&e))?;
     let obj = match &value {
-        Json::Obj(entries) => entries,
+        json::Value::Object(entries) => entries,
         _ => return Err(state_err("top level must be an object")),
     };
     let get = |key: &str| obj.iter().find(|(k, _)| k == key).map(|(_, v)| v);
     match get("schema_version") {
-        Some(Json::Num(n)) if *n == 1.0 => {}
+        Some(json::Value::Number(n)) if *n == 1.0 => {}
         _ => return Err(state_err("schema_version must be 1")),
     }
     match get("framework") {
-        Some(Json::Str(fw)) if fw == framework_id => {}
-        Some(Json::Str(fw)) => {
+        Some(json::Value::String(fw)) if fw == framework_id => {}
+        Some(json::Value::String(fw)) => {
             return Err(state_err(&format!(
                 "framework '{fw}' does not match requested '{framework_id}'"
             )));
@@ -937,13 +1293,18 @@ fn parse_resume_state(text: &str, framework_id: &str) -> Result<ResumeState, Saf
     let string_list = |key: &str| -> Result<Vec<String>, SafetyError> {
         match get(key) {
             None => Ok(Vec::new()),
-            Some(Json::Arr(items)) => items
-                .iter()
-                .map(|item| match item {
-                    Json::Str(s) => Ok(s.clone()),
-                    _ => Err(state_err(&format!("{key} must contain only strings"))),
-                })
-                .collect(),
+            Some(json::Value::Array(items)) => {
+                if items.len() > 100_000 {
+                    return Err(state_err(&format!("{key} has too many entries")));
+                }
+                items
+                    .iter()
+                    .map(|item| match item {
+                        json::Value::String(s) => Ok(s.clone()),
+                        _ => Err(state_err(&format!("{key} must contain only strings"))),
+                    })
+                    .collect()
+            }
             Some(_) => Err(state_err(&format!("{key} must be an array"))),
         }
     };
@@ -954,19 +1315,21 @@ fn parse_resume_state(text: &str, framework_id: &str) -> Result<ResumeState, Saf
             return Err(state_err(&format!("unsafe module path '{module}'")));
         }
     }
+    let field_str = |item: &json::Value, key: &str| -> Option<String> {
+        item.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+    };
     let mut module_sources = Vec::new();
-    if let Some(Json::Arr(items)) = get("module_sources") {
+    if let Some(json::Value::Array(items)) = get("module_sources") {
+        if items.len() > 100_000 {
+            return Err(state_err("module_sources has too many entries"));
+        }
         for item in items {
-            let Json::Obj(entries) = item else {
+            if !matches!(item, json::Value::Object(_)) {
                 return Err(state_err("module_sources entries must be objects"));
-            };
-            let field = |key: &str| {
-                entries.iter().find(|(k, _)| k == key).and_then(|(_, v)| match v {
-                    Json::Str(s) => Some(s.clone()),
-                    _ => None,
-                })
-            };
-            let (Some(module), Some(source)) = (field("module"), field("source")) else {
+            }
+            let (Some(module), Some(source)) =
+                (field_str(item, "module"), field_str(item, "source"))
+            else {
                 return Err(state_err("module_sources entries need module and source strings"));
             };
             if !is_safe_module_path(&module) || !is_safe_rel_path(&source) {
@@ -975,25 +1338,42 @@ fn parse_resume_state(text: &str, framework_id: &str) -> Result<ResumeState, Saf
             module_sources.push((module, source));
         }
     }
-    let mut skipped_paths = Vec::new();
-    if let Some(Json::Arr(items)) = get("pending") {
+    // Validate assets entries when present (forward compatibility):
+    // copied_to must stay under assets/ with portable components.
+    if let Some(json::Value::Array(items)) = get("assets") {
+        if items.len() > 100_000 {
+            return Err(state_err("assets has too many entries"));
+        }
         for item in items {
-            let Json::Obj(entries) = item else {
+            let (Some(source), Some(copied_to)) =
+                (field_str(item, "source"), field_str(item, "copied_to"))
+            else {
+                return Err(state_err("assets entries need source and copied_to strings"));
+            };
+            if !is_safe_rel_path(&source)
+                || !copied_to.starts_with("assets/")
+                || !is_safe_rel_path(&copied_to)
+            {
+                return Err(state_err("unsafe path in assets"));
+            }
+        }
+    }
+    let mut skipped_paths = Vec::new();
+    if let Some(json::Value::Array(items)) = get("pending") {
+        if items.len() > 100_000 {
+            return Err(state_err("pending has too many entries"));
+        }
+        for item in items {
+            if !matches!(item, json::Value::Object(_)) {
                 return Err(state_err("pending entries must be objects"));
-            };
-            let field = |key: &str| {
-                entries.iter().find(|(k, _)| k == key).and_then(|(_, v)| match v {
-                    Json::Str(s) => Some(s.clone()),
-                    _ => None,
-                })
-            };
-            let Some(path) = field("path") else {
+            }
+            let Some(path) = field_str(item, "path") else {
                 return Err(state_err("pending entries need a path string"));
             };
             if !is_safe_rel_path(&path) {
                 return Err(state_err(&format!("unsafe pending path '{path}'")));
             }
-            if field("status").as_deref() == Some("skipped") {
+            if field_str(item, "status").as_deref() == Some("skipped") {
                 skipped_paths.push(path);
             }
         }
@@ -1018,194 +1398,26 @@ fn is_safe_module_path(path: &str) -> bool {
         && stem
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !crate::paths::is_windows_reserved(stem)
 }
 
-/// Relative source paths in state: no absolute paths, no `..` segments,
-/// no drive prefixes, no NUL. Backslashes are ordinary filename characters
-/// on Unix and are left alone.
+/// Relative paths in state: no absolute/drive/UNC paths, no `..`
+/// segment under either separator, no empty segments, no control
+/// characters. A single backslash inside a Unix filename segment
+/// (e.g. `back\slash.html`) stays legal; `..\evil` does not.
 fn is_safe_rel_path(path: &str) -> bool {
-    if path.is_empty() || path.starts_with('/') || path.starts_with('\\') || path.contains('\0') {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.starts_with('\\')
+        || path.chars().any(|c| c.is_control())
+        || safety::has_windows_drive_or_unc(path)
+    {
         return false;
     }
-    let bytes = path.as_bytes();
-    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
-        return false;
-    }
-    !path.split('/').any(|seg| seg == ".." || seg.is_empty())
-}
-
-/// Minimal JSON value parser for our own state schema (std-only).
-#[derive(Debug)]
-enum Json {
-    Null,
-    Bool,
-    Num(f64),
-    Str(String),
-    Arr(Vec<Json>),
-    Obj(Vec<(String, Json)>),
-}
-
-struct JsonParser {
-    chars: Vec<char>,
-    pos: usize,
-}
-
-impl JsonParser {
-    fn parse(text: &str) -> Result<Json, String> {
-        let mut parser = JsonParser {
-            chars: text.chars().collect(),
-            pos: 0,
-        };
-        let value = parser.value(0)?;
-        parser.skip_ws();
-        if parser.pos != parser.chars.len() {
-            return Err("trailing data after JSON value".to_string());
-        }
-        Ok(value)
-    }
-
-    fn skip_ws(&mut self) {
-        while self.chars.get(self.pos).is_some_and(|c| c.is_whitespace()) {
-            self.pos += 1;
-        }
-    }
-
-    fn peek(&self) -> Option<char> {
-        self.chars.get(self.pos).copied()
-    }
-
-    fn value(&mut self, depth: usize) -> Result<Json, String> {
-        if depth > 64 {
-            return Err("JSON nesting too deep".to_string());
-        }
-        self.skip_ws();
-        match self.peek() {
-            Some('{') => {
-                self.pos += 1;
-                let mut entries = Vec::new();
-                self.skip_ws();
-                if self.peek() == Some('}') {
-                    self.pos += 1;
-                    return Ok(Json::Obj(entries));
-                }
-                loop {
-                    self.skip_ws();
-                    let key = self.string()?;
-                    self.skip_ws();
-                    if self.peek() != Some(':') {
-                        return Err("expected ':' in object".to_string());
-                    }
-                    self.pos += 1;
-                    let val = self.value(depth + 1)?;
-                    entries.push((key, val));
-                    self.skip_ws();
-                    match self.peek() {
-                        Some(',') => self.pos += 1,
-                        Some('}') => {
-                            self.pos += 1;
-                            return Ok(Json::Obj(entries));
-                        }
-                        _ => return Err("expected ',' or '}' in object".to_string()),
-                    }
-                }
-            }
-            Some('[') => {
-                self.pos += 1;
-                let mut items = Vec::new();
-                self.skip_ws();
-                if self.peek() == Some(']') {
-                    self.pos += 1;
-                    return Ok(Json::Arr(items));
-                }
-                loop {
-                    items.push(self.value(depth + 1)?);
-                    self.skip_ws();
-                    match self.peek() {
-                        Some(',') => self.pos += 1,
-                        Some(']') => {
-                            self.pos += 1;
-                            return Ok(Json::Arr(items));
-                        }
-                        _ => return Err("expected ',' or ']' in array".to_string()),
-                    }
-                }
-            }
-            Some('"') => Ok(Json::Str(self.string()?)),
-            Some('t') => self.literal("true", Json::Bool),
-            Some('f') => self.literal("false", Json::Bool),
-            Some('n') => self.literal("null", Json::Null),
-            Some(c) if c == '-' || c.is_ascii_digit() => self.number(),
-            _ => Err("unexpected character in JSON".to_string()),
-        }
-    }
-
-    fn literal(&mut self, word: &str, value: Json) -> Result<Json, String> {
-        for expected in word.chars() {
-            if self.peek() != Some(expected) {
-                return Err(format!("invalid literal, expected {word}"));
-            }
-            self.pos += 1;
-        }
-        Ok(value)
-    }
-
-    fn number(&mut self) -> Result<Json, String> {
-        let start = self.pos;
-        while self
-            .peek()
-            .is_some_and(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E'))
-        {
-            self.pos += 1;
-        }
-        let raw: String = self.chars[start..self.pos].iter().collect();
-        raw.parse::<f64>()
-            .map(Json::Num)
-            .map_err(|_| format!("invalid number '{raw}'"))
-    }
-
-    fn string(&mut self) -> Result<String, String> {
-        if self.peek() != Some('"') {
-            return Err("expected string".to_string());
-        }
-        self.pos += 1;
-        let mut out = String::new();
-        loop {
-            match self.peek() {
-                None => return Err("unterminated string".to_string()),
-                Some('"') => {
-                    self.pos += 1;
-                    return Ok(out);
-                }
-                Some('\\') => {
-                    self.pos += 1;
-                    match self.peek() {
-                        Some('n') => out.push('\n'),
-                        Some('t') => out.push('\t'),
-                        Some('r') => out.push('\r'),
-                        Some('b') => out.push('\u{0008}'),
-                        Some('f') => out.push('\u{000c}'),
-                        Some('u') => {
-                            let hex: String =
-                                self.chars.iter().skip(self.pos + 1).take(4).collect();
-                            let code = u32::from_str_radix(&hex, 16)
-                                .map_err(|_| "invalid \\u escape".to_string())?;
-                            self.pos += 4;
-                            // Lone surrogates degrade to U+FFFD; our state
-                            // paths never contain them.
-                            out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
-                        }
-                        Some(c) => out.push(c),
-                        None => return Err("unterminated escape".to_string()),
-                    }
-                    self.pos += 1;
-                }
-                Some(c) => {
-                    out.push(c);
-                    self.pos += 1;
-                }
-            }
-        }
-    }
+    !path
+        .split(['/', '\\'])
+        .any(|seg| seg == ".." || seg.is_empty())
+        && !path.split('/').any(|seg| seg.is_empty())
 }
 
 fn build_porting_state(
@@ -1268,6 +1480,8 @@ fn build_porting_state(
             "  \"preexisting_modules\": {},\n",
             "  \"module_sources\": [{}],\n",
             "  \"styles\": [{}],\n",
+            "  \"assets\": [{}],\n",
+            "  \"warnings\": {},\n",
             "  \"pending\": [{}]\n",
             "}}\n"
         ),
@@ -1294,6 +1508,18 @@ fn build_porting_state(
             ))
             .collect::<Vec<_>>()
             .join(", "),
+        report
+            .assets
+            .iter()
+            .map(|a| format!(
+                "{{\"source\": {}, \"copied_to\": {}, \"referenced_by\": {}}}",
+                json::escape(&a.source),
+                json::escape(&a.copied_to),
+                json::string_array(&a.referenced_by)
+            ))
+            .collect::<Vec<_>>()
+            .join(", "),
+        json::string_array(&report.warnings),
         pending.join(", ")
     )
 }
@@ -1310,7 +1536,7 @@ fn build_porting_plan(
     md.push_str(&format!("# Porting Plan: {} -> {}\n\n", scan.project_name, fw.name));
     md.push_str(&format!("- **Source (read-only):** `{}`\n", scan.root.display()));
     md.push_str(&format!("- **Detected stack:** {}\n", scan.detected_stacks.join(", ")));
-    md.push_str(&format!("- **Target framework:** **{}** (`{}`) — {}\n", fw.name, fw.id, fw.category));
+    md.push_str(&format!("- **Target framework:** **{}** (`{}`) -> {}\n", fw.name, fw.id, fw.category));
     md.push_str(&format!("- **Targets:** {}\n\n", fw.targets.join(", ")));
 
     md.push_str("## Plus\n");
@@ -1324,7 +1550,7 @@ fn build_porting_plan(
 
     md.push_str("\n## Converted HTML/JSX/SFC Modules\n");
     if converted_mods.is_empty() {
-        md.push_str("- _(none — convert/design UI manually for this framework)_\n");
+        md.push_str("- _(none -> convert/design UI manually for this framework)_\n");
     } else {
         for m in converted_mods {
             md.push_str(&format!("- `src/converted/{m}.rs`\n"));
@@ -1367,6 +1593,27 @@ fn build_porting_plan(
                 ));
             }
         }
+    }
+
+    if !report.assets.is_empty() {
+        md.push_str("\n## Assets\n");
+        for asset in &report.assets {
+            if asset.referenced_by.is_empty() {
+                md.push_str(&format!("- `{}` -> `{}` (unreferenced)\n", asset.source, asset.copied_to));
+            } else {
+                let users: Vec<String> =
+                    asset.referenced_by.iter().map(|m| format!("`{m}`")).collect();
+                md.push_str(&format!(
+                    "- `{}` -> `{}` (referenced by: {})\n",
+                    asset.source,
+                    asset.copied_to,
+                    users.join(", ")
+                ));
+            }
+        }
+    }
+    for w in &report.warnings {
+        md.push_str(&format!("\n> Warning: {w}\n"));
     }
 
     md.push_str("\n## Source Files Pending Manual / Agent-Assisted Porting\n");
@@ -1433,6 +1680,8 @@ mod tests {
             copy_assets: true,
             files_only: false,
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             limits: SafetyLimits {
                 max_files: 100,
                 max_bytes: 15,
@@ -1464,6 +1713,8 @@ mod tests {
             copy_assets: true,
             files_only: false,
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             limits: SafetyLimits {
                 dry_run: true,
                 ..SafetyLimits::default()
@@ -1493,6 +1744,8 @@ mod tests {
             copy_assets: false,
             files_only: false,
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             limits: SafetyLimits {
                 dry_run: true,
                 ..SafetyLimits::default()
@@ -1534,6 +1787,8 @@ mod tests {
             copy_assets: false,
             files_only: false,
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             limits: SafetyLimits {
                 max_bytes: page.len() as u64,
                 ..SafetyLimits::default()
@@ -1564,6 +1819,8 @@ mod tests {
             copy_assets: false,
             files_only: false,
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             limits: SafetyLimits::default(),
         };
         let report = run_port(&opts, fw).unwrap();
@@ -1588,6 +1845,8 @@ mod tests {
             copy_assets: false,
             files_only: false,
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             limits: SafetyLimits {
                 max_files: 1,
                 ..SafetyLimits::default()
@@ -1614,6 +1873,8 @@ mod tests {
             copy_assets: false,
             files_only: false,
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             limits: SafetyLimits::default(),
         };
         let report = run_port(&opts, fw).unwrap();
@@ -1648,6 +1909,8 @@ mod tests {
             copy_assets: false,
             files_only: false,
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             limits: SafetyLimits::default(),
         };
         run_port(&opts, fw).unwrap();
@@ -1678,6 +1941,8 @@ mod tests {
             copy_assets: false,
             files_only: false,
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             limits: SafetyLimits::default(),
         };
         let report = run_port(&opts, fw).unwrap();
@@ -1706,6 +1971,8 @@ mod tests {
             copy_assets: false,
             files_only: false,
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             limits: SafetyLimits::default(),
         };
         let report = run_port(&opts, fw).unwrap();
@@ -1740,6 +2007,8 @@ mod tests {
             copy_assets: false,
             files_only: false,
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             limits: SafetyLimits::default(),
         };
         let report = run_port(&opts, fw).unwrap();
@@ -1762,6 +2031,8 @@ mod tests {
             copy_assets: false,
             files_only: false,
             resume: true,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             limits,
         }
     }
@@ -1776,6 +2047,8 @@ mod tests {
         let fw = frameworks::find("dioxus").unwrap();
         let first = PortOptions {
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             ..resume_opts(src.clone(), out.clone(), SafetyLimits::default())
         };
         run_port(&first, fw).unwrap();
@@ -1816,6 +2089,8 @@ mod tests {
         let fw = frameworks::find("dioxus").unwrap();
         let first = PortOptions {
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             ..resume_opts(
                 src.clone(),
                 out.clone(),
@@ -1909,6 +2184,8 @@ mod tests {
         let fw = frameworks::find("dioxus").unwrap();
         let first = PortOptions {
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             ..resume_opts(src.clone(), out.clone(), SafetyLimits::default())
         };
         run_port(&first, fw).unwrap();
@@ -1963,6 +2240,8 @@ mod tests {
             copy_assets: true,
             files_only: false,
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             limits: SafetyLimits::default(),
         };
         let report = run_port(&opts, fw).unwrap();
@@ -2013,6 +2292,8 @@ mod tests {
             copy_assets: true,
             files_only: false,
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             limits: SafetyLimits::default(),
         };
         run_port(&opts, fw).unwrap();
@@ -2040,6 +2321,8 @@ mod tests {
             copy_assets: false,
             files_only: false,
             resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
             limits: SafetyLimits::default(),
         };
         let report = run_port(&opts, fw).unwrap();
@@ -2056,5 +2339,139 @@ mod tests {
         let module = fs::read_to_string(out.join("src/converted/index.rs")).unwrap();
         assert!(!module.contains("Stylesheet:"), "{module}");
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn asset_pipeline_copies_referenced_and_public_with_rewrites() {
+        let base = test_dir("asset_pipeline");
+        let src = base.join("src");
+        let out = base.join("out");
+        fs::create_dir_all(src.join("src/assets")).unwrap();
+        fs::create_dir_all(src.join("public")).unwrap();
+        fs::create_dir_all(src.join("src/fonts")).unwrap();
+        fs::write(
+            src.join("src/App.tsx"),
+            "export default function App() { return <main><img src=\"/logo.png\" /><img src=\"./assets/hero image.png\" /></main>; }",
+        )
+        .unwrap();
+        fs::write(src.join("src/style.css"), "@font-face { src: url(./fonts/main.woff2); } body { color: red; }").unwrap();
+        fs::write(src.join("public/logo.png"), b"logo").unwrap();
+        fs::write(src.join("public/unused.txt"), b"unused").unwrap();
+        fs::write(src.join("src/assets/hero image.png"), b"hero").unwrap();
+        fs::write(src.join("src/fonts/main.woff2"), b"font").unwrap();
+        let fw = frameworks::find("dioxus").unwrap();
+        let opts = PortOptions {
+            source: src,
+            output: out.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
+            limits: SafetyLimits::default(),
+        };
+        let report = run_port(&opts, fw).unwrap();
+        // Relative structure preserved under assets/.
+        assert!(out.join("assets/public/logo.png").is_file());
+        assert!(out.join("assets/public/unused.txt").is_file(), "unreferenced public asset copied");
+        assert!(out.join("assets/src/fonts/main.woff2").is_file());
+        assert!(out.join("assets/src/style.css").is_file());
+        // Reference rewritten in generated code (simple string match).
+        let module = fs::read_to_string(out.join("src/converted/app.rs")).unwrap();
+        assert!(module.contains("assets/public/logo.png"), "{module}");
+        assert!(!module.contains("\"/logo.png\""), "{module}");
+        // State records assets with referenced_by.
+        let state = fs::read_to_string(out.join("PORTING_STATE.json")).unwrap();
+        assert!(state.contains("\"assets\""), "{state}");
+        assert!(state.contains("src/converted/app.rs"), "{state}");
+        let logo = report.assets.iter().find(|a| a.source == "public/logo.png").unwrap();
+        assert_eq!(logo.copied_to, "assets/public/logo.png");
+        assert_eq!(logo.referenced_by, vec!["src/converted/app.rs"]);
+        let font = report.assets.iter().find(|a| a.source == "src/fonts/main.woff2").unwrap();
+        assert_eq!(font.referenced_by, vec!["src/style.css"]);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn asset_names_sanitized_and_case_collisions_deduped() {
+        let base = test_dir("asset_names");
+        let src = base.join("src");
+        let out = base.join("out");
+        fs::create_dir_all(src.join("public")).unwrap();
+        fs::write(src.join("index.html"), "<html><body>Hi</body></html>").unwrap();
+        // Legal on Linux, hostile on Windows / case-insensitive disks.
+        fs::write(src.join("public/CON.png"), b"a").unwrap();
+        fs::write(src.join("public/Logo.png"), b"b").unwrap();
+        fs::write(src.join("public/logo.PNG"), b"c").unwrap();
+        fs::write(src.join("public/trailing... .png"), b"d").unwrap();
+        let fw = frameworks::find("dioxus").unwrap();
+        let opts = PortOptions {
+            source: src,
+            output: out.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
+            limits: SafetyLimits::default(),
+        };
+        let report = run_port(&opts, fw).unwrap();
+        let targets: Vec<&str> = report.assets.iter().map(|a| a.copied_to.as_str()).collect();
+        assert!(targets.contains(&"assets/public/CON_.png"), "{targets:?}");
+        let lowers: Vec<String> = targets.iter().map(|s| s.to_lowercase()).collect();
+        let mut deduped = lowers.clone();
+        deduped.sort();
+        deduped.dedup();
+        assert_eq!(deduped.len(), lowers.len(), "{targets:?}");
+        for target in &targets {
+            assert!(out.join(target).is_file(), "{target}");
+            assert!(!target.contains("..."), "{target}");
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn excluded_files_accounted_in_port_report_and_state() {
+        let base = test_dir("excluded_port");
+        let src = base.join("src");
+        let out = base.join("out");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("index.html"), "<html><body>Hi</body></html>").unwrap();
+        fs::write(src.join("debug.log"), "x").unwrap();
+        let fw = frameworks::find("dioxus").unwrap();
+        let opts = PortOptions {
+            source: src,
+            output: out.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: vec!["*.log".to_string()],
+            warnings: vec!["unknown config key 'x' ignored".to_string()],
+            limits: SafetyLimits::default(),
+        };
+        let report = run_port(&opts, fw).unwrap();
+        assert_eq!(report.scan.excluded_files, vec!["debug.log"]);
+        assert!(report
+            .skipped_with_reason
+            .contains(&("debug.log".to_string(), "excluded_by_config".to_string())));
+        assert!(report.to_json().contains("unknown config key"));
+        let state = fs::read_to_string(out.join("PORTING_STATE.json")).unwrap();
+        assert!(state.contains("excluded_by_config"), "{state}");
+        assert!(!out.join("assets/debug.log").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resume_state_backslash_traversal_rejected() {
+        let bad = r#"{"schema_version":1,"framework":"dioxus","pending":[{"path":"..\\evil.txt","status":"skipped"}]}"#;
+        assert!(parse_resume_state(bad, "dioxus").is_err());
+        let bad2 = r#"{"schema_version":1,"framework":"dioxus","assets":[{"source":"a.png","copied_to":"assets/../../evil.png","referenced_by":[]}]}"#;
+        assert!(parse_resume_state(bad2, "dioxus").is_err());
+        let dup = r#"{"schema_version":1,"schema_version":1,"framework":"dioxus"}"#;
+        assert!(parse_resume_state(dup, "dioxus").is_err());
+        // A Unix backslash filename stays legal.
+        let ok = r#"{"schema_version":1,"framework":"dioxus","pending":[{"path":"back\\slash.html","status":"skipped"}]}"#;
+        assert!(parse_resume_state(ok, "dioxus").is_ok());
     }
 }

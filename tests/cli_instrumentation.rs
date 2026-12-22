@@ -127,7 +127,7 @@ fn json_schema_key_sets_are_stable() {
             "recommended_frameworks", "total_files", "total_bytes",
             "skipped_symlinks", "skipped_dirs", "truncated", "by_extension",
             "html_files", "jsx_files", "sfc_files", "css_files", "asset_files",
-            "code_files_count", "other_files",
+            "code_files_count", "other_files", "excluded_files", "warnings",
         ]
     );
     assert_eq!(scan.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
@@ -152,7 +152,8 @@ fn json_schema_key_sets_are_stable() {
             "detected_stacks", "converted_html_count", "converted_jsx_count",
             "converted_sfc_count", "copied_assets_count", "truncated", "resumed",
             "already_done", "retried", "newly_converted", "written_files",
-            "skipped_files", "skipped_with_reason",
+            "skipped_files", "skipped_with_reason", "excluded_files",
+            "warnings", "assets",
         ]
     );
     assert_eq!(port.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
@@ -517,4 +518,88 @@ fn mcp_stdio_initialize_tools_and_malformed_line() {
     );
     assert!(lines[3].contains("-32700"), "{}", lines[3]);
     assert!(lines[4].contains("\"id\":4"), "{}", lines[4]);
+}
+
+#[test]
+fn config_file_precedence_warnings_and_no_config() {
+    let base = temp_root("config");
+    let src = base.join("app");
+    let out = base.join("ported");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("index.html"), "<html><body>Hi</body></html>").unwrap();
+    fs::write(src.join("style.css"), "body{}").unwrap();
+    fs::write(src.join("debug.log"), "x").unwrap();
+    fs::write(
+        src.join("rustport.toml"),
+        "framework = \"leptos\"\ncopy_assets = true\nmax_files = 50\nexclude = [\"*.log\"]\nbogus_key = 1\n",
+    )
+    .unwrap();
+
+    // Config supplies framework + copy_assets + exclude; unknown key warns.
+    let port = run(&[
+        "port", "--source", src.to_str().unwrap(),
+        "--output", out.to_str().unwrap(), "--dry-run", "--json",
+    ]);
+    let json = parse_stdout_json(&port);
+    assert_eq!(json.get("framework").and_then(|v| v.as_str()), Some("leptos"));
+    assert_eq!(json.get("copied_assets_count"), Some(&rustport::json::Value::Number(1.0)));
+    let stdout = String::from_utf8_lossy(&port.stdout);
+    assert!(stdout.contains("bogus_key"), "{stdout}");
+    assert!(stdout.contains("debug.log"), "{stdout}");
+
+    // CLI framework overrides config.
+    let port2 = run(&[
+        "port", "--source", src.to_str().unwrap(),
+        "--output", out.to_str().unwrap(),
+        "--framework", "dioxus", "--no-copy-assets", "--dry-run", "--json",
+    ]);
+    let json2 = parse_stdout_json(&port2);
+    assert_eq!(json2.get("framework").and_then(|v| v.as_str()), Some("dioxus"));
+    assert_eq!(json2.get("copied_assets_count"), Some(&rustport::json::Value::Number(0.0)));
+
+    // --no-config ignores the file entirely (framework required again
+    // in non-interactive mode, so this exits 2).
+    let port3 = run(&[
+        "port", "--source", src.to_str().unwrap(),
+        "--output", out.to_str().unwrap(), "--no-config", "--dry-run", "--json",
+    ]);
+    assert_eq!(port3.status.code(), Some(2));
+
+    // Scan honors exclude + warnings; --no-config does not.
+    let scan = run(&["scan", "--source", src.to_str().unwrap(), "--json"]);
+    let scan_json = parse_stdout_json(&scan);
+    assert!(format!("{:?}", scan_json.get("excluded_files")).contains("debug.log"));
+    let scan2 = run(&["scan", "--source", src.to_str().unwrap(), "--no-config", "--json"]);
+    let scan2_json = parse_stdout_json(&scan2);
+    assert_eq!(
+        scan2_json.get("excluded_files"),
+        Some(&rustport::json::Value::Array(vec![]))
+    );
+    // CLI --max-files overrides config max_files.
+    let scan3 = run(&[
+        "scan", "--source", src.to_str().unwrap(),
+        "--max-files", "1", "--json",
+    ]);
+    let scan3_json = parse_stdout_json(&scan3);
+    assert_eq!(scan3_json.get("truncated"), Some(&rustport::json::Value::Bool(true)));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn malformed_config_exits_two() {
+    let base = temp_root("bad_config");
+    let src = base.join("app");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("index.html"), "<html></html>").unwrap();
+    for bad in [
+        "framework = leptos\n",
+        "exclude = [\"../outside\"]\n",
+        "max_files = 0\n",
+    ] {
+        fs::write(src.join("rustport.toml"), bad).unwrap();
+        let scan = run(&["scan", "--source", src.to_str().unwrap(), "--json"]);
+        assert_eq!(scan.status.code(), Some(2), "{bad}");
+        assert!(String::from_utf8_lossy(&scan.stderr).contains("config error"));
+    }
+    let _ = fs::remove_dir_all(&base);
 }

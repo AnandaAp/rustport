@@ -1,0 +1,185 @@
+# Security Audit -> v0.1.2-beta03
+
+Full-codebase audit performed for the beta03 release: threat model,
+per-OS path handling, parser and MCP robustness, dependency and
+workflow supply chain. Every real hole found was patched in the same
+release with a regression test. Severity order below is the order
+fixes were prioritized.
+
+## Scope and method
+
+- Read every module in `src/` (scan, port, resume, config, asset
+  pipeline, converters, JSON, MCP, doctor, templates, completions).
+- Threat model: an untrusted source tree (hostile filenames, symlinks,
+  `rustport.toml`, `PORTING_STATE.json`, markup), an untrusted MCP
+  client, and a hostile or careless CLI invocation. The operator's own
+  account and the generated scaffold's dependencies are out of scope.
+- Verified there is no shell-out anywhere: no `std::process::Command`
+  in `src/`, and no `unsafe` blocks. All file writes go through the
+  guarded helpers in `src/safety.rs`.
+- Dependencies: `Cargo.lock` contains exactly one package (rustport
+  itself); zero third-party crates, so there is no crate CVE surface.
+  `cargo audit` was not available in the audit environment and was
+  not installed into the repo; with zero dependencies it has nothing
+  to check beyond the lockfile fact above.
+
+## Findings and fixes (severity order)
+
+### High
+
+1. **Doctor temp-dir adoption (symlink pre-plant -> arbitrary write +
+   recursive delete).** `doctor` created a predictable temp directory
+   with `create_dir_all`, wrote into it, and removed the whole tree
+   afterwards. A pre-planted symlink at that path would redirect the
+   writes and the recursive delete into the link target. Fixed:
+   exclusive `create_dir` with retry suffixes; an existing path is
+   never adopted.
+2. **Case-insensitive source/output overlap bypass (Windows, macOS
+   APFS).** Overlap checks compared path components case-sensitively,
+   so an output path differing only in case from the source (for
+   example `SRC/out` vs source `src`) passed validation and wrote
+   inside the read-only source on case-insensitive filesystems.
+   Fixed: component-wise case-insensitive prefix checks on Windows
+   and macOS/iOS; the helper is unit-tested on Linux.
+3. **Windows system paths only blocked on drive C:.** `D:\Windows`,
+   other drive roots, UNC share roots, and root-relative `\Windows`
+   were not refused, and on Unix hosts a Windows path was joined onto
+   the cwd before checking. Fixed: drive/UNC/root-relative rules for
+   any drive letter, applied to the raw path string on every host OS.
+
+### Medium
+
+4. **Unbounded reads/copies after metadata checks (TOCTOU growth).**
+   Converted sources were read with `read_to_end` and assets copied
+   without a during-copy cap, so a file growing after its size check
+   could exceed `--max-bytes` without limit. Fixed: bounded reads
+   (`take(cap + 1)`) everywhere, over-cap partial asset copies are
+   removed and reported as `byte_cap_exceeded`, and converted sources
+   plus copied assets now share one cumulative byte budget as
+   documented.
+5. **Generated filenames not portable (reserved/invalid/colliding).**
+   Asset copies kept source names verbatim: `CON.png`, trailing
+   dots/spaces, invalid characters, overlong components, and
+   case-insensitive collisions (`Logo.png` vs `logo.PNG`) broke or
+   silently merged on Windows/macOS. Fixed: `src/paths.rs` sanitizes
+   every generated component (reserved device names with any
+   extension, invalid/control characters, trailing dots/spaces,
+   100-byte component cap) and dedupes case-insensitive file and
+   directory collisions deterministically (`__2`, `__3`, ...).
+   Module/package names `con`/`aux`/... also gain a suffix.
+   `safe_join` additionally refuses backslash traversal, drive/UNC
+   relative paths, and reserved components as defense in depth.
+6. **Resume state backslash traversal.** `is_safe_rel_path` split only
+   on `/`, so `..\evil` in `PORTING_STATE.json` passed validation
+   (a traversal segment on Windows). Fixed: both separators checked,
+   drive/UNC/control rejected, `assets` entries validated, and the
+   duplicate hand-rolled state JSON parser was replaced with the
+   shared hardened parser (see 8).
+7. **Config file as a new attack surface.** `rustport.toml` (new in
+   beta03) is read from the untrusted source root. Bounded by design:
+   64 KiB cap, line/entry/pattern caps, symlinked config refused,
+   exclude patterns must be relative (no absolute/drive/UNC/`..`),
+   glob matching is dynamic-programming (no exponential
+   backtracking), unknown keys warn instead of acting, malformed
+   config exits 2, and `--no-config` disables lookup. Excluded files
+   are reported in scan/port output and state, never silently
+   dropped, and still count toward the traversal cap.
+8. **JSON parser ambiguity and amplification (MCP + resume).**
+   Duplicate object keys were first-wins (request ambiguity),
+   numbers accepted non-JSON forms (`01`, `1.`) and overflowed to
+   infinity (which then serialized as invalid JSON), and a document
+   could contain unbounded tiny values. Fixed: duplicate keys
+   rejected, strict number grammar, non-finite rejected, 100,000
+   node cap on top of the existing depth cap of 64.
+9. **MCP argument injection and batch amplification.** Unknown tool
+   arguments were silently ignored (a misspelled or injected
+   `force: true` looked accepted), JSON-RPC batches were unbounded,
+   and path/component arguments had no length cap. Fixed: unknown
+   arguments are an error, batches cap at 64 items, path arguments
+   cap at 4096 characters without control characters, component
+   names cap at 128. Existing gates kept: 16 MiB line cap, 8 MiB
+   convert cap, port dry-run by default with `confirm: true`
+   required to write.
+10. **Convert input followed symlinks and could hang on FIFOs.**
+    `convert-html/jsx/sfc --input` used plain `File::open`. Fixed:
+    regular-file, no-follow open like every other rustport read;
+    symlink input is a safety block (exit 2).
+
+### Low
+
+11. **Absurd limits sized allocations.** `--max-files`/`--max-bytes`
+    accepted `usize::MAX`/`u64::MAX`, which sized traversal caps.
+    Fixed: validated ranges (max-files 1..=1,000,000, max-bytes
+    1..=16 GiB) in CLI, config, MCP, and the library entry points.
+12. **Scanner silent drops and unbounded directory listing.**
+    Unreadable directory entries were filtered out silently and one
+    huge directory was collected without a cap. Fixed: unreadable
+    entries are counted in `skipped_dirs`, entry collection is
+    capped relative to `--max-files` with `truncated` set.
+13. **Output-root creation traversed symlinks.** Missing output
+    ancestors were created with `create_dir_all`. Fixed: stepwise
+    creation refusing symlinked components.
+14. **Workflow supply chain.** Actions were already pinned by full
+    SHA. Gaps fixed: top-level least-privilege `permissions`
+    (`contents: read`) in both workflows, build jobs read-only, the
+    release job keeps only `contents: write` (cache purge stays in
+    its own `actions: write` job), `secrets: inherit` removed from
+    the reusable CI call, `persist-credentials: false` on every
+    checkout, and `--locked` on every cargo build/test/check (the
+    previous `cargo test --locked || cargo test` fallback masked
+    lockfile drift and was removed).
+
+## Per-OS path findings
+
+- **Windows:** drive letters any letter (not only C:), UNC share
+  roots, root-relative system dirs, backslash traversal segments,
+  reserved device names (`CON/PRN/AUX/NUL/COM1-9/LPT1-9`, any
+  extension, superscript forms), invalid characters `<>:"|?*` plus
+  control characters, trailing dots/spaces, and case-insensitive
+  NTFS collisions are all handled and unit-tested by simulating the
+  rules on Linux; `cfg(windows)` tests cover the live paths in CI.
+- **macOS/iOS:** case-insensitive APFS overlap and generated-name
+  collisions handled as above; `/private/etc`, `/private/var`,
+  `/System`, `/Library`, and `/Applications` are blocked output
+  prefixes, and canonicalization resolves `/etc` -> `/private/etc`
+  style aliases before overlap checks. `/private/tmp` stays allowed
+  (it is the real temp dir).
+- **Linux/Android:** symlinks are never followed for reads, writes,
+  directory creation, config, or assets (`O_NOFOLLOW` where
+  available, including Android arm64 flag values); case-sensitive
+  names that would collide elsewhere are deduped anyway so the
+  scaffold stays portable; `/root` added to blocked prefixes.
+- **Generated projects (Android/iOS targets):** every generated
+  filename passes the strictest common denominator above, and
+  JSON/state output paths use forward slashes. One deliberate
+  exception: a Unix source filename containing a backslash is
+  reported faithfully in scan output (the backslash is a filename
+  character there, not a separator); generated targets never contain
+  backslashes.
+
+## Residual risks (honest limits)
+
+- **TOCTOU races remain possible** between path validation and file
+  creation by a local attacker with write access to the output tree.
+  Mitigations in place: no-follow opens, exclusive creation when not
+  `--force`, stepwise directory creation, canonical containment
+  re-checks. Fully race-free directory-relative operations would
+  need `openat2`-style APIs std does not expose portably; on Windows
+  there is no `O_NOFOLLOW` equivalent in std, so the overwrite path
+  relies on the pre-check plus create/truncate.
+- **`--force` overwrites through hardlinks** by design: it truncates
+  the target file, so other hardlinks to it see the new content.
+  Without `--force`, existing files are never touched.
+- **Absolute source/output paths appear in JSON and manifest output**
+  (`root`, `output_dir`, `source_root`). That is the documented
+  machine-readable contract; do not publish manifests from private
+  machines without scrubbing (the committed example was scrubbed).
+- **Converter placeholders are not a sandbox:** generated code is a
+  scaffold for review, and source expressions are carried as TODO
+  comments/placeholders, never executed by rustport.
+- **Release workflow still installs one unpinned apt package**
+  (`gcc-aarch64-linux-gnu`) on the Linux ARM64 job; pinning an apt
+  version would break as the runner image rolls. Actions themselves
+  are SHA-pinned.
+- `cargo audit` was unavailable in the audit environment (see
+  Scope); the zero-dependency lockfile is the control.

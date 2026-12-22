@@ -15,6 +15,7 @@
 //! the CLI and integration tests share the core modules.
 
 pub mod completions;
+pub mod config;
 pub mod doctor;
 pub mod frameworks;
 pub mod html_convert;
@@ -22,6 +23,7 @@ pub mod html_parser;
 pub mod jsx_convert;
 pub mod mcp;
 pub mod json;
+pub mod paths;
 pub mod porter;
 pub mod safety;
 pub mod scanner;

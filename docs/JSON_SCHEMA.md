@@ -36,6 +36,8 @@ relative to the source root with `/` separators unless noted.
 | `asset_files` | string[] | Copyable assets (media, public data). |
 | `code_files_count` | number | Count of other code files (not listed here). |
 | `other_files` | string[] | Everything else (config, docs, lockfiles); nothing is dropped silently. |
+| `excluded_files` | string[] | Files excluded by `rustport.toml` `exclude` patterns (reported, not counted in `total_files`). |
+| `warnings` | string[] | Config warnings (unknown keys/sections). |
 
 ## port --json
 
@@ -59,6 +61,9 @@ relative to the source root with `/` separators unless noted.
 | `written_files` | string[] | Files written, or planned in dry-run (relative to output). |
 | `skipped_files` | string[] | Files not written because they already exist (no `--force`). |
 | `skipped_with_reason` | object[] | `{path, reason}` for every scanned file not converted/copied; nothing is dropped silently. |
+| `excluded_files` | string[] | Same as scan (also present in `skipped_with_reason` as `excluded_by_config`). |
+| `warnings` | string[] | Config warnings (unknown keys/sections). |
+| `assets` | object[] | `{source, copied_to, referenced_by}` for every copied/planned asset; `copied_to` is the portable path under `assets/`. |
 
 ## doctor --json
 
@@ -87,12 +92,13 @@ Each entry: `id`, `name`, `category` (strings), `targets` (string[]),
 
 Both carry `schema_version: 1` and `tool: "rustport"`. The manifest lists
 `source_root`, the full `framework` object (same shape as one
-`frameworks --json` entry), `detected_stacks`, and the scanned
-`html_files`/`jsx_files`/`sfc_files`/`css_files`/`asset_files` plus
-`code_files_pending_port`. The state file lists `framework` (id),
+`frameworks --json` entry), `detected_stacks`, the scanned
+`html_files`/`jsx_files`/`sfc_files`/`css_files`/`asset_files`,
+`code_files_pending_port`, `excluded_files`, and `warnings`. The state file lists `framework` (id),
 `truncated`, `converted_modules`, `preexisting_modules`,
 `module_sources` (`{module, source}`), `styles`
-(`{source, copied_to, used_by}`), and `pending`
+(`{source, copied_to, used_by}`), `assets`
+(`{source, copied_to, referenced_by}`), `warnings`, and `pending`
 (`{path, status, reason?}` with status `pending`, `skipped`, or
 `unclassified`). `--resume` validates the state file and refuses
 (exit `2`, state untouched) when `schema_version` is not `1`.
@@ -111,7 +117,7 @@ Rust source text only, so they have no `structuredContent`.
 |---|---|---|
 | `0` | Success. | Parse JSON stdout and proceed. |
 | `1` | Runtime error (I/O failure, or `doctor` check failure). | Log stderr, check permissions/disk, stop. |
-| `2` | Usage error or safety block (traversal, system dir, source/output overlap, symlink root, oversize convert input, malformed resume state). | Do not bypass or retry blindly; fix arguments. |
+| `2` | Usage error or safety block (traversal, system dir, source/output overlap, symlink root, oversize convert input, malformed resume state, malformed `rustport.toml`). | Do not bypass or retry blindly; fix arguments. |
 
 Errors go to stderr as plain text; JSON is only emitted on success, so a
 non-zero exit never carries a partial JSON object on stdout.

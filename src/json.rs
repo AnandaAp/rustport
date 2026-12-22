@@ -65,6 +65,18 @@ mod tests {
     fn formats_arrays() {
         assert_eq!(str_array(&["a", "b"]), "[\"a\", \"b\"]");
     }
+
+    #[test]
+    fn rejects_duplicate_keys_strict_numbers_and_node_floods() {
+        assert!(parse(r#"{"a":1,"a":2}"#).is_err());
+        for bad in ["01", "1.", "1e", "-", "1e999", "-1e999", "+1", ".5"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse("-0.5e+2").unwrap(), Value::Number(-50.0));
+        let flood = format!("[{}]", "0,".repeat(100_001));
+        assert!(parse(&flood).is_err());
+        assert_eq!(Value::Number(f64::INFINITY).to_json(), "null");
+    }
 }
 
 /// Minimal JSON value for the MCP server (hand-rolled, zero dependencies).
@@ -110,7 +122,9 @@ impl Value {
             Value::Null => "null".to_string(),
             Value::Bool(b) => b.to_string(),
             Value::Number(n) => {
-                if n.is_finite() && n.fract() == 0.0 && n.abs() < 1e15 {
+                if !n.is_finite() {
+                    "null".to_string()
+                } else if n.fract() == 0.0 && n.abs() < 1e15 {
                     format!("{}", *n as i64)
                 } else {
                     format!("{n}")
@@ -133,11 +147,14 @@ impl Value {
 }
 
 const MAX_JSON_DEPTH: usize = 64;
+/// Total values in one document, so a 16 MiB MCP line of tiny values
+/// cannot amplify into unbounded allocations.
+const MAX_JSON_NODES: usize = 100_000;
 
 /// Parse JSON text. Bounded nesting; trailing garbage is an error.
 pub fn parse(input: &str) -> Result<Value, String> {
     let chars: Vec<char> = input.chars().collect();
-    let mut parser = Parser { chars: &chars, pos: 0 };
+    let mut parser = Parser { chars: &chars, pos: 0, nodes: 0 };
     parser.skip_ws();
     let value = parser.parse_value(0)?;
     parser.skip_ws();
@@ -150,6 +167,7 @@ pub fn parse(input: &str) -> Result<Value, String> {
 struct Parser<'a> {
     chars: &'a [char],
     pos: usize,
+    nodes: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -173,6 +191,10 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_value(&mut self, depth: usize) -> Result<Value, String> {
+        self.nodes += 1;
+        if self.nodes > MAX_JSON_NODES {
+            return Err("JSON document has too many values".to_string());
+        }
         if depth > MAX_JSON_DEPTH {
             return Err("JSON nesting too deep".to_string());
         }
@@ -195,6 +217,9 @@ impl<'a> Parser<'a> {
                     self.skip_ws();
                     self.expect(':')?;
                     let value = self.parse_value(depth + 1)?;
+                    if pairs.iter().any(|(k, _)| k == &key) {
+                        return Err(format!("duplicate object key '{key}'"));
+                    }
                     pairs.push((key, value));
                     self.skip_ws();
                     match self.peek() {
@@ -248,20 +273,49 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_number(&mut self) -> Result<Value, String> {
+        // Strict JSON number grammar: -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?
         let start = self.pos;
         if self.peek() == Some('-') {
             self.pos += 1;
         }
-        while self
-            .peek()
-            .is_some_and(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-'))
-        {
+        match self.peek() {
+            Some('0') => self.pos += 1,
+            Some(c) if c.is_ascii_digit() => {
+                while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(format!("invalid number at offset {start}")),
+        }
+        if self.peek() == Some('.') {
             self.pos += 1;
+            if !self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                return Err(format!("invalid number at offset {start}"));
+            }
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some('e') | Some('E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some('+') | Some('-')) {
+                self.pos += 1;
+            }
+            if !self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                return Err(format!("invalid number at offset {start}"));
+            }
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                self.pos += 1;
+            }
         }
         let text: String = self.chars[start..self.pos].iter().collect();
-        text.parse::<f64>()
-            .map(Value::Number)
-            .map_err(|_| format!("invalid number '{text}'"))
+        let value: f64 = text
+            .parse()
+            .map_err(|_| format!("invalid number '{text}'"))?;
+        if !value.is_finite() {
+            return Err(format!("number out of range '{text}'"));
+        }
+        Ok(Value::Number(value))
     }
 
     fn parse_string(&mut self) -> Result<String, String> {

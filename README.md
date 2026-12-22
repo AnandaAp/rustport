@@ -117,6 +117,7 @@ Commands enforce the following filesystem and CLI guardrails (see [AGENTS.md](./
 - **Preview mode:** `--dry-run` prints every planned action without touching the filesystem.
 - **Never hangs on stdin:** if stdin is non-interactive and `--framework` is omitted, exits with code `2`.
 - **Bounded limits:** `--max-files` (default `5000`) and `--max-bytes` (default `256 MiB`, cumulative across converted HTML/JSX/SFC sources and copied assets). `convert-html`/`convert-jsx`/`convert-sfc` input is capped at 8 MiB.
+- **Portable generated names:** asset/module filenames are sanitized for every OS (Windows reserved names like `CON.png`, invalid characters, trailing dots/spaces, length caps) and case-insensitive collisions (`Logo.png` vs `logo.PNG` on NTFS/APFS) are deduped deterministically. Windows drive/UNC/backslash traversal and case-insensitive source/output overlap are refused on any host OS.
 - **Deterministic exit codes:** `0` = success, `1` = runtime error, `2` = usage or safety violation.
 - **Machine-readable output:** `--json` supported on `frameworks`, `scan`, `port`, and `doctor`. Port JSON reports `truncated` and `skipped_with_reason`; no scanned file is dropped silently.
 
@@ -151,10 +152,10 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 - **Android / iOS:** `aarch64` (`.tar.gz`)
 
 ```bash
-# Example (Linux x86_64, current prerelease v0.1.2-beta02)
-curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.1.2-beta02/rustport-v0.1.2-beta02-linux-x86_64.tar.gz \
+# Example (Linux x86_64, current prerelease v0.1.2-beta03)
+curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.1.2-beta03/rustport-v0.1.2-beta03-linux-x86_64.tar.gz \
   | tar -xz
-sudo mv rustport-v0.1.2-beta02-linux-x86_64/rustport /usr/local/bin/
+sudo mv rustport-v0.1.2-beta03-linux-x86_64/rustport /usr/local/bin/
 rustport --help
 ```
 
@@ -242,6 +243,17 @@ rustport port --source ./my-app --output ./my-app-rust \
   --framework dioxus --copy-assets --resume --json
 ```
 
+Optional `rustport.toml` in the source root (or current directory) sets defaults; CLI flags override it and `--no-config` disables lookup:
+
+```toml
+framework = "dioxus"
+copy_assets = true
+max_files = 5000
+exclude = ["dist/**", "*.log", "src/generated"]
+```
+
+Unknown keys warn in scan/port output, malformed config exits `2`, and excluded files are reported (`excluded_files`), never silently dropped. With `--copy-assets`, images/fonts/media referenced from converted files (and from copied CSS `url(...)`) are copied under `assets/` with relative structure preserved, references in generated code are rewritten where they are simple string matches, and every mapping is recorded in `PORTING_STATE.json` under `assets` with `referenced_by`. Unreferenced public assets are copied as before. See the committed example: [examples/ported-react-app](./examples/ported-react-app/README.md) (hand-written React source plus the generated Dioxus scaffold; excluded from the crates.io package).
+
 > Note: `--files-only` cannot be combined with `--copy-assets` or `--resume`. For HTML-convertible frameworks (`dioxus`, `leptos`, `yew`) with `.html`/`.jsx`/`.tsx`/`.vue`/`.svelte`/`.astro` files, it writes each converted `<page>.rs` directly into `--output`. For non-HTML frameworks (or when no convertible files exist), it writes `<pkg_name>.rs` from the framework template.
 
 ### 5. Self-check and shell completions
@@ -294,7 +306,7 @@ Client configuration example (Claude Code / Muse / other MCP clients):
 
 ## Testing & Evidence
 
-`cargo test` runs **98 unit tests** plus **20 integration & CLI instrumentation tests** ([tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), and [tests/fixture_corpus.rs](./tests/fixture_corpus.rs)) covering the 12 scaffold matrix fixtures, a 6-project real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site), seeded mutation fuzzing of the JSX/SFC converters, semantic JSX conversion (`useState`, `useEffect`, `useRef`, handlers, lists, conditionals, `{children}`, spread props, conditional classes), stable JSON schema key-set snapshots, MCP server mode, HTML/JSX/SFC conversion, `--files-only`, `--resume`, CSS pipeline, `doctor`, `completions`, `--version`/`--help`, JSON `schema_version: 1`, symlink guards, bounded convert input, and injection escaping.
+`cargo test` runs **119 unit tests** plus **22 integration & CLI instrumentation tests** ([tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), and [tests/fixture_corpus.rs](./tests/fixture_corpus.rs)) covering the 12 scaffold matrix fixtures, a 6-project real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site), seeded mutation fuzzing of the JSX/SFC converters, semantic JSX conversion (`useState`, `useEffect`, `useRef`, handlers, lists, conditionals, `{children}`, spread props, conditional classes), stable JSON schema key-set snapshots, cross-platform path rules (Windows reserved/UNC/backslash, macOS case-insensitivity, Linux symlinks), `rustport.toml` config (precedence, malformed/hostile config, exclude accounting), asset pipeline (referenced img/font copying, reference rewrites, `referenced_by`), security-audit regression tests (doctor temp-dir, MCP argument/batch caps, JSON duplicate keys), MCP server mode, HTML/JSX/SFC conversion, `--files-only`, `--resume`, CSS pipeline, `doctor`, `completions`, `--version`/`--help`, JSON `schema_version: 1`, symlink guards, bounded convert input, and injection escaping.
 
 | Stack / Language | Recommended Target | Scaffold Test |
 |---|---|---|
@@ -328,6 +340,9 @@ cargo test --test porting_matrix    # language/stack matrix only
 - [docs/JSON_SCHEMA.md](./docs/JSON_SCHEMA.md) → Stable JSON output schema (`schema_version: 1`), fields, types, and exit codes.
 - [skills/rustport/SKILL.md](./skills/rustport/SKILL.md) → Reusable agent skill for porting projects with the `rustport` CLI.
 - [CHANGELOG.md](./CHANGELOG.md) → Release history (Keep a Changelog format).
+- [SECURITY.md](./SECURITY.md) → Vulnerability reporting policy.
+- [docs/SECURITY_AUDIT.md](./docs/SECURITY_AUDIT.md) → beta03 audit scope, findings, fixes, residual risks.
+- [examples/ported-react-app](./examples/ported-react-app/README.md) → Hand-written React source plus committed generated Dioxus scaffold.
 
 ### AI Agent & Plugin Support
 

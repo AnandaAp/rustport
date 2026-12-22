@@ -11,6 +11,7 @@
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
+use crate::config;
 use crate::doctor;
 use crate::frameworks::{self, HtmlTarget};
 use crate::html_convert;
@@ -25,6 +26,10 @@ use crate::sfc_convert::{self, SfcFormat};
 /// JSON escaping overhead).
 const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CONVERT_INPUT_BYTES: usize = 8 * 1024 * 1024;
+/// Cap on JSON-RPC batch size so one line cannot amplify into
+/// unbounded tool executions.
+const MAX_BATCH_ITEMS: usize = 64;
+const MAX_PATH_CHARS: usize = 4096;
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 
 /// Run the MCP server on stdin/stdout until EOF. Returns the exit code.
@@ -102,6 +107,13 @@ pub fn handle_message(text: &str) -> Option<String> {
     };
     match parsed {
         Value::Array(items) => {
+            if items.len() > MAX_BATCH_ITEMS {
+                return Some(error_response(
+                    Value::Null,
+                    -32600,
+                    "invalid request: batch too large",
+                ));
+            }
             let responses: Vec<String> = items.iter().filter_map(handle_request).collect();
             if responses.is_empty() {
                 None
@@ -274,7 +286,10 @@ fn tools_list() -> Value {
             "scan",
             "Scan a project directory read-only: detected stacks, file classification, accounting. Returns JSON.",
             schema(
-                vec![("source", "string", "Path to the source project directory")],
+                vec![
+                    ("source", "string", "Path to the source project directory"),
+                    ("no_config", "boolean", "Ignore rustport.toml config (default false)"),
+                ],
                 &["source"],
             ),
         ),
@@ -332,13 +347,14 @@ fn tools_list() -> Value {
                 vec![
                     ("source", "string", "Path to the source project directory (read-only)"),
                     ("output", "string", "Path to the output directory"),
-                    ("framework", "string", "Target framework id (see frameworks tool)"),
+                    ("framework", "string", "Target framework id (see frameworks tool); may come from rustport.toml"),
                     ("dry_run", "boolean", "Preview only, no writes (default true)"),
                     ("confirm", "boolean", "Must be true together with dry_run=false to write files"),
                     ("copy_assets", "boolean", "Copy CSS and static assets (default false)"),
                     ("resume", "boolean", "Resume from existing PORTING_STATE.json (default false)"),
+                    ("no_config", "boolean", "Ignore rustport.toml config (default false)"),
                 ],
-                &["source", "output", "framework"],
+                &["source", "output"],
             ),
         ),
     ])
@@ -379,6 +395,13 @@ fn html_target(args: &Value) -> Result<HtmlTarget, String> {
     }
 }
 
+fn check_path_arg(path: &str) -> Result<(), String> {
+    if path.len() > MAX_PATH_CHARS || path.chars().any(|c| c.is_control()) {
+        return Err("path argument too long or contains control characters".into());
+    }
+    Ok(())
+}
+
 fn call_tool(params: &Value) -> Value {
     let name = match params.get("name").and_then(|n| n.as_str()) {
         Some(n) => n.to_string(),
@@ -388,13 +411,49 @@ fn call_tool(params: &Value) -> Value {
         .get("arguments")
         .cloned()
         .unwrap_or(Value::Object(vec![]));
+    // Reject unknown arguments: a misspelled or injected flag-like
+    // argument (force, dryrun, ...) must never be silently ignored.
+    let allowed: &[&str] = match name.as_str() {
+        "scan" => &["source", "no_config"],
+        "frameworks" | "doctor" => &[],
+        "convert_html" | "convert_jsx" => &["input", "framework", "component"],
+        "convert_sfc" => &["input", "framework", "component", "kind"],
+        "port" => &[
+            "source", "output", "framework", "dry_run", "confirm", "copy_assets",
+            "resume", "no_config",
+        ],
+        _ => &[],
+    };
+    if let Value::Object(pairs) = &args {
+        for (key, _) in pairs {
+            if !allowed.contains(&key.as_str()) {
+                return tool_error(format!(
+                    "unknown argument '{key}' for tool '{name}'"
+                ));
+            }
+        }
+    } else {
+        return tool_error("tool arguments must be an object".into());
+    }
     let outcome: Result<(String, bool), String> = (|| {
         match name.as_str() {
             "scan" => {
                 let source = req_str(&args, "source")?;
-                let scan = scanner::scan_project(
-                    &PathBuf::from(source),
-                    &SafetyLimits::default(),
+                check_path_arg(source)?;
+                let source_path = PathBuf::from(source);
+                let canon = crate::safety::validate_source_dir(&source_path)
+                    .map_err(|e| e.message)?;
+                let cfg = config::load_config(&canon, opt_bool(&args, "no_config", false)?)
+                    .map_err(|e| e.message)?;
+                let limits = SafetyLimits {
+                    max_files: cfg.max_files.unwrap_or(SafetyLimits::default().max_files),
+                    ..SafetyLimits::default()
+                };
+                let scan = scanner::scan_project_with_config(
+                    &source_path,
+                    &limits,
+                    &cfg.exclude,
+                    &cfg.warnings,
                 )
                 .map_err(|e| e.message)?;
                 Ok((scan.to_json(), false))
@@ -412,6 +471,9 @@ fn call_tool(params: &Value) -> Value {
                 }
                 let target = html_target(&args)?;
                 let component = opt_str(&args, "component")?.unwrap_or("ConvertedPage");
+                if component.len() > 128 {
+                    return Err("component name too long".into());
+                }
                 let code = match name.as_str() {
                     "convert_html" => html_convert::convert_html(input, target, component),
                     "convert_jsx" => jsx_convert::convert_jsx(input, target, component),
@@ -428,7 +490,18 @@ fn call_tool(params: &Value) -> Value {
             "port" => {
                 let source = req_str(&args, "source")?.to_string();
                 let output = req_str(&args, "output")?.to_string();
-                let framework_id = req_str(&args, "framework")?.to_string();
+                check_path_arg(&source)?;
+                check_path_arg(&output)?;
+                let canon = crate::safety::validate_source_dir(&PathBuf::from(&source))
+                    .map_err(|e| e.message)?;
+                let cfg = config::load_config(&canon, opt_bool(&args, "no_config", false)?)
+                    .map_err(|e| e.message)?;
+                let framework_id = match opt_str(&args, "framework")? {
+                    Some(id) => id.to_string(),
+                    None => cfg.framework.clone().ok_or(
+                        "missing required argument 'framework' (and no framework in rustport.toml)",
+                    )?,
+                };
                 let dry_run = opt_bool(&args, "dry_run", true)?;
                 let confirm = opt_bool(&args, "confirm", false)?;
                 if !dry_run && !confirm {
@@ -442,14 +515,21 @@ fn call_tool(params: &Value) -> Value {
                 })?;
                 let limits = SafetyLimits {
                     dry_run,
+                    max_files: cfg.max_files.unwrap_or(SafetyLimits::default().max_files),
                     ..SafetyLimits::default()
+                };
+                let copy_assets = match args.get("copy_assets") {
+                    None | Some(Value::Null) => cfg.copy_assets.unwrap_or(false),
+                    _ => opt_bool(&args, "copy_assets", false)?,
                 };
                 let opts = PortOptions {
                     source: PathBuf::from(source),
                     output: PathBuf::from(output),
-                    copy_assets: opt_bool(&args, "copy_assets", false)?,
+                    copy_assets,
                     files_only: false,
                     resume: opt_bool(&args, "resume", false)?,
+                    exclude: cfg.exclude.clone(),
+                    warnings: cfg.warnings.clone(),
                     limits,
                 };
                 let report = porter::run_port(&opts, fw).map_err(|e| e.message)?;
@@ -575,5 +655,24 @@ mod tests {
             _ => panic!("content array"),
         };
         assert!(text.contains("confirm=true"), "{text}");
+    }
+
+    #[test]
+    fn batch_cap_and_unknown_arguments_rejected() {
+        let batch = format!("[{}]", vec![r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#; 65].join(","));
+        let resp = call(&batch);
+        assert!(resp.get("error").is_some(), "{resp:?}");
+        // Injected/unknown port argument must not be silently ignored.
+        let resp = call(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"port","arguments":{"source":"/tmp","output":"/tmp/out","framework":"dioxus","force":true}}}"#,
+        );
+        let result = resp.get("result").unwrap();
+        assert_eq!(result.get("isError"), Some(&Value::Bool(true)));
+        // Duplicate keys are a parse error, not first-wins ambiguity.
+        let resp = call(r#"{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}"#);
+        assert_eq!(
+            resp.get("error").unwrap().get("code"),
+            Some(&Value::Number(-32700.0))
+        );
     }
 }

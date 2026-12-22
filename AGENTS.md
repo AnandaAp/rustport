@@ -9,9 +9,11 @@ Pure-Rust, zero-dependency CLI for scanning and scaffolding Web & Desktop projec
 | [CONTEXT.md](CONTEXT.md) | Repo map: module graph, CLI flow, change-impact (`Hits` / `Does not hit`), test gaps |
 | [README.md](README.md) | Human overview, usage examples, and supported frameworks |
 | [Cargo.toml](Cargo.toml) | Zero-dependency package manifest and release profile |
-| `src/` | All 15 Rust source files (`lib.rs` + `main.rs` + 13 core modules); see [CONTEXT.md](CONTEXT.md#modules) |
+| `src/` | All 17 Rust source files (`lib.rs` + `main.rs` + 15 core modules); see [CONTEXT.md](CONTEXT.md#modules) |
 | `tests/` | [porting_matrix.rs](tests/porting_matrix.rs) (12-stack matrix), [cli_instrumentation.rs](tests/cli_instrumentation.rs) (CLI flags, schema, symlink/injection guards), and [fixture_corpus.rs](tests/fixture_corpus.rs) with hand-written project trees under `tests/fixtures/` |
-| `docs/` | [TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md): recorded test matrix and raw `cargo test` output (linked from `README.md`); [JSON_SCHEMA.md](docs/JSON_SCHEMA.md): stable `schema_version: 1` JSON fields/types/exit codes |
+| `docs/` | [TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md): recorded test matrix and raw `cargo test` output (linked from `README.md`); [JSON_SCHEMA.md](docs/JSON_SCHEMA.md): stable `schema_version: 1` JSON fields/types/exit codes; [SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md): beta03 audit scope/findings/residual risks |
+| `examples/ported-react-app/` | Hand-written React source + committed generated Dioxus scaffold (excluded from the crates.io package) |
+| `SECURITY.md` | Vulnerability reporting policy |
 | `skills/` | [skills/rustport/SKILL.md](skills/rustport/SKILL.md): reusable agent skill for running `rustport` |
 | `_tools/` | [sync_check.py](_tools/sync_check.py): zero-dependency drift check for manifests, `src/`, frameworks, and `AGENTS.md` |
 | Plugin manifests | `plugin.json` (AGY), `gemini-extension.json` (Gemini), `opencode.json` (OpenCode), `.claude-plugin/`, `.muse-plugin/`, `.codex-plugin/`, `.agents/plugins/`, `.grok-plugin/`, `.kimi-plugin/`, `.cursor/rules/`, `.windsurf/rules/`, `.github/copilot-instructions.md` (all route back to `AGENTS.md`) |
@@ -52,7 +54,7 @@ BIN=$(command -v rustport || echo ./target/release/rustport)
 $BIN frameworks --json
 
 # 2. Scan source project (read-only)
-$BIN scan --source /path/to/source --json
+$BIN scan --source /path/to/source --json   # honors rustport.toml exclude/warnings; --no-config disables
 
 # 3. Preview porting plan (zero filesystem writes)
 $BIN port --source /path/to/source --output /path/to/output \
@@ -74,7 +76,9 @@ $BIN completions bash
 $BIN mcp   # MCP server over stdio (tools: scan, frameworks, doctor, convert_*, port dry-run by default)
 ```
 
-After Step 4: read `<output>/PORTING_MANIFEST.json`, `<output>/PORTING_STATE.json` (modules actually written, pre-existing modules, module-to-source mapping, pending/skipped files with reasons), and `<output>/PORTING_PLAN.md`, port logic/state/API calls module by module, then run `cargo check` / `cargo test` inside `<output>`. To continue a previous port (retry skipped files, pick up new sources, leave converted modules untouched), re-run with `--resume`; the JSON report gains `resumed`, `already_done`, `retried`, and `newly_converted`. `--resume` cannot combine with `--files-only`.
+Optional `rustport.toml` in the source root or cwd sets `framework`, `copy_assets`, `max_files`, and `exclude` glob patterns; CLI flags override it (`--no-copy-assets` overrides config `copy_assets = true`), `--no-config` disables lookup, unknown keys warn in the output, malformed config exits `2`, and excluded files are reported (`excluded_files` / `excluded_by_config`), never silently dropped. With `--copy-assets`, referenced images/fonts/media and unreferenced public assets are copied under `assets/` with relative structure preserved, portable sanitized names, and simple-string reference rewrites in generated code; mappings land in `PORTING_STATE.json` `assets` with `referenced_by`.
+
+After Step 4: read `<output>/PORTING_MANIFEST.json`, `<output>/PORTING_STATE.json` (modules actually written, pre-existing modules, module-to-source mapping, styles/assets mappings, warnings, pending/skipped files with reasons), and `<output>/PORTING_PLAN.md`, port logic/state/API calls module by module, then run `cargo check` / `cargo test` inside `<output>`. To continue a previous port (retry skipped files, pick up new sources, leave converted modules untouched), re-run with `--resume`; the JSON report gains `resumed`, `already_done`, `retried`, and `newly_converted`. `--resume` cannot combine with `--files-only`.
 
 ## 4. CLI Contract & Exit Codes
 
@@ -86,11 +90,12 @@ After Step 4: read `<output>/PORTING_MANIFEST.json`, `<output>/PORTING_STATE.jso
 
 Safety blocks in [src/safety.rs](src/safety.rs):
 - Rejects `..` path traversal in `--output` and internal relative paths.
-- Rejects system directories (Unix: `/`, `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib64`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var`; Windows: drive roots such as `C:\`, `C:\Windows`, `C:\Program Files`, `C:\Program Files (x86)`, `C:\ProgramData`).
+- Rejects system directories (Unix: `/`, `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib64`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var`, `/root`, macOS `/System`, `/Library`, `/Applications`, `/private/etc`, `/private/var`; Windows: any drive root, `<drive>:\Windows`, `\Program Files`, `\Program Files (x86)`, `\ProgramData`, UNC share roots, root-relative `\Windows` forms), checked on the raw path string on every host OS. Backslash `..` segments are traversal on every OS; source/output overlap is case-insensitive on Windows/macOS (APFS).
 - Rejects `--output` if it equals, is inside, or is a parent of `--source`.
 - Rejects symlink roots and skips symlinks during traversal and asset copy.
 - Skips generated/dependency dirs (`.git`, `.hg`, `.svn`, `node_modules`, `target`, `dist`, `build`, `.output`, `.next`, `.nuxt`, `.svelte-kit`, `__pycache__`, `.venv`, `venv`, `.cache`, `coverage`).
-- Enforces `--max-files` (default `5000`) and `--max-bytes` (default `256 MiB`, cumulative across converted HTML/JSX/SFC sources and copied assets); `convert-html`/`convert-jsx`/`convert-sfc` input is capped at 8 MiB (exit `2`).
+- Enforces `--max-files` (default `5000`, range 1..=1000000) and `--max-bytes` (default `256 MiB`, range 1..=16 GiB, one cumulative budget across converted HTML/JSX/SFC sources and copied assets, enforced during reads/copies); `convert-html`/`convert-jsx`/`convert-sfc` input is capped at 8 MiB (exit `2`) and must be a regular non-symlink file.
+- Generated filenames are portable on every OS: Windows reserved names (any extension), invalid/control characters, and trailing dots/spaces are sanitized, components are length-capped, and case-insensitive collisions are deduped deterministically. JSON/state paths use forward slashes.
 
 ## 5. Developing / Testing `rustport`
 

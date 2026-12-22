@@ -24,6 +24,9 @@
   default; a real write requires dry_run=false and confirm=true.
 - CLI with --json on scan, frameworks, port, doctor. Exit codes: 0 ok,
   1 runtime error, 2 usage or safety violation.
+- Optional rustport.toml in the source root or cwd sets framework,
+  copy_assets, max_files, and exclude patterns; CLI flags override it,
+  --no-config disables it, excluded files are reported not dropped.
 - Skill and contract: skills/rustport/SKILL.md and AGENTS.md in the repo.
 
 ## Honest limits
