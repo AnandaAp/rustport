@@ -645,9 +645,13 @@ mod tests {
 
     #[test]
     fn port_write_requires_confirm() {
-        let resp = call(
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"port","arguments":{"source":"/tmp","output":"/tmp/out","framework":"dioxus","dry_run":false}}}"#,
+        let tmp = std::env::temp_dir();
+        let src = tmp.to_string_lossy().replace('\\', "\\\\");
+        let out = tmp.join("rustport-mcp-out").to_string_lossy().replace('\\', "\\\\");
+        let req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"port","arguments":{{"source":"{src}","output":"{out}","framework":"dioxus","dry_run":false}}}}}}"#
         );
+        let resp = call(&req);
         let result = resp.get("result").unwrap();
         assert_eq!(result.get("isError"), Some(&Value::Bool(true)));
         let text = match result.get("content").unwrap() {
@@ -663,9 +667,13 @@ mod tests {
         let resp = call(&batch);
         assert!(resp.get("error").is_some(), "{resp:?}");
         // Injected/unknown port argument must not be silently ignored.
-        let resp = call(
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"port","arguments":{"source":"/tmp","output":"/tmp/out","framework":"dioxus","force":true}}}"#,
+        let tmp = std::env::temp_dir();
+        let src = tmp.to_string_lossy().replace('\\', "\\\\");
+        let out = tmp.join("rustport-mcp-out").to_string_lossy().replace('\\', "\\\\");
+        let req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"port","arguments":{{"source":"{src}","output":"{out}","framework":"dioxus","force":true}}}}}}"#
         );
+        let resp = call(&req);
         let result = resp.get("result").unwrap();
         assert_eq!(result.get("isError"), Some(&Value::Bool(true)));
         // Duplicate keys are a parse error, not first-wins ambiguity.
