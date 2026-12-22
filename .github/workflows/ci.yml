@@ -5,6 +5,12 @@ permissions:
 
 on:
   workflow_call:
+    inputs:
+      purge_cache:
+        description: 'Purge Actions caches after tests (release passes false so build jobs reuse the cache; release purges at the end)'
+        required: false
+        type: boolean
+        default: true
   workflow_dispatch:
   push:
     branches:
@@ -128,7 +134,7 @@ jobs:
   purge-cache:
     name: Purge GitHub Actions Caches
     needs: [test-linux, test-windows, test-macos, check-android]
-    if: always()
+    if: always() && inputs.purge_cache != false
     permissions:
       actions: write
     runs-on: ubuntu-latest
