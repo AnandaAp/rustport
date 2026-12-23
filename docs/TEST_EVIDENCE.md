@@ -224,3 +224,18 @@ GitHub Actions multi-OS CI + 7-platform release matrix (`v0.2.0-rc01` run):
 - **Lint & MSRV (`1.70`):** `cargo clippy --all-targets --locked -- -D warnings` -> **0 warnings, 0 errors**.
 - **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (11 manifests, 22 modules, 8 frameworks).
 - **Cross-platform CI & release binaries (verified on `v0.2.0-rc01`):** Linux (`x86_64`, `aarch64`), Windows (`x86_64`, `aarch64`), macOS (`x86_64`, `aarch64`), and Android (`aarch64`, NDK API 24) all built and passed cleanly.
+## v0.2.1 Pre-RC Verification (v0.2.1-beta03)
+
+Full verification of all `v0.2.1` milestones (Vue/Svelte SFC semantic parity,
+CSS & Tailwind wiring, file-based page-to-route wiring, MITNC-1.0 license,
+Android NDK r30 / API 37 release workflow, and `beta02` security hardening):
+
+- **Test totals (`cargo test --locked`):** **165 passed, 0 failed**
+  - `src/lib.rs` unit tests: **132 passed** (includes Vue/Svelte SFC parity & forged-token defense, CSS/Tailwind wiring, file-based router extraction & stub generation, HTML attr/Markdown escaping, seeded-LCG mutation fuzzing)
+  - `tests/cli_instrumentation.rs`: **16 passed** (includes `v021_cli_and_mcp_sfc_tailwind_and_routing_end_to_end`)
+  - `tests/fixture_corpus.rs`: **4 passed**
+  - `tests/porting_matrix.rs`: **4 passed**
+  - `tests/real_world_cases.rs`: **9 passed** (includes `v021_e2e_sveltekit_tailwind_and_file_routing_across_web_targets`, `v021_e2e_vue_tailwind_v3_and_adversarial_route_hardening`, and `v021_beta02_security_hardening_regressions`)
+- **Lint & MSRV (`1.70`):** `cargo clippy --all-targets --locked -- -D warnings` -> **0 warnings, 0 errors**.
+- **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (11 manifests, 23 modules, 8 frameworks).
+- **Security & hygiene invariants:** 0 UTF-8 BOMs in `src/`, 0 `unsafe` blocks, 0 `std::process::Command` in `src/`, 0 external crates in `Cargo.lock`, and 0 `${{ ... }}` interpolations inside workflow `run:` blocks.

@@ -679,3 +679,116 @@ fn v020_cli_and_mcp_security_and_props_end_to_end() {
     assert!(!mcp_stdout.contains("panic!().clone()"), "{mcp_stdout}");
     assert!(!mcp_stdout.contains("msgbox(1)"), "{mcp_stdout}");
 }
+
+
+#[test]
+fn v021_cli_and_mcp_sfc_tailwind_and_routing_end_to_end() {
+    // 1. CLI convert-sfc (Vue <script setup> + forged data-rp-if neutralization)
+    let mut vue_child = Command::new(bin())
+        .args(["convert-sfc", "--format", "vue", "--target", "dioxus", "--component", "CounterCard"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    vue_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(
+            br#"<script setup lang="ts">
+import { ref, computed } from 'vue';
+const count = ref(0);
+const doubled = computed(() => count.value * 2);
+</script>
+<template>
+  <section data-rp-if="evil()">
+    <p v-if="count > 0">{{ doubled }}</p>
+    <button @click="inc">Add</button>
+  </section>
+</template>"#,
+        )
+        .unwrap();
+    let vue_out = vue_child.wait_with_output().unwrap();
+    assert_eq!(vue_out.status.code(), Some(0));
+    let vue_str = String::from_utf8_lossy(&vue_out.stdout);
+    assert!(vue_str.contains("use_signal"), "{vue_str}");
+    assert!(vue_str.contains("use_memo"), "{vue_str}");
+    assert!(vue_str.contains("onclick:"), "{vue_str}");
+    assert!(!vue_str.contains("if evil()"), "forged data-rp-if leaked:\n{vue_str}");
+
+    // 2. CLI port on a SvelteKit + Tailwind v4 project -> routes.rs + index.html + PORTING_PLAN.md
+    let base = temp_root("v021_cli_e2e");
+    let src = base.join("sk_app");
+    let out = base.join("out_leptos");
+    fs::create_dir_all(src.join("src/routes/blog/[slug]")).unwrap();
+    fs::write(
+        src.join("package.json"),
+        r#"{"name":"sk-cli","dependencies":{"@sveltejs/kit":"^2.0.0","svelte":"^5.0.0","tailwindcss":"^4.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(src.join("src/app.css"), "@import \"tailwindcss\";\n.post { color: #111; }\n").unwrap();
+    fs::write(
+        src.join("src/routes/+page.svelte"),
+        "<script>let n = $state(1);</script><main class=\"post\"><h1>{n}</h1></main>\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/routes/blog/[slug]/+page.svelte"),
+        "<article class=\"post\"><h2>Post</h2></article>\n",
+    )
+    .unwrap();
+
+    let port_out = Command::new(bin())
+        .args([
+            "port",
+            "--source",
+            src.to_str().unwrap(),
+            "--framework",
+            "leptos",
+            "--output",
+            out.to_str().unwrap(),
+            "--copy-assets",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        port_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&port_out.stderr)
+    );
+    let routes_rs = fs::read_to_string(out.join("src/routes.rs")).unwrap();
+    let idx_html = fs::read_to_string(out.join("index.html")).unwrap();
+    let plan_md = fs::read_to_string(out.join("PORTING_PLAN.md")).unwrap();
+    assert!(routes_rs.contains("pub fn AppRouter()"), "{routes_rs}");
+    assert!(routes_rs.contains("/blog/:slug"), "{routes_rs}");
+    assert!(idx_html.contains("data-trunk rel=\"css\""), "{idx_html}");
+    assert!(plan_md.contains("## Routes"), "{plan_md}");
+    assert!(plan_md.contains("[Tailwind entry]"), "{plan_md}");
+
+    // 3. MCP convert_sfc over JSON-RPC stdio
+    let svelte_src = "<script>let items = $state(['a']);</script><ul>{#each items as item}<li>{item}</li>{/each}</ul>";
+    let mut mcp = Command::new(bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = mcp.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"convert_sfc","arguments":{{"input":{},"kind":"svelte","framework":"yew","component":"ItemList"}}}}}}"#,
+            rustport::json::escape(svelte_src)
+        )
+        .unwrap();
+    }
+    let mcp_out = mcp.wait_with_output().unwrap();
+    assert_eq!(mcp_out.status.code(), Some(0));
+    let mcp_stdout = String::from_utf8_lossy(&mcp_out.stdout);
+    assert!(mcp_stdout.contains("use_state"), "{mcp_stdout}");
+    assert!(mcp_stdout.contains("items.iter()"), "{mcp_stdout}");
+
+    let _ = fs::remove_dir_all(&base);
+}
