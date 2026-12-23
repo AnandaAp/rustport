@@ -210,7 +210,7 @@ cargo test
 cargo test --test porting_matrix
 ```
 
-## v0.2.0 Verification Refresh (v0.2.0-rc02)
+## v0.2.0 Verification Refresh (v0.2.0)
 
 Full release-candidate verification across local Windows (`x86_64`) and
 GitHub Actions multi-OS CI + 7-platform release matrix (`v0.2.0-rc01` run):
