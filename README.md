@@ -9,7 +9,7 @@
 [![Rust](https://img.shields.io/badge/rust-100%25%20std-orange?logo=rust)](https://www.rust-lang.org/)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](#why-zero-dependencies)
 [![Agent Safe](https://img.shields.io/badge/agent--safe-strict%20guardrails-blue)](#agent-safety-guarantees)
-[![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)](#license)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](#license)
 
 ---
 
@@ -367,4 +367,4 @@ This repository ships thin manifests/pointers that all route to [AGENTS.md](./AG
 
 ## License
 
-[MIT](./LICENSE)
+[MITNC-1.0](./LICENSE) (MIT + NO CLAUDE License)

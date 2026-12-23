@@ -8,6 +8,6 @@
   },
   "homepage": "https://github.com/AnandaAp/rustport",
   "repository": "https://github.com/AnandaAp/rustport",
-  "license": "MIT",
+  "license": "LicenseRef-MITNC-1.0",
   "keywords": ["rust", "porting", "migration", "dioxus", "leptos", "yew", "tauri", "axum"]
 }

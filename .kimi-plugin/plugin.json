@@ -6,7 +6,7 @@
     "url": "https://github.com/AnandaAp"
   },
   "homepage": "https://github.com/AnandaAp/rustport",
-  "license": "MIT",
+  "license": "LicenseRef-MITNC-1.0",
   "interface": {
     "displayName": "rustport",
     "shortDescription": "Scan and port web/desktop/backend apps to 8 Rust frameworks"
