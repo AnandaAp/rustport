@@ -32,7 +32,8 @@
     "defaultPrompt": [
       "Scan ./my-app and recommend a Rust framework.",
       "Port ./my-app to dioxus with a dry run first.",
-      "Convert this HTML page into a Leptos component."
+      "Convert this HTML page into a Leptos component.",
+      "Check if a newer rustport version is available (/update)"
     ],
     "logo": "./assets/logo.png"
   },

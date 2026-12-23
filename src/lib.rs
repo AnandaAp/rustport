@@ -148,3 +148,4 @@ pub mod safety;
 pub mod scanner;
 pub mod sfc_convert;
 pub mod templates;
+pub mod update;

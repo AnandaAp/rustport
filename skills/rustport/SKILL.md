@@ -69,3 +69,7 @@ release versions**, update the matching docs/manifests in the same change before
 3. `Cargo.toml` version bumped → sync `"version"` in `plugin.json`, `gemini-extension.json`, `.claude-plugin/plugin.json`, and `.codex-plugin/plugin.json`, plus literal version strings in the `README.md` download example and `docs/TEST_EVIDENCE.md` (help text reads the Cargo version via a const).
 4. Porting workflow or agent contract changed → update this `SKILL.md` (keep facts pointed at `AGENTS.md`, never copied).
 5. Run `python3 _tools/sync_check.py` (also enforced in CI). If it fails, fix the drift before committing.
+
+## Checking for Updates (`/update`)
+
+Use the `/update` slash command (or call the `update` MCP tool / `rustport update --json`) to inspect `current_version` and `releases_api_url`, fetch the latest release JSON, and pipe it into `rustport update --release-json - --json` to compare versions safely without auto-modifying binaries.

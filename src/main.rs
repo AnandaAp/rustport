@@ -21,6 +21,7 @@ use rustport::porter::{self, PortOptions};
 use rustport::safety::{ErrorKind, SafetyError, SafetyLimits};
 use rustport::scanner;
 use rustport::sfc_convert::{self, SfcFormat};
+use rustport::update;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -44,6 +45,7 @@ USAGE:
                 [--dry-run] [--force] [--max-files N] [--max-bytes N]
                 [--no-config] [--json]
   rustport status --output <DIR> [--limit N] [--json]
+  rustport update [--latest <VERSION>] [--release-json <FILE|->] [--json]
   rustport completions <bash|zsh|fish|powershell>
   rustport doctor [--json]
   rustport mcp   (MCP server over stdio for coding agents)
@@ -83,6 +85,7 @@ fn main() -> ExitCode {
         "convert-sfc" => cmd_convert(rest, ConvertCmd::Sfc),
         "port" => cmd_port(rest),
         "status" => cmd_status(rest),
+        "update" | "/update" => cmd_update(rest),
         "completions" => cmd_completions(rest),
         "doctor" => cmd_doctor(rest),
         "mcp" => cmd_mcp(rest),
@@ -512,6 +515,87 @@ fn cmd_status(args: &[String]) -> ExitCode {
                 write_stdout(&status.to_json())
             } else {
                 write_stdout(&status.to_human())
+            }
+        }
+        Err(e) => handle_err(&e),
+    }
+}
+
+fn cmd_update(args: &[String]) -> ExitCode {
+    let mut latest: Option<String> = None;
+    let mut release_json: Option<String> = None;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => return print_help(),
+            "--latest" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return usage_err("--latest requires a SemVer string (e.g. 0.2.2)");
+                };
+                latest = Some(val.clone());
+            }
+            "--release-json" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return usage_err("--release-json requires a file path or '-' for stdin");
+                };
+                release_json = Some(val.clone());
+            }
+            "--json" => as_json = true,
+            flag => return usage_err(&format!("unknown flag '{flag}' for update")),
+        }
+        i += 1;
+    }
+
+    if latest.is_some() && release_json.is_some() {
+        return usage_err("cannot combine --latest and --release-json");
+    }
+
+    let report_res = if let Some(ref src) = release_json {
+        let raw_json = if src == "-" {
+            let mut bytes = Vec::new();
+            let mut limited = io::stdin().take(update::MAX_RELEASE_JSON_BYTES + 1);
+            if let Err(e) = limited.read_to_end(&mut bytes) {
+                return handle_err(&SafetyError::runtime(format!(
+                    "cannot read release JSON from stdin: {e}"
+                )));
+            }
+            if bytes.len() as u64 > update::MAX_RELEASE_JSON_BYTES {
+                return handle_err(&SafetyError::new(
+                    "safety block: stdin release JSON exceeds 1 MiB limit",
+                ));
+            }
+            match String::from_utf8(bytes) {
+                Ok(s) => s,
+                Err(_) => {
+                    return handle_err(&SafetyError::new(
+                        "safety block: stdin release JSON must be valid UTF-8",
+                    ));
+                }
+            }
+        } else {
+            match update::read_release_json_file(std::path::Path::new(src)) {
+                Ok(s) => s,
+                Err(e) => return handle_err(&e),
+            }
+        };
+        match update::extract_latest_from_release_json(&raw_json) {
+            Ok((ver, url)) => update::build_update_report(Some(&ver), url),
+            Err(e) => Err(e),
+        }
+    } else {
+        update::build_update_report(latest.as_deref(), None)
+    };
+
+    match report_res {
+        Ok(report) => {
+            if as_json {
+                write_stdout(&report.to_json())
+            } else {
+                write_stdout(&report.to_human())
             }
         }
         Err(e) => handle_err(&e),

@@ -894,3 +894,50 @@ fn v022_status_cli_json_and_mcp_end_to_end() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v022_update_cli_json_and_mcp_end_to_end() {
+    use rustport::json::Value;
+
+    // Offline metadata mode
+    let offline = run(&["update", "--json"]);
+    assert_eq!(offline.status.code(), Some(0));
+    let ov = parse_stdout_json(&offline);
+    assert!(matches!(ov.get("schema_version"), Some(Value::Number(n)) if *n == 1.0));
+    assert_eq!(ov.get("status").and_then(|s| s.as_str()), Some("check_required"));
+
+    // Slash alias `/update` + `--latest` comparison
+    let newer = run(&["/update", "--latest", "v9.9.9", "--json"]);
+    assert_eq!(newer.status.code(), Some(0));
+    let nv = parse_stdout_json(&newer);
+    assert_eq!(nv.get("status").and_then(|s| s.as_str()), Some("update_available"));
+    assert_eq!(nv.get("update_available").and_then(|b| b.as_bool()), Some(true));
+
+    // Piped GitHub release JSON via `--release-json -`
+    let mut child = Command::new(bin())
+        .args(["update", "--release-json", "-", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(br#"{"tag_name":"v9.9.9"}"#)
+        .unwrap();
+    let piped = child.wait_with_output().unwrap();
+    assert_eq!(piped.status.code(), Some(0));
+    let pv = parse_stdout_json(&piped);
+    assert_eq!(pv.get("latest_version").and_then(|s| s.as_str()), Some("9.9.9"));
+    assert_eq!(pv.get("status").and_then(|s| s.as_str()), Some("update_available"));
+
+    // Conflicting flags exit 2
+    let conflict = run(&["update", "--latest", "1.0.0", "--release-json", "-"]);
+    assert_eq!(conflict.status.code(), Some(2));
+
+    // Invalid SemVer exits 2
+    let bad = run(&["update", "--latest", "not-a-version"]);
+    assert_eq!(bad.status.code(), Some(2));
+}

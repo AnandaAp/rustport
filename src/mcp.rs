@@ -21,6 +21,7 @@ use crate::porter::{self, PortOptions};
 use crate::safety::SafetyLimits;
 use crate::scanner;
 use crate::sfc_convert::{self, SfcFormat};
+use crate::update;
 
 /// Bounded request line length (convert inputs are capped at 8 MiB, plus
 /// JSON escaping overhead).
@@ -436,6 +437,17 @@ fn tools_list() -> Value {
                 &["output"],
             ),
         ),
+        tool(
+            "update",
+            "Check rustport version status (std-only, offline-safe). Pass latest_version or release_json (from GitHub Releases or crates.io API) to compare against the installed version, or call with {} for release API URLs and upgrade commands.",
+            schema(
+                vec![
+                    ("latest_version", "string", "Optional latest SemVer string to compare against the installed version (e.g. '0.2.2' or 'v0.2.2')"),
+                    ("release_json", "string", "Optional raw JSON response from GitHub Releases API or crates.io API (max 1 MiB)"),
+                ],
+                &[],
+            ),
+        ),
     ])
 }
 
@@ -523,6 +535,7 @@ fn call_tool(params: &Value) -> Value {
             "resume", "no_config",
         ],
         "status" => &["output", "limit"],
+        "update" => &["latest_version", "release_json"],
         other => return tool_error(format!("unknown tool '{}'", truncate_for_error(other))),
     };
     if let Value::Object(pairs) = &args {
@@ -587,6 +600,21 @@ fn call_tool(params: &Value) -> Value {
                     }
                 };
                 Ok((code, false))
+            }
+            "update" => {
+                let latest_ver = opt_str(&args, "latest_version")?;
+                let release_json = opt_str(&args, "release_json")?;
+                if latest_ver.is_some() && release_json.is_some() {
+                    return Err("cannot pass both 'latest_version' and 'release_json'".into());
+                }
+                let report = if let Some(raw) = release_json {
+                    let (ver, url) = update::extract_latest_from_release_json(raw)
+                        .map_err(|e| e.message)?;
+                    update::build_update_report(Some(&ver), url).map_err(|e| e.message)?
+                } else {
+                    update::build_update_report(latest_ver, None).map_err(|e| e.message)?
+                };
+                Ok((report.to_json(), false))
             }
             "status" => {
                 let output = req_str(&args, "output")?;
@@ -718,7 +746,7 @@ mod tests {
             Value::Array(t) => t.clone(),
             _ => panic!("tools array"),
         };
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
         assert!(tools.iter().any(|t| t.get("name").unwrap().as_str() == Some("port")));
 
         let conv = call(
@@ -917,5 +945,36 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_tool_compares_versions_and_parses_release_json() {
+        let offline = handle_message(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"update","arguments":{}}}"#,
+        )
+        .unwrap();
+        let ov = json::parse(&offline).unwrap();
+        let osc = ov.get("result").and_then(|r| r.get("structuredContent")).unwrap();
+        assert!(matches!(osc.get("schema_version"), Some(Value::Number(n)) if *n == 1.0));
+        assert_eq!(osc.get("status").and_then(|s| s.as_str()), Some("check_required"));
+
+        let newer = handle_message(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"update","arguments":{"latest_version":"v9.9.9"}}}"#,
+        )
+        .unwrap();
+        let nv = json::parse(&newer).unwrap();
+        let nsc = nv.get("result").and_then(|r| r.get("structuredContent")).unwrap();
+        assert_eq!(nsc.get("status").and_then(|s| s.as_str()), Some("update_available"));
+        assert_eq!(nsc.get("update_available").and_then(|b| b.as_bool()), Some(true));
+
+        let both = handle_message(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"update","arguments":{"latest_version":"1.0.0","release_json":"{}"}}}"#,
+        )
+        .unwrap();
+        let bv = json::parse(&both).unwrap();
+        assert_eq!(
+            bv.get("result").and_then(|r| r.get("isError")).and_then(|b| b.as_bool()),
+            Some(true)
+        );
     }
 }

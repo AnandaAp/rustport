@@ -135,10 +135,33 @@ Safely reads `<output>/PORTING_STATE.json` (read-only, symlink-safe, 16 MiB cap)
 }
 ```
 
+## `update --json`
+
+Std-only, offline-safe version check and SemVer 2.0.0 comparator (`rustport update` / `rustport /update` / MCP `update`). Pass `--latest <VERSION>` or `--release-json <FILE|->` (GitHub Releases or crates.io JSON, max 1 MiB) to compare against the installed version; omit both to receive endpoint metadata (`status: "check_required"`).
+
+```json
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "current_version": "0.2.1",
+  "latest_version": "0.2.2",
+  "status": "update_available",
+  "update_available": true,
+  "release_url": "<releases_page_url>/tag/v0.2.2",
+  "releases_api_url": "<github_releases_latest_api>",
+  "crates_io_api_url": "<crates_io_crate_api>",
+  "check_command": "curl -fsSL <github_releases_latest_api> | rustport update --release-json - --json",
+  "upgrade_commands": [
+    "cargo install rustport --locked",
+    "Download prebuilt binaries from <releases_page_url>"
+  ]
+}
+```
+
 ## MCP structuredContent
 
 `rustport mcp` tool results include `structuredContent` whenever the tool
-text is a JSON object (scan, port, status, doctor, frameworks). It is the same
+text is a JSON object (scan, port, status, update, doctor, frameworks). It is the same
 object as the CLI JSON above, and `schema_version: 1` is guaranteed: an
 object without the marker gains it as the first key. Convert tools return
 Rust source text only, so they have no `structuredContent`.

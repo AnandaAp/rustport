@@ -9,6 +9,7 @@
   "suggestedPrompts": [
     "Scan ./my-app and recommend a Rust framework to port it to",
     "Port ./my-app to dioxus with rustport, dry-run first",
-    "Convert this HTML page into a Leptos component"
+    "Convert this HTML page into a Leptos component",
+    "Check if a newer rustport version is available (/update)"
   ]
 }

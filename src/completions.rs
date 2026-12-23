@@ -11,6 +11,7 @@ pub const COMMANDS: &[&str] = &[
     "convert-sfc",
     "port",
     "status",
+    "update",
     "completions",
     "doctor",
     "mcp",
@@ -38,6 +39,8 @@ pub const FLAGS: &[&str] = &[
     "--no-config",
     "--no-copy-assets",
     "--limit",
+    "--latest",
+    "--release-json",
 ];
 
 pub const SHORT_FLAGS: &[&str] = &["-h", "-V", "-s", "-o", "-f", "-i", "-t", "-c"];
