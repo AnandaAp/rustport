@@ -230,8 +230,8 @@ Full verification of all `v0.2.1` milestones (Vue/Svelte SFC semantic parity,
 CSS & Tailwind wiring, file-based page-to-route wiring, MITNC-1.0 license,
 Android NDK r30 / API 37 release workflow, and `beta02` security hardening):
 
-- **Test totals (`cargo test --locked`):** **165 passed, 0 failed**
-  - `src/lib.rs` unit tests: **132 passed** (includes Vue/Svelte SFC parity & forged-token defense, CSS/Tailwind wiring, file-based router extraction & stub generation, HTML attr/Markdown escaping, seeded-LCG mutation fuzzing)
+- **Test totals (`cargo test --locked`):** **166 passed, 0 failed**
+  - `src/lib.rs` unit tests: **133 passed** (includes Vue/Svelte SFC parity & forged-token defense, CSS/Tailwind wiring, file-based router extraction & stub generation, HTML attr/Markdown escaping, seeded-LCG mutation fuzzing)
   - `tests/cli_instrumentation.rs`: **16 passed** (includes `v021_cli_and_mcp_sfc_tailwind_and_routing_end_to_end`)
   - `tests/fixture_corpus.rs`: **4 passed**
   - `tests/porting_matrix.rs`: **4 passed**

@@ -275,3 +275,11 @@ CSS/Tailwind wiring, file-based routing) and CI/release workflows:
    blocks (moved to `env:` variables) and added SHA-1 checksum verification
    (`5107f898313790e449e87eee2183d9a20602dee9`) for the Android NDK r30
    (`30.0.16248370`, API 37) Linux download fallback.
+7. **MCP JSON-RPC 2.0 & tool-boundary hardening (`src/mcp.rs`):**
+   Enforces JSON-RPC `2.0` object envelopes, validates `id` types and length
+   (`<= 256` chars, no control chars, rejecting object/array IDs without
+   reflecting them), rejects empty batches (`[]`) with `-32600`, negotiates
+   `initialize.protocolVersion` against an explicit allowlist instead of
+   echoing untrusted strings, truncates reflected names in error messages,
+   rejects whitespace-only paths, validates `SafetyLimits` in MCP `scan`/`port`,
+   and advertises `additionalProperties: false` on every tool schema.
