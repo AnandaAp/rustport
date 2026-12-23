@@ -471,9 +471,7 @@ fn call_tool(params: &Value) -> Value {
                 }
                 let target = html_target(&args)?;
                 let component = opt_str(&args, "component")?.unwrap_or("ConvertedPage");
-                if component.len() > 128 {
-                    return Err("component name too long".into());
-                }
+                crate::safety::validate_component_name(component).map_err(|e| e.message)?;
                 let code = match name.as_str() {
                     "convert_html" => html_convert::convert_html(input, target, component),
                     "convert_jsx" => jsx_convert::convert_jsx(input, target, component),

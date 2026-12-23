@@ -77,6 +77,17 @@ mod tests {
         assert!(parse(&flood).is_err());
         assert_eq!(Value::Number(f64::INFINITY).to_json(), "null");
     }
+
+    #[test]
+    fn parses_multibyte_utf8_strings_directly() {
+        let raw = r#"{"msg":"Halo 世界 🚀 café\n\"ok\"","num":42}"#;
+        let v = parse(raw).unwrap();
+        assert_eq!(
+            v.get("msg").and_then(|s| s.as_str()),
+            Some("Halo 世界 🚀 café\n\"ok\"")
+        );
+        assert_eq!(v.get("num"), Some(&Value::Number(42.0)));
+    }
 }
 
 /// Minimal JSON value for the MCP server (hand-rolled, zero dependencies).
@@ -152,41 +163,50 @@ const MAX_JSON_DEPTH: usize = 64;
 const MAX_JSON_NODES: usize = 100_000;
 
 /// Parse JSON text. Bounded nesting; trailing garbage is an error.
+/// Parses directly over UTF-8 bytes without allocating a `Vec<char>`.
 pub fn parse(input: &str) -> Result<Value, String> {
-    let chars: Vec<char> = input.chars().collect();
-    let mut parser = Parser { chars: &chars, pos: 0, nodes: 0 };
+    let mut parser = Parser {
+        input,
+        bytes: input.as_bytes(),
+        pos: 0,
+        nodes: 0,
+    };
     parser.skip_ws();
     let value = parser.parse_value(0)?;
     parser.skip_ws();
-    if parser.pos != chars.len() {
+    if parser.pos != parser.bytes.len() {
         return Err(format!("trailing characters at offset {}", parser.pos));
     }
     Ok(value)
 }
 
 struct Parser<'a> {
-    chars: &'a [char],
+    input: &'a str,
+    bytes: &'a [u8],
     pos: usize,
     nodes: usize,
 }
 
 impl<'a> Parser<'a> {
-    fn peek(&self) -> Option<char> {
-        self.chars.get(self.pos).copied()
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
     }
 
     fn skip_ws(&mut self) {
-        while self.peek().is_some_and(|c| matches!(c, ' ' | '\t' | '\n' | '\r')) {
+        while self
+            .peek()
+            .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+        {
             self.pos += 1;
         }
     }
 
-    fn expect(&mut self, c: char) -> Result<(), String> {
-        if self.peek() == Some(c) {
+    fn expect(&mut self, b: u8) -> Result<(), String> {
+        if self.peek() == Some(b) {
             self.pos += 1;
             Ok(())
         } else {
-            Err(format!("expected '{c}' at offset {}", self.pos))
+            Err(format!("expected '{}' at offset {}", b as char, self.pos))
         }
     }
 
@@ -200,11 +220,11 @@ impl<'a> Parser<'a> {
         }
         self.skip_ws();
         match self.peek() {
-            Some('{') => {
+            Some(b'{') => {
                 self.pos += 1;
                 let mut pairs = Vec::new();
                 self.skip_ws();
-                if self.peek() == Some('}') {
+                if self.peek() == Some(b'}') {
                     self.pos += 1;
                     return Ok(Value::Object(pairs));
                 }
@@ -212,10 +232,15 @@ impl<'a> Parser<'a> {
                     self.skip_ws();
                     let key = match self.parse_value(depth + 1)? {
                         Value::String(s) => s,
-                        _ => return Err(format!("object key must be a string at offset {}", self.pos)),
+                        _ => {
+                            return Err(format!(
+                                "object key must be a string at offset {}",
+                                self.pos
+                            ))
+                        }
                     };
                     self.skip_ws();
-                    self.expect(':')?;
+                    self.expect(b':')?;
                     let value = self.parse_value(depth + 1)?;
                     if pairs.iter().any(|(k, _)| k == &key) {
                         return Err(format!("duplicate object key '{key}'"));
@@ -223,8 +248,8 @@ impl<'a> Parser<'a> {
                     pairs.push((key, value));
                     self.skip_ws();
                     match self.peek() {
-                        Some(',') => self.pos += 1,
-                        Some('}') => {
+                        Some(b',') => self.pos += 1,
+                        Some(b'}') => {
                             self.pos += 1;
                             return Ok(Value::Object(pairs));
                         }
@@ -232,11 +257,11 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
-            Some('[') => {
+            Some(b'[') => {
                 self.pos += 1;
                 let mut items = Vec::new();
                 self.skip_ws();
-                if self.peek() == Some(']') {
+                if self.peek() == Some(b']') {
                     self.pos += 1;
                     return Ok(Value::Array(items));
                 }
@@ -244,8 +269,8 @@ impl<'a> Parser<'a> {
                     items.push(self.parse_value(depth + 1)?);
                     self.skip_ws();
                     match self.peek() {
-                        Some(',') => self.pos += 1,
-                        Some(']') => {
+                        Some(b',') => self.pos += 1,
+                        Some(b']') => {
                             self.pos += 1;
                             return Ok(Value::Array(items));
                         }
@@ -253,62 +278,61 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
-            Some('"') => Ok(Value::String(self.parse_string()?)),
-            Some('t') => self.parse_keyword("true", Value::Bool(true)),
-            Some('f') => self.parse_keyword("false", Value::Bool(false)),
-            Some('n') => self.parse_keyword("null", Value::Null),
-            Some(c) if c == '-' || c.is_ascii_digit() => self.parse_number(),
+            Some(b'"') => Ok(Value::String(self.parse_string()?)),
+            Some(b't') => self.parse_keyword("true", Value::Bool(true)),
+            Some(b'f') => self.parse_keyword("false", Value::Bool(false)),
+            Some(b'n') => self.parse_keyword("null", Value::Null),
+            Some(b) if b == b'-' || b.is_ascii_digit() => self.parse_number(),
             _ => Err(format!("unexpected character at offset {}", self.pos)),
         }
     }
 
     fn parse_keyword(&mut self, keyword: &str, value: Value) -> Result<Value, String> {
-        for expected in keyword.chars() {
-            if self.peek() != Some(expected) {
-                return Err(format!("invalid literal at offset {}", self.pos));
-            }
-            self.pos += 1;
+        if self.input[self.pos..].starts_with(keyword) {
+            self.pos += keyword.len();
+            Ok(value)
+        } else {
+            Err(format!("invalid literal at offset {}", self.pos))
         }
-        Ok(value)
     }
 
     fn parse_number(&mut self) -> Result<Value, String> {
         // Strict JSON number grammar: -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?
         let start = self.pos;
-        if self.peek() == Some('-') {
+        if self.peek() == Some(b'-') {
             self.pos += 1;
         }
         match self.peek() {
-            Some('0') => self.pos += 1,
-            Some(c) if c.is_ascii_digit() => {
-                while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            Some(b'0') => self.pos += 1,
+            Some(b) if b.is_ascii_digit() => {
+                while self.peek().is_some_and(|b| b.is_ascii_digit()) {
                     self.pos += 1;
                 }
             }
             _ => return Err(format!("invalid number at offset {start}")),
         }
-        if self.peek() == Some('.') {
+        if self.peek() == Some(b'.') {
             self.pos += 1;
-            if !self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            if !self.peek().is_some_and(|b| b.is_ascii_digit()) {
                 return Err(format!("invalid number at offset {start}"));
             }
-            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            while self.peek().is_some_and(|b| b.is_ascii_digit()) {
                 self.pos += 1;
             }
         }
-        if matches!(self.peek(), Some('e') | Some('E')) {
+        if matches!(self.peek(), Some(b'e') | Some(b'E')) {
             self.pos += 1;
-            if matches!(self.peek(), Some('+') | Some('-')) {
+            if matches!(self.peek(), Some(b'+') | Some(b'-')) {
                 self.pos += 1;
             }
-            if !self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            if !self.peek().is_some_and(|b| b.is_ascii_digit()) {
                 return Err(format!("invalid number at offset {start}"));
             }
-            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            while self.peek().is_some_and(|b| b.is_ascii_digit()) {
                 self.pos += 1;
             }
         }
-        let text: String = self.chars[start..self.pos].iter().collect();
+        let text = &self.input[start..self.pos];
         let value: f64 = text
             .parse()
             .map_err(|_| format!("invalid number '{text}'"))?;
@@ -319,34 +343,44 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_string(&mut self) -> Result<String, String> {
-        self.expect('"')?;
+        self.expect(b'"')?;
         let mut out = String::new();
         loop {
+            let chunk_start = self.pos;
+            while let Some(&b) = self.bytes.get(self.pos) {
+                if b == b'"' || b == b'\\' || b < 0x20 {
+                    break;
+                }
+                self.pos += 1;
+            }
+            if self.pos > chunk_start {
+                out.push_str(&self.input[chunk_start..self.pos]);
+            }
             match self.peek() {
                 None => return Err("unterminated string".to_string()),
-                Some('"') => {
+                Some(b'"') => {
                     self.pos += 1;
                     return Ok(out);
                 }
-                Some('\\') => {
+                Some(b'\\') => {
                     self.pos += 1;
                     match self.peek() {
-                        Some('"') => out.push('"'),
-                        Some('\\') => out.push('\\'),
-                        Some('/') => out.push('/'),
-                        Some('b') => out.push('\u{08}'),
-                        Some('f') => out.push('\u{0C}'),
-                        Some('n') => out.push('\n'),
-                        Some('r') => out.push('\r'),
-                        Some('t') => out.push('\t'),
-                        Some('u') => {
+                        Some(b'"') => out.push('"'),
+                        Some(b'\\') => out.push('\\'),
+                        Some(b'/') => out.push('/'),
+                        Some(b'b') => out.push('\u{08}'),
+                        Some(b'f') => out.push('\u{0C}'),
+                        Some(b'n') => out.push('\n'),
+                        Some(b'r') => out.push('\r'),
+                        Some(b't') => out.push('\t'),
+                        Some(b'u') => {
                             self.pos += 1;
                             let first = self.parse_hex4()?;
                             if (0xD800..0xDC00).contains(&first) {
                                 // High surrogate: expect a low surrogate pair.
-                                if self.peek() == Some('\\') {
+                                if self.peek() == Some(b'\\') {
                                     self.pos += 1;
-                                    if self.peek() == Some('u') {
+                                    if self.peek() == Some(b'u') {
                                         self.pos += 1;
                                         let second = self.parse_hex4()?;
                                         if (0xDC00..0xE000).contains(&second) {
@@ -368,13 +402,10 @@ impl<'a> Parser<'a> {
                     }
                     self.pos += 1;
                 }
-                Some(c) if (c as u32) < 0x20 => {
+                Some(b) if b < 0x20 => {
                     return Err(format!("control character in string at offset {}", self.pos));
                 }
-                Some(c) => {
-                    out.push(c);
-                    self.pos += 1;
-                }
+                _ => unreachable!(),
             }
         }
     }
@@ -382,8 +413,8 @@ impl<'a> Parser<'a> {
     fn parse_hex4(&mut self) -> Result<u32, String> {
         let mut value = 0u32;
         for _ in 0..4 {
-            let c = self.peek().ok_or("truncated \\u escape")?;
-            let digit = c.to_digit(16).ok_or("invalid \\u escape")?;
+            let b = self.peek().ok_or("truncated \\u escape")?;
+            let digit = (b as char).to_digit(16).ok_or("invalid \\u escape")?;
             value = value * 16 + digit;
             self.pos += 1;
         }

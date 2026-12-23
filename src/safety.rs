@@ -2,6 +2,27 @@
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Maximum allowed length (bytes) for a CLI/MCP `--component` name.
+pub const MAX_COMPONENT_NAME_BYTES: usize = 128;
+
+static STAGED_TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+/// Validate a user/agent-supplied component name consistently across CLI and MCP.
+pub fn validate_component_name(name: &str) -> Result<(), SafetyError> {
+    if name.len() > MAX_COMPONENT_NAME_BYTES {
+        return Err(SafetyError::new(format!(
+            "component name exceeds {MAX_COMPONENT_NAME_BYTES} byte limit"
+        )));
+    }
+    if name.chars().any(|c| c.is_control()) {
+        return Err(SafetyError::new(
+            "component name must not contain control characters",
+        ));
+    }
+    Ok(())
+}
 
 /// System directories that must never be used as an output target.
 #[cfg(unix)]
@@ -835,6 +856,144 @@ pub fn open_write_nofollow(
     }
 }
 
+/// A guarded file write handle. When `allow_overwrite` is true, writes go
+/// to an exclusively created sibling temp file and are atomically renamed
+/// into place on [`StagedFile::commit`]. This avoids truncating existing
+/// hardlinks or destroying the prior file if writing fails or exceeds a
+/// byte cap, and narrows symlink TOCTOU windows on platforms without
+/// `O_NOFOLLOW`.
+pub struct StagedFile {
+    file: Option<fs::File>,
+    target: PathBuf,
+    temp_path: Option<PathBuf>,
+    committed: bool,
+}
+
+impl StagedFile {
+    pub fn file_mut(&mut self) -> &mut fs::File {
+        self.file.as_mut().expect("staged file still open")
+    }
+
+    /// Finish writing and move a staged overwrite into place.
+    pub fn commit(mut self) -> Result<(), SafetyError> {
+        drop(self.file.take());
+        if let Some(tmp) = self.temp_path.take() {
+            if let Ok(meta) = fs::symlink_metadata(&self.target) {
+                if meta.file_type().is_symlink() {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(SafetyError::new(format!(
+                        "safety block: refusing to overwrite symlink ({})",
+                        self.target.display()
+                    )));
+                }
+                if meta.is_dir() {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(SafetyError::new(format!(
+                        "safety block: refusing to overwrite directory ({})",
+                        self.target.display()
+                    )));
+                }
+            }
+            if let Err(e) = fs::rename(&tmp, &self.target) {
+                let _ = fs::remove_file(&tmp);
+                return Err(SafetyError::runtime(format!(
+                    "cannot commit file ({}): {e}",
+                    self.target.display()
+                )));
+            }
+        }
+        self.committed = true;
+        Ok(())
+    }
+
+    /// Discard the write and remove the newly created or staged file.
+    pub fn abort(mut self) {
+        drop(self.file.take());
+        let path = self.temp_path.take().unwrap_or_else(|| self.target.clone());
+        let _ = fs::remove_file(path);
+        self.committed = true;
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if !self.committed {
+            drop(self.file.take());
+            if let Some(tmp) = self.temp_path.take() {
+                let _ = fs::remove_file(tmp);
+            }
+        }
+    }
+}
+
+/// Open a target file for guarded writing. Without `allow_overwrite`, uses
+/// atomic `create_new(true)` directly at `target` (returning `Ok(None)` if
+/// a regular file already exists). With `allow_overwrite`, stages writes in
+/// an exclusively created sibling temp file and replaces `target` on commit.
+pub fn open_staged_write_nofollow(
+    target: &Path,
+    allow_overwrite: bool,
+) -> Result<Option<StagedFile>, SafetyError> {
+    if !allow_overwrite {
+        return Ok(open_write_nofollow(target, false)?.map(|file| StagedFile {
+            file: Some(file),
+            target: target.to_path_buf(),
+            temp_path: None,
+            committed: false,
+        }));
+    }
+
+    if let Ok(meta) = fs::symlink_metadata(target) {
+        if meta.file_type().is_symlink() {
+            return Err(SafetyError::new(format!(
+                "safety block: refusing to overwrite symlink ({})",
+                target.display()
+            )));
+        }
+        if meta.is_dir() {
+            return Err(SafetyError::new(format!(
+                "safety block: refusing to overwrite directory ({})",
+                target.display()
+            )));
+        }
+    }
+
+    let parent = target.parent().ok_or_else(|| {
+        SafetyError::new(format!(
+            "safety block: target path has no parent directory ({})",
+            target.display()
+        ))
+    })?;
+    let pid = std::process::id();
+    let seq = STAGED_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    for attempt in 0..32u32 {
+        let tmp_path = parent.join(format!(".rustport-tmp-{pid}-{seq}-{attempt}"));
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        match opts.open(&tmp_path) {
+            Ok(file) => {
+                return Ok(Some(StagedFile {
+                    file: Some(file),
+                    target: target.to_path_buf(),
+                    temp_path: Some(tmp_path),
+                    committed: false,
+                }));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(SafetyError::runtime(format!(
+                    "cannot create staged temp file ({}): {e}",
+                    tmp_path.display()
+                )));
+            }
+        }
+    }
+    Err(SafetyError::runtime(format!(
+        "cannot allocate unique staged temp file in {}",
+        parent.display()
+    )))
+}
+
 /// Escape arbitrary text for safe inclusion inside a Rust double-quoted string literal.
 pub fn escape_rust_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -1158,5 +1317,43 @@ mod tests {
         assert!(SafetyLimits { max_files: 0, ..SafetyLimits::default() }.validate().is_err());
         assert!(SafetyLimits { max_files: usize::MAX, ..SafetyLimits::default() }.validate().is_err());
         assert!(SafetyLimits { max_bytes: u64::MAX, ..SafetyLimits::default() }.validate().is_err());
+    }
+
+    #[test]
+    fn component_name_validation_blocks_oversize_and_control() {
+        assert!(validate_component_name("ConvertedPage").is_ok());
+        assert!(validate_component_name(&"A".repeat(MAX_COMPONENT_NAME_BYTES)).is_ok());
+        assert!(validate_component_name(&"A".repeat(MAX_COMPONENT_NAME_BYTES + 1)).is_err());
+        assert!(validate_component_name("Bad\nName").is_err());
+        assert!(validate_component_name("Bad\0Name").is_err());
+    }
+
+    #[test]
+    fn staged_overwrite_preserves_hardlink_and_original_on_abort() {
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("rustport-staged-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let target = base.join("out.txt");
+        let hardlink = base.join("link.txt");
+        fs::write(&target, "original").unwrap();
+        fs::hard_link(&target, &hardlink).unwrap();
+
+        // Aborted overwrite must leave the original target intact.
+        let mut staged = open_staged_write_nofollow(&target, true).unwrap().unwrap();
+        std::io::Write::write_all(staged.file_mut(), b"partial").unwrap();
+        staged.abort();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+
+        // Committed overwrite replaces target without mutating the hardlink.
+        let mut staged = open_staged_write_nofollow(&target, true).unwrap().unwrap();
+        std::io::Write::write_all(staged.file_mut(), b"updated").unwrap();
+        staged.commit().unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "updated");
+        assert_eq!(fs::read_to_string(&hardlink).unwrap(), "original");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
