@@ -4,6 +4,11 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1-rc.3] - 2026-12-24
+
+### Fixed
+- **Windows release build shell compatibility (`.github/workflows/release.yml`)**: Explicitly set `shell: bash` on the `Build release binary` step so `"$MATRIX_TARGET"` expands consistently across Linux, macOS, and Windows runners (fixing the `Build (windows-x86_64)` / `Build (windows-aarch64)` failure observed on `v0.2.1-rc.1`).
+
 ## [0.2.1-rc.2] - 2026-12-24
 
 ### Added
