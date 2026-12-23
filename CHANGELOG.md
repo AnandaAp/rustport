@@ -4,6 +4,12 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-rc01] - 2026-12-24
+
+### Release Candidate Freeze
+- **Release candidate verification (`v0.2.0-rc01`)**: Feature-freeze candidate consolidating all `v0.2.0-alpha01` through `v0.2.0-beta03` work ? modularized `src/porter/`, TS props & dynamic attribute extraction, `useMemo`/`useCallback` preludes, sentinel/URL/raw-HTML security guardrails (HTML/JSX/Vue/Svelte/Astro/`srcdoc`), Windows deep-nesting stack-safety cap (`64`), MSRV `1.70` / Clippy zero-warning hygiene, and real-world integration test suite.
+- **Verified standing invariants**: zero external dependencies in `Cargo.lock`, zero `unsafe` blocks and zero `std::process::Command` in `src/`, `--locked` release binary smoke-tested end-to-end.
+
 ## [0.2.0-beta03] - 2026-12-23
 
 ### Added
