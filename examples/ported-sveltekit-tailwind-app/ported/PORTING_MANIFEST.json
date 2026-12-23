@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "source_root": "examples/ported-sveltekit-tailwind-app/source",
+  "framework": {"id": "leptos", "name": "Leptos", "category": "Web Fullstack (WASM)", "targets": ["web-wasm", "ssr", "hydration"], "description": "Pure Rust web framework with fine-grained reactive signals (similar to SolidJS), supporting CSR, SSR, and hydration.", "pros": ["High web runtime performance without a virtual DOM", "Integrated SSR, hydration, and server functions", "Supports automatic HTML/JSX/SFC -> view! conversion in rustport", "Clean, ergonomic signal-based state management"], "cons": ["Web-focused rather than native desktop GUI", "Steeper learning curve for macros, lifetimes, and signals", "Longer compile times on large projects"], "best_for": "Modern fullstack web apps and SaaS built 100% in Rust + WASM.", "maturity": "High (active)", "auto_html_convert": true},
+  "detected_stacks": ["SvelteKit (Web)"],
+  "html_files": [],
+  "jsx_files": [],
+  "sfc_files": ["src/routes/(dashboard)/orders/[id=integer]/+page.svelte", "src/routes/+page.svelte", "src/routes/settings/+page.svelte"],
+  "css_files": ["src/app.css", "src/routes/card.module.css"],
+  "asset_files": ["public/badge.svg"],
+  "code_files_pending_port": ["src/routes/(dashboard)/orders/[id=integer]/+page.svelte", "src/routes/+page.svelte", "src/routes/settings/+page.svelte"],
+  "excluded_files": [],
+  "warnings": []
+}

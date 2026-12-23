@@ -346,6 +346,7 @@ cargo test --test porting_matrix    # language/stack matrix only
 - [docs/SECURITY_AUDIT.md](./docs/SECURITY_AUDIT.md) → beta03 + v0.1.5 audit scope, findings, fixes, residual risks.
 - [docs/ROADMAP.md](./docs/ROADMAP.md) → `v0.2.x` -> `v0.3.x` milestone plan and standing invariants.
 - [examples/ported-react-app](./examples/ported-react-app/README.md) → Hand-written React source plus committed generated Dioxus scaffold.
+- [examples/ported-sveltekit-tailwind-app](./examples/ported-sveltekit-tailwind-app/README.md) → Hand-written SvelteKit (Svelte 5 runes + Tailwind v4 + file-based routing) source plus committed generated Leptos scaffold.
 
 ### AI Agent & Plugin Support
 

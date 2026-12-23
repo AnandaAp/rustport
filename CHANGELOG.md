@@ -4,6 +4,12 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1-rc.2] - 2026-12-24
+
+### Added
+- **Real-world SvelteKit + Tailwind v4 example (`examples/ported-sveltekit-tailwind-app/`)**: Added a committed hand-written SvelteKit (Svelte 5 runes, Tailwind CSS v4, CSS module, multi-page file-based routing) source plus its generated Leptos scaffold (`src/routes.rs`, `index.html`, `src/converted/`, `PORTING_PLAN.md`, `PORTING_STATE.json`, `PORTING_MANIFEST.json`) and linked it in `README.md`.
+- **Crate-level rustdoc parity (`src/lib.rs`)**: Synced crate-root documentation for `cargo publish` / `docs.rs` with the current `README.md`.
+
 ## [0.2.1-rc.1] - 2026-12-24
 
 ### Added
