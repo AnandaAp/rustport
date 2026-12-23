@@ -1814,8 +1814,36 @@ fn extract_hook_prelude(source: &str, target: HtmlTarget) -> Vec<String> {
     }
     positioned.extend(extract_use_effect_prelude(source, target));
     positioned.extend(extract_use_ref_prelude(source, target));
+    positioned.extend(extract_memo_callback_prelude(source, target, "useMemo"));
+    positioned.extend(extract_memo_callback_prelude(source, target, "useCallback"));
     positioned.sort_by_key(|(pos, _)| *pos);
     positioned.into_iter().map(|(_, line)| line).collect()
+}
+
+fn extract_memo_callback_prelude(
+    source: &str,
+    target: HtmlTarget,
+    hook_name: &str,
+) -> Vec<(usize, String)> {
+    let hint = match (hook_name, target) {
+        ("useMemo", HtmlTarget::DioxusRsx) => "dioxus use_memo",
+        ("useMemo", HtmlTarget::LeptosView) => "leptos Memo::new",
+        ("useMemo", HtmlTarget::YewHtml) => "yew use_memo",
+        ("useCallback", HtmlTarget::DioxusRsx) => "dioxus use_callback",
+        ("useCallback", HtmlTarget::LeptosView) => "leptos Callback::new",
+        ("useCallback", HtmlTarget::YewHtml) => "yew use_callback",
+        _ => return Vec::new(),
+    };
+    scan_hook_calls(source, hook_name)
+        .into_iter()
+        .map(|call| {
+            let summary = collapse_expr_cap(&call.args, 120);
+            (
+                call.pos,
+                format!("// TODO port {hook_name} ({hint}): {summary}"),
+            )
+        })
+        .collect()
 }
 
 /// One `name<generic>(args)` hook call site found outside strings/comments.

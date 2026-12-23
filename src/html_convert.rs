@@ -574,7 +574,7 @@ fn dangerous_url_scheme(val: &str) -> Option<&'static str> {
 fn is_raw_html_sink_attr(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "dangerouslysetinnerhtml" | "v-html" | "set:html"
+        "dangerouslysetinnerhtml" | "v-html" | "set:html" | "srcdoc"
     )
 }
 

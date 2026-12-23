@@ -4,6 +4,15 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-beta02] - 2026-12-23
+
+### Added
+- **Real-world integration test suite (`tests/real_world_cases.rs`)**: Added end-to-end production scenario tests spanning E-Commerce Checkout TSX (`useState`/`useMemo`/`useCallback`/`useEffect`/`useRef`, TS arrays/ReactNode/optional props, dynamic attrs), SaaS untrusted user-content XSS hardening, Vue 3/SvelteKit/Astro SFC components, and full-cycle `port` -> `resume` idempotency with asset/CSS copying across Dioxus, Leptos, and Yew.
+- **`useMemo` & `useCallback` hook preludes (`src/jsx_convert.rs`)**: Surfaces `useMemo` and `useCallback` calls as target-aware `// TODO` preludes (`use_memo`/`Memo::new`/`use_callback`/`Callback::new`) in source order instead of omitting them silently.
+
+### Security
+- **`iframe srcdoc` raw HTML sink guardrail (`src/html_convert.rs`, `docs/SECURITY_AUDIT.md`)**: Extended raw HTML sink detection to flag `srcdoc` with `// SECURITY: raw HTML sink (srcdoc) requires sanitization before porting` across all markup targets.
+
 ## [0.2.0-beta01] - 2026-12-23
 
 ### Security & SFC Parity
