@@ -336,6 +336,35 @@ jobs:
             release-assets/rustport-*
             release-assets/SHA256SUMS.txt
 
+  publish:
+    name: Publish crate and MCP registry
+    needs: ci
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Publish to crates.io (skip if version exists)
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if curl -sf -A "rustport-release" "https://crates.io/api/v1/crates/rustport/$VERSION" >/dev/null; then
+            echo "rustport $VERSION already on crates.io, skipping"
+          else
+            cargo publish --locked
+          fi
+      - name: Publish to MCP registry (OIDC, no stored secret)
+        run: |
+          curl -fsSL -o mcp-publisher.tar.gz "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz"
+          tar xf mcp-publisher.tar.gz mcp-publisher
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish || echo "registry publish skipped or version already listed"
+
   purge-cache:
     name: Purge GitHub Actions Caches
     needs: [ci, build, build-ios, release]
