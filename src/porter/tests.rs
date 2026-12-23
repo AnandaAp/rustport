@@ -835,3 +835,67 @@ fn resume_state_backslash_traversal_rejected() {
     let ok = r#"{"schema_version":1,"framework":"dioxus","pending":[{"path":"back\\slash.html","status":"skipped"}]}"#;
     assert!(parse_resume_state(ok, "dioxus").is_ok());
 }
+
+#[test]
+fn css_and_tailwind_wiring_in_main_rs_and_index_html() {
+    let base = test_dir("css-tailwind-wiring");
+    let src = base.join("src_app");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(
+        src.join("src/globals.css"),
+        "@import \"tailwindcss\";\nbody { margin: 0; }\n",
+    )
+    .unwrap();
+    fs::write(src.join("src/Card.module.css"), ".card { padding: 8px; }\n").unwrap();
+    fs::write(src.join("src/App.tsx"), "export function App() { return <div className=\"card\">Hi</div>; }").unwrap();
+
+    // Dioxus wires global Tailwind CSS into src/main.rs via asset! + document::Stylesheet,
+    // and skips *.module.css from global wiring.
+    let dioxus_out = base.join("out_dioxus");
+    let dioxus_fw = frameworks::find("dioxus").unwrap();
+    let dioxus_opts = PortOptions {
+        source: src.clone(),
+        output: dioxus_out.clone(),
+        copy_assets: true,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    let _ = run_port(&dioxus_opts, dioxus_fw).unwrap();
+    let d_main = fs::read_to_string(dioxus_out.join("src/main.rs")).unwrap();
+    assert!(d_main.contains("asset!(\"/assets/src/globals.css\")"), "{d_main}");
+    assert!(d_main.contains("document::Stylesheet { href: STYLE_0 }"), "{d_main}");
+    assert!(d_main.contains("Tailwind entry detected"), "{d_main}");
+    assert!(!d_main.contains("Card.module.css"), "{d_main}");
+    assert!(!dioxus_out.join("index.html").exists());
+    let d_plan = fs::read_to_string(dioxus_out.join("PORTING_PLAN.md")).unwrap();
+    assert!(d_plan.contains("[Tailwind entry]"), "{d_plan}");
+
+    // Leptos & Yew generate index.html with Trunk CSS links and note it in src/main.rs.
+    for fw_id in ["leptos", "yew"] {
+        let out = base.join(format!("out_{fw_id}"));
+        let fw = frameworks::find(fw_id).unwrap();
+        let opts = PortOptions {
+            source: src.clone(),
+            output: out.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
+            limits: SafetyLimits::default(),
+        };
+        let report = run_port(&opts, fw).unwrap();
+        assert!(report.written_files.iter().any(|f| f == "index.html"), "{fw_id}: {:?}", report.written_files);
+        let html = fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(html.contains("<link data-trunk rel=\"css\" href=\"assets/src/globals.css\" />"), "{fw_id}: {html}");
+        assert!(html.contains("Tailwind entry detected"), "{fw_id}: {html}");
+        assert!(!html.contains("Card.module.css"), "{fw_id}: {html}");
+        let main = fs::read_to_string(out.join("src/main.rs")).unwrap();
+        assert!(main.contains("Stylesheets wired in index.html"), "{fw_id}: {main}");
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}

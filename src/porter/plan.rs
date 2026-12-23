@@ -58,16 +58,21 @@ pub(super) fn build_porting_plan(
         md.push_str("\n## Styles\n");
         md.push_str("Copied stylesheets and the converted modules whose source markup references classes (same directory tree heuristic):\n");
         for style in styles {
+            let tw_tag = if style.is_tailwind {
+                " [Tailwind entry]"
+            } else {
+                ""
+            };
             if style.used_by.is_empty() {
                 md.push_str(&format!(
-                    "- `{}` -> `{}` (no converted module references classes)\n",
+                    "- `{}` -> `{}`{tw_tag} (no converted module references classes)\n",
                     style.source, style.copied_to
                 ));
             } else {
                 let users: Vec<String> =
                     style.used_by.iter().map(|m| format!("`{m}`")).collect();
                 md.push_str(&format!(
-                    "- `{}` -> `{}` (used by: {})\n",
+                    "- `{}` -> `{}`{tw_tag} (used by: {})\n",
                     style.source,
                     style.copied_to,
                     users.join(", ")

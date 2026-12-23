@@ -19,8 +19,8 @@ use crate::scanner::{self, ProjectScan};
 use crate::sfc_convert::{self, SfcFormat};
 
 use assets::{
-    copy_asset_guarded, extract_asset_refs, read_source_has_class, read_text_capped,
-    source_has_class, style_applies, CopyOutcome,
+    copy_asset_guarded, extract_asset_refs, is_tailwind_css, read_source_has_class,
+    read_text_capped, select_wired_stylesheets, source_has_class, style_applies, CopyOutcome,
 };
 use manifest::build_porting_manifest;
 use plan::build_porting_plan;
@@ -249,6 +249,7 @@ pub(crate) struct StyleMapping {
     pub(crate) source: String,
     pub(crate) copied_to: String,
     pub(crate) used_by: Vec<String>,
+    pub(crate) is_tailwind: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -537,26 +538,11 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
         return Ok(report);
     }
 
-    // 2. Write Cargo.toml and src/main.rs.
-    let main_mod_list = if converted_mods.is_empty()
-        && preexisting_mods.is_empty()
-        && planned_modules.is_empty()
-    {
-        vec![]
-    } else {
-        vec!["converted".to_string()]
-    };
+    // 2. Write Cargo.toml (src/main.rs and index.html are written after asset copying so stylesheets can be wired).
     write_guarded(
         &out_root,
         Path::new("Cargo.toml"),
         fw.cargo_toml(&pkg_name).as_bytes(),
-        &opts.limits,
-        &mut report,
-    )?;
-    write_guarded(
-        &out_root,
-        Path::new("src/main.rs"),
-        fw.main_rs(&scan.project_name, &main_mod_list).as_bytes(),
         &opts.limits,
         &mut report,
     )?;
@@ -585,8 +571,12 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
                 note_ref(asset, format!("src/converted/{}.rs", module.mod_name));
             }
         }
+        let mut tailwind_css_files: Vec<String> = Vec::new();
         for css_rel in &scan.css_files {
             if let Some(text) = read_text_capped(&scan.root.join(css_rel), 1024 * 1024) {
+                if is_tailwind_css(&text) {
+                    tailwind_css_files.push(css_rel.clone());
+                }
                 for (_, asset) in extract_asset_refs(&text, css_rel, &scan) {
                     note_ref(&asset, css_rel.clone());
                 }
@@ -665,6 +655,7 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
                     source: rel.clone(),
                     copied_to: target.clone(),
                     used_by: Vec::new(),
+                    is_tailwind: tailwind_css_files.contains(rel),
                 });
             }
         }
@@ -687,6 +678,38 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
                 .skipped_with_reason
                 .push((rel.clone(), "copy_assets_not_requested".to_string()));
         }
+    }
+
+    let main_mod_list = if converted_mods.is_empty()
+        && preexisting_mods.is_empty()
+        && planned_modules.is_empty()
+    {
+        vec![]
+    } else {
+        vec!["converted".to_string()]
+    };
+    let wired_styles = select_wired_stylesheets(&styles);
+    write_guarded(
+        &out_root,
+        Path::new("src/main.rs"),
+        crate::templates::main_rs_with_styles(
+            fw.id,
+            &scan.project_name,
+            &main_mod_list,
+            &wired_styles,
+        )
+        .as_bytes(),
+        &opts.limits,
+        &mut report,
+    )?;
+    if let Some(html) = crate::templates::index_html(fw.id, &scan.project_name, &wired_styles) {
+        write_guarded(
+            &out_root,
+            Path::new("index.html"),
+            html.as_bytes(),
+            &opts.limits,
+            &mut report,
+        )?;
     }
 
     // 4. Write converted modules (headers name copied stylesheets), then

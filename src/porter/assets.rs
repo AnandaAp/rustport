@@ -278,3 +278,69 @@ pub(super) fn copy_asset_guarded(
     report.written_files.push(rel_str);
     Ok(CopyOutcome::Copied(copied))
 }
+
+/// Detect Tailwind CSS entry directives (v3 `@tailwind base|components|utilities`
+/// or v4 `@import "tailwindcss"` / `@import 'tailwindcss'`).
+pub(super) fn is_tailwind_css(text: &str) -> bool {
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.starts_with("@tailwind ")
+            || line.starts_with("@tailwind\t")
+            || line.contains("@import \"tailwindcss\"")
+            || line.contains("@import 'tailwindcss'")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_css_module(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".module.css")
+}
+
+fn global_css_priority(source: &str, is_tailwind: bool) -> u8 {
+    if is_tailwind {
+        return 0;
+    }
+    let file = source
+        .rsplit('/')
+        .next()
+        .unwrap_or(source)
+        .to_ascii_lowercase();
+    if matches!(
+        file.as_str(),
+        "globals.css"
+            | "global.css"
+            | "tailwind.css"
+            | "index.css"
+            | "app.css"
+            | "main.css"
+            | "style.css"
+            | "styles.css"
+    ) {
+        1
+    } else {
+        2
+    }
+}
+
+/// Select copied non-module stylesheets to wire into `main.rs` / `index.html`,
+/// prioritizing Tailwind entries and canonical global stylesheets first.
+pub(super) fn select_wired_stylesheets(
+    styles: &[super::StyleMapping],
+) -> Vec<crate::templates::WiredStylesheet> {
+    let mut ranked: Vec<(u8, &super::StyleMapping)> = styles
+        .iter()
+        .filter(|s| !is_css_module(&s.source))
+        .map(|s| (global_css_priority(&s.source, s.is_tailwind), s))
+        .collect();
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.copied_to.cmp(&b.1.copied_to)));
+    ranked
+        .into_iter()
+        .map(|(_, s)| crate::templates::WiredStylesheet {
+            path: s.copied_to.clone(),
+            is_tailwind: s.is_tailwind,
+        })
+        .collect()
+}
