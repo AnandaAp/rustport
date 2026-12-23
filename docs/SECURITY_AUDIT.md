@@ -244,3 +244,42 @@ browser XSS patterns:
    Normalizes `$`-prefixed and non-identifier prop names (e.g. `$active`,
    `$$id`) and Rust keywords into valid Rust identifiers across all three
    markup targets, backed by new security regression tests.
+## Follow-up Hardening -> v0.2.1
+
+A fourth security pass audited all `v0.2.1` additions (SFC semantic parity,
+CSS/Tailwind wiring, file-based routing) and CI/release workflows:
+
+1. **SFC forged internal token neutralization (`src/sfc_convert.rs`):**
+   Neutralizes attacker-supplied `data-rp-*` attributes and `__RP_SFC_*`
+   comment markers before Stage A -> Stage B lowering, and caps recursive SFC
+   template traversal at `MAX_SFC_DEPTH = 64` (covered by unit, E2E, and
+   seeded-LCG mutation tests).
+2. **Router hardening (`src/porter/routes.rs`):**
+   Ignores framework-private `_`-prefixed directories/files in Next.js and
+   Astro, reserves `NotFound` and shifts Yew fallback to `/_not_found` when a
+   project defines `/404`, and uses exact segment matching for Dioxus
+   catch-all parameters (`is_catch_all_param`).
+3. **Stylesheet comment & asset rewrite hardening (`src/porter/mod.rs`):**
+   Sanitizes `style.copied_to` and `style.source` with
+   `safety::escape_rust_str` in generated `// Stylesheet:` headers, and limits
+   `asset_rewrites` to escaped quoted string literals (`"original"` ->
+   `"copied_to"`) capped at 512 entries.
+4. **HTML attribute & Markdown inline escaping (`src/templates.rs`, `src/porter/plan.rs`):**
+   Escapes `'` (`&#39;`) and strips ASCII control characters in
+   `escape_html_attr`, and applies `escape_md_inline` / `escape_md_cell`
+   across all user-derived paths in `PORTING_PLAN.md`.
+5. **Bounded interactive stdin (`src/frameworks.rs`):**
+   Caps `prompt_framework()` stdin reads via `Read::take(1024)`.
+6. **Workflow & supply-chain hardening (`.github/workflows/ci.yml`, `.github/workflows/release.yml`):**
+   Eliminated all `${{ ... }}` expression interpolations inside `run:` shell
+   blocks (moved to `env:` variables) and added SHA-1 checksum verification
+   (`5107f898313790e449e87eee2183d9a20602dee9`) for the Android NDK r30
+   (`30.0.16248370`, API 37) Linux download fallback.
+7. **MCP JSON-RPC 2.0 & tool-boundary hardening (`src/mcp.rs`):**
+   Enforces JSON-RPC `2.0` object envelopes, validates `id` types and length
+   (`<= 256` chars, no control chars, rejecting object/array IDs without
+   reflecting them), rejects empty batches (`[]`) with `-32600`, negotiates
+   `initialize.protocolVersion` against an explicit allowlist instead of
+   echoing untrusted strings, truncates reflected names in error messages,
+   rejects whitespace-only paths, validates `SafetyLimits` in MCP `scan`/`port`,
+   and advertises `additionalProperties: false` on every tool schema.

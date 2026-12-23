@@ -1,0 +1,9 @@
+{
+  "name": "sveltekit-ops-dashboard",
+  "private": true,
+  "dependencies": {
+    "@sveltejs/kit": "^2.15.0",
+    "svelte": "^5.16.0",
+    "tailwindcss": "^4.0.0"
+  }
+}

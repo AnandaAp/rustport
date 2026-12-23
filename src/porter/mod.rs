@@ -3,6 +3,7 @@
 mod assets;
 mod manifest;
 mod plan;
+mod routes;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -19,8 +20,8 @@ use crate::scanner::{self, ProjectScan};
 use crate::sfc_convert::{self, SfcFormat};
 
 use assets::{
-    copy_asset_guarded, extract_asset_refs, read_source_has_class, read_text_capped,
-    source_has_class, style_applies, CopyOutcome,
+    copy_asset_guarded, extract_asset_refs, is_tailwind_css, read_source_has_class,
+    read_text_capped, select_wired_stylesheets, source_has_class, style_applies, CopyOutcome,
 };
 use manifest::build_porting_manifest;
 use plan::build_porting_plan;
@@ -249,6 +250,7 @@ pub(crate) struct StyleMapping {
     pub(crate) source: String,
     pub(crate) copied_to: String,
     pub(crate) used_by: Vec<String>,
+    pub(crate) is_tailwind: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -537,26 +539,11 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
         return Ok(report);
     }
 
-    // 2. Write Cargo.toml and src/main.rs.
-    let main_mod_list = if converted_mods.is_empty()
-        && preexisting_mods.is_empty()
-        && planned_modules.is_empty()
-    {
-        vec![]
-    } else {
-        vec!["converted".to_string()]
-    };
+    // 2. Write Cargo.toml (src/main.rs and index.html are written after asset copying so stylesheets can be wired).
     write_guarded(
         &out_root,
         Path::new("Cargo.toml"),
         fw.cargo_toml(&pkg_name).as_bytes(),
-        &opts.limits,
-        &mut report,
-    )?;
-    write_guarded(
-        &out_root,
-        Path::new("src/main.rs"),
-        fw.main_rs(&scan.project_name, &main_mod_list).as_bytes(),
         &opts.limits,
         &mut report,
     )?;
@@ -585,8 +572,12 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
                 note_ref(asset, format!("src/converted/{}.rs", module.mod_name));
             }
         }
+        let mut tailwind_css_files: Vec<String> = Vec::new();
         for css_rel in &scan.css_files {
             if let Some(text) = read_text_capped(&scan.root.join(css_rel), 1024 * 1024) {
+                if is_tailwind_css(&text) {
+                    tailwind_css_files.push(css_rel.clone());
+                }
                 for (_, asset) in extract_asset_refs(&text, css_rel, &scan) {
                     note_ref(&asset, css_rel.clone());
                 }
@@ -665,6 +656,7 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
                     source: rel.clone(),
                     copied_to: target.clone(),
                     used_by: Vec::new(),
+                    is_tailwind: tailwind_css_files.contains(rel),
                 });
             }
         }
@@ -734,6 +726,49 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
             .collect();
     }
 
+    let page_routes = routes::extract_page_routes(&scan, &module_sources);
+    let router_stub = routes::render_router_stub(fw.id, &page_routes);
+    if let Some(ref stub) = router_stub {
+        write_guarded(
+            &out_root,
+            Path::new("src/routes.rs"),
+            stub.as_bytes(),
+            &opts.limits,
+            &mut report,
+        )?;
+    }
+
+    let mut main_mod_list = Vec::new();
+    if !all_mods.is_empty() {
+        main_mod_list.push("converted".to_string());
+    }
+    if router_stub.is_some() {
+        main_mod_list.push("routes".to_string());
+    }
+    let wired_styles = select_wired_stylesheets(&styles);
+    write_guarded(
+        &out_root,
+        Path::new("src/main.rs"),
+        crate::templates::main_rs_with_styles(
+            fw.id,
+            &scan.project_name,
+            &main_mod_list,
+            &wired_styles,
+        )
+        .as_bytes(),
+        &opts.limits,
+        &mut report,
+    )?;
+    if let Some(html) = crate::templates::index_html(fw.id, &scan.project_name, &wired_styles) {
+        write_guarded(
+            &out_root,
+            Path::new("index.html"),
+            html.as_bytes(),
+            &opts.limits,
+            &mut report,
+        )?;
+    }
+
     // 5. Write agent-friendly manifest and human migration guide.
     let manifest_json = build_porting_manifest(&scan, fw, &report);
     write_guarded(
@@ -767,6 +802,7 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
         &converted_mods,
         &preexisting_mods,
         &styles,
+        &page_routes,
         &report,
     );
     write_guarded(
@@ -806,15 +842,19 @@ fn write_planned_modules(
                 if style_applies(&style.source, &module.rel_source) {
                     text.push_str(&format!(
                         "// Stylesheet: {} (copied from {})\n",
-                        style.copied_to, style.source
+                        safety::escape_rust_str(&style.copied_to),
+                        safety::escape_rust_str(&style.source),
                     ));
                 }
             }
         }
         let mut body = module.text.clone();
-        for (original, copied_to) in asset_rewrites {
-            if body.contains(original.as_str()) {
-                body = body.replace(original.as_str(), copied_to);
+        const MAX_ASSET_REWRITES: usize = 512;
+        for (original, copied_to) in asset_rewrites.iter().take(MAX_ASSET_REWRITES) {
+            let quoted_orig = format!("\"{}\"", safety::escape_rust_str(original));
+            if body.contains(&quoted_orig) {
+                let quoted_new = format!("\"{}\"", safety::escape_rust_str(copied_to));
+                body = body.replace(&quoted_orig, &quoted_new);
             }
         }
         text.push_str(&body);

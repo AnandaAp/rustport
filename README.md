@@ -9,7 +9,7 @@
 [![Rust](https://img.shields.io/badge/rust-100%25%20std-orange?logo=rust)](https://www.rust-lang.org/)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](#why-zero-dependencies)
 [![Agent Safe](https://img.shields.io/badge/agent--safe-strict%20guardrails-blue)](#agent-safety-guarantees)
-[![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)](#license)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](#license)
 
 ---
 
@@ -152,10 +152,10 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 - **Android / iOS:** `aarch64` (`.tar.gz`)
 
 ```bash
-# Example (Linux x86_64, current release v0.2.0)
-curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.2.0/rustport-v0.2.0-linux-x86_64.tar.gz \
+# Example (Linux x86_64, current release v0.2.1)
+curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.2.1/rustport-v0.2.1-linux-x86_64.tar.gz \
   | tar -xz
-sudo mv rustport-v0.2.0-linux-x86_64/rustport /usr/local/bin/
+sudo mv rustport-v0.2.1-linux-x86_64/rustport /usr/local/bin/
 rustport --help
 ```
 
@@ -346,6 +346,7 @@ cargo test --test porting_matrix    # language/stack matrix only
 - [docs/SECURITY_AUDIT.md](./docs/SECURITY_AUDIT.md) → beta03 + v0.1.5 audit scope, findings, fixes, residual risks.
 - [docs/ROADMAP.md](./docs/ROADMAP.md) → `v0.2.x` -> `v0.3.x` milestone plan and standing invariants.
 - [examples/ported-react-app](./examples/ported-react-app/README.md) → Hand-written React source plus committed generated Dioxus scaffold.
+- [examples/ported-sveltekit-tailwind-app](./examples/ported-sveltekit-tailwind-app/README.md) → Hand-written SvelteKit (Svelte 5 runes + Tailwind v4 + file-based routing) source plus committed generated Leptos scaffold.
 
 ### AI Agent & Plugin Support
 
@@ -367,4 +368,4 @@ This repository ships thin manifests/pointers that all route to [AGENTS.md](./AG
 
 ## License
 
-[MIT](./LICENSE)
+[MITNC-1.0](./LICENSE) (MIT + NO CLAUDE License)

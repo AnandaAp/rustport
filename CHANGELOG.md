@@ -4,6 +4,28 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-24
+
+### Added
+- **Vue & Svelte SFC semantic parity (`src/sfc_convert.rs`)**: Expanded Vue `<script setup>` (`defineProps`, `ref`, `computed`) and Svelte `<script>` (`export let`, `$props()`, `$state`, `$derived`) lowering plus semantic template directives (`v-if`/`v-else-if`/`v-else`, `v-for` + `:key`, `@event`, `:class`, dynamic bindings, `<slot />`, Svelte `{#if}`, `{#each}`, `on:event`, `class:name`, `{@render children()}`) across Dioxus, Leptos, and Yew.
+- **CSS & Tailwind wiring (`src/porter/assets.rs`, `src/templates.rs`, `src/porter/plan.rs`)**: Detects Tailwind v3 (`@tailwind`) and v4 (`@import "tailwindcss"`) entries, skips `*.module.css`, wires global stylesheets into Dioxus `src/main.rs` (`asset!()` + `document::Stylesheet`) and Leptos/Yew `index.html` (`<link data-trunk rel="css" ... />`), and annotates `[Tailwind entry]` in `PORTING_PLAN.md`.
+- **File-based page-to-route wiring (`src/porter/routes.rs`, `src/porter/mod.rs`, `src/porter/plan.rs`)**: Maps Next.js App Router (`app/**/page.*`), SvelteKit (`src/routes/**/+page.svelte`), and Astro (`src/pages/**`) hierarchies into a `## Routes` table in `PORTING_PLAN.md` and starter `src/routes.rs` stubs (`dioxus-router`, `leptos_router`, `yew-router`).
+- **Real-world SvelteKit + Tailwind v4 example (`examples/ported-sveltekit-tailwind-app/`)**: Added a committed hand-written SvelteKit (Svelte 5 runes, Tailwind CSS v4, CSS module, multi-page file-based routing) source plus its generated Leptos scaffold (`src/routes.rs`, `index.html`, `src/converted/`, `PORTING_PLAN.md`, `PORTING_STATE.json`, `PORTING_MANIFEST.json`) and linked it in `README.md`.
+- **Crate-level rustdoc parity (`src/lib.rs`)**: Synced crate-root documentation for `cargo publish` / `docs.rs` with the current `README.md`.
+- **End-to-end & regression test suites (`tests/real_world_cases.rs`, `tests/cli_instrumentation.rs`)**: Added cross-feature `v0.2.1` E2E tests (SvelteKit + Tailwind v4 + routing + `--dry-run`/`--resume`, Vue + Tailwind v3 + adversarial route hardening, CLI/MCP `convert-sfc` & `port`, and security regression suites).
+
+### Changed
+- **License updated to MITNC-1.0 (`LICENSE`, `Cargo.toml`, `README.md`, plugin manifests)**: Adopted `MIT + NO CLAUDE License` (`LicenseRef-MITNC-1.0`) with `license-file = "LICENSE"` in `Cargo.toml`.
+- **Android release toolchain (`.github/workflows/release.yml`)**: Upgraded Android `aarch64` cross-compilation to **Android NDK r30 LTS (`30.0.16248370`) / API 37** with SHA-1 checksum verification (`5107f898313790e449e87eee2183d9a20602dee9`).
+
+### Fixed
+- **Windows release build shell compatibility (`.github/workflows/release.yml`)**: Explicitly set `shell: bash` on the `Build release binary` step so `"$MATRIX_TARGET"` expands consistently across Linux, macOS, and Windows runners.
+
+### Security
+- **SFC, Porter & Template hardening (`src/sfc_convert.rs`, `src/porter/mod.rs`, `src/porter/routes.rs`, `src/porter/plan.rs`, `src/templates.rs`, `src/frameworks.rs`)**: Neutralizes forged `data-rp-*`/`__RP_SFC_*` tokens, caps SFC nesting (`MAX_SFC_DEPTH = 64`), escapes stylesheet header comments and quoted-only bounded `asset_rewrites`, hardens private `_`-prefixed routes and Yew `NotFound`/`/404` collisions, escapes `'` and control chars in `escape_html_attr`, applies `escape_md_inline` across `PORTING_PLAN.md`, and bounds interactive `prompt_framework` stdin reads to 1024 bytes.
+- **MCP JSON-RPC 2.0 hardening (`src/mcp.rs`)**: Enforces `jsonrpc: "2.0"` object envelopes, validates `id` types and length (`<= 256` chars), rejects empty batches (`[]`) with `-32600`, negotiates `initialize.protocolVersion` against an explicit allowlist, truncates reflected names in error messages, rejects whitespace-only paths, validates `SafetyLimits` on `scan`/`port`, and advertises `additionalProperties: false` on every tool schema.
+- **CI/Release workflow hardening (`.github/workflows/ci.yml`, `.github/workflows/release.yml`)**: Eliminated all `${{ ... }}` expression interpolations inside `run:` shell blocks by moving them to `env:` variables.
+
 ## [0.2.0] - 2026-12-24
 
 ### Added

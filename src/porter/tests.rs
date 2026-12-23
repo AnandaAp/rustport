@@ -341,8 +341,8 @@ fn port_converts_vue_sfc_and_accounts_for_it() {
     assert_eq!(report.converted_sfc_count, 2);
     assert!(report.to_json().contains("\"converted_sfc_count\": 2"), "{}", report.to_json());
     let app = fs::read_to_string(out.join("src/converted/app.rs")).unwrap();
-    assert!(app.contains("v-if"), "{app}");
-    assert!(app.contains("rustport-expr: title"), "{app}");
+    assert!(app.contains("if ok {"), "{app}");
+    assert!(app.contains("\"{title}\""), "{app}");
     // Accounting: SFC files are converted, never in skipped_with_reason.
     assert!(
         !report.skipped_with_reason.iter().any(|(p, _)| p.ends_with(".vue") || p.ends_with(".svelte")),
@@ -834,4 +834,105 @@ fn resume_state_backslash_traversal_rejected() {
     // A Unix backslash filename stays legal.
     let ok = r#"{"schema_version":1,"framework":"dioxus","pending":[{"path":"back\\slash.html","status":"skipped"}]}"#;
     assert!(parse_resume_state(ok, "dioxus").is_ok());
+}
+
+#[test]
+fn css_and_tailwind_wiring_in_main_rs_and_index_html() {
+    let base = test_dir("css-tailwind-wiring");
+    let src = base.join("src_app");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(
+        src.join("src/globals.css"),
+        "@import \"tailwindcss\";\nbody { margin: 0; }\n",
+    )
+    .unwrap();
+    fs::write(src.join("src/Card.module.css"), ".card { padding: 8px; }\n").unwrap();
+    fs::write(src.join("src/App.tsx"), "export function App() { return <div className=\"card\">Hi</div>; }").unwrap();
+
+    // Dioxus wires global Tailwind CSS into src/main.rs via asset! + document::Stylesheet,
+    // and skips *.module.css from global wiring.
+    let dioxus_out = base.join("out_dioxus");
+    let dioxus_fw = frameworks::find("dioxus").unwrap();
+    let dioxus_opts = PortOptions {
+        source: src.clone(),
+        output: dioxus_out.clone(),
+        copy_assets: true,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    let _ = run_port(&dioxus_opts, dioxus_fw).unwrap();
+    let d_main = fs::read_to_string(dioxus_out.join("src/main.rs")).unwrap();
+    assert!(d_main.contains("asset!(\"/assets/src/globals.css\")"), "{d_main}");
+    assert!(d_main.contains("document::Stylesheet { href: STYLE_0 }"), "{d_main}");
+    assert!(d_main.contains("Tailwind entry detected"), "{d_main}");
+    assert!(!d_main.contains("Card.module.css"), "{d_main}");
+    assert!(!dioxus_out.join("index.html").exists());
+    let d_plan = fs::read_to_string(dioxus_out.join("PORTING_PLAN.md")).unwrap();
+    assert!(d_plan.contains("[Tailwind entry]"), "{d_plan}");
+
+    // Leptos & Yew generate index.html with Trunk CSS links and note it in src/main.rs.
+    for fw_id in ["leptos", "yew"] {
+        let out = base.join(format!("out_{fw_id}"));
+        let fw = frameworks::find(fw_id).unwrap();
+        let opts = PortOptions {
+            source: src.clone(),
+            output: out.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
+            limits: SafetyLimits::default(),
+        };
+        let report = run_port(&opts, fw).unwrap();
+        assert!(report.written_files.iter().any(|f| f == "index.html"), "{fw_id}: {:?}", report.written_files);
+        let html = fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(html.contains("<link data-trunk rel=\"css\" href=\"assets/src/globals.css\" />"), "{fw_id}: {html}");
+        assert!(html.contains("Tailwind entry detected"), "{fw_id}: {html}");
+        assert!(!html.contains("Card.module.css"), "{fw_id}: {html}");
+        let main = fs::read_to_string(out.join("src/main.rs")).unwrap();
+        assert!(main.contains("Stylesheets wired in index.html"), "{fw_id}: {main}");
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn file_based_page_to_route_wiring_generates_plan_table_and_router_stubs() {
+    let base = test_dir("page-to-route-wiring");
+    let cases = [
+        ("tests/fixtures/nextjs-app", "dioxus", "/about", "pub enum Route", "Next.js App Router"),
+        ("tests/fixtures/sveltekit", "leptos", "/about", "pub fn AppRouter()", "SvelteKit"),
+        ("tests/fixtures/astro-site", "yew", "/", "pub fn switch(routes: Route)", "Astro"),
+    ];
+
+    for (fixture, fw_id, expected_route, expected_stub, expected_kind) in cases {
+        let out = base.join(format!("out_{fw_id}"));
+        let fw = frameworks::find(fw_id).unwrap();
+        let opts = PortOptions {
+            source: PathBuf::from(fixture),
+            output: out.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
+            limits: SafetyLimits::default(),
+        };
+        let report = run_port(&opts, fw).unwrap();
+        assert!(report.written_files.iter().any(|f| f == "src/routes.rs"), "{fw_id}: {:?}", report.written_files);
+        let plan = fs::read_to_string(out.join("PORTING_PLAN.md")).unwrap();
+        assert!(plan.contains("## Routes"), "{fw_id}:\n{plan}");
+        assert!(plan.contains(&format!("| `{expected_route}` |")), "{fw_id}:\n{plan}");
+        assert!(plan.contains(expected_kind), "{fw_id}:\n{plan}");
+        let routes_rs = fs::read_to_string(out.join("src/routes.rs")).unwrap();
+        assert!(routes_rs.contains(expected_stub), "{fw_id}:\n{routes_rs}");
+        let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
+        assert!(main_rs.contains("pub mod routes;"), "{fw_id}:\n{main_rs}");
+    }
+
+    let _ = fs::remove_dir_all(&base);
 }

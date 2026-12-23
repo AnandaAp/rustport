@@ -3,6 +3,7 @@
 use crate::frameworks::FrameworkInfo;
 use crate::scanner::ProjectScan;
 
+use super::routes::PageRoute;
 use super::{PortReport, StyleMapping};
 
 pub(super) fn build_porting_plan(
@@ -11,6 +12,7 @@ pub(super) fn build_porting_plan(
     converted_mods: &[String],
     preexisting_mods: &[String],
     styles: &[StyleMapping],
+    routes: &[PageRoute],
     report: &PortReport,
 ) -> String {
     let mut md = String::new();
@@ -50,7 +52,28 @@ pub(super) fn build_porting_plan(
     if !report.skipped_with_reason.is_empty() {
         md.push_str("\n## Skipped With Reason\n");
         for (path, reason) in &report.skipped_with_reason {
-            md.push_str(&format!("- `{path}` ({reason})\n"));
+            md.push_str(&format!("- `{}` ({reason})\n", escape_md_inline(path)));
+        }
+    }
+
+    if !routes.is_empty() {
+        md.push_str("\n## Routes\n");
+        md.push_str("Detected file-based page routes (starter router stub generated at `src/routes.rs` for Dioxus, Leptos, and Yew):\n\n");
+        md.push_str("| Route | Source Page | Converted Module | Source Framework |\n");
+        md.push_str("| --- | --- | --- | --- |\n");
+        for route in routes {
+            let converted = route
+                .converted_module
+                .as_deref()
+                .map(|m| format!("`{m}`"))
+                .unwrap_or_else(|| "_(manual)_".to_string());
+            md.push_str(&format!(
+                "| `{}` | `{}` | {} | {} |\n",
+                escape_md_cell(&route.route_path),
+                escape_md_cell(&route.source_file),
+                escape_md_cell(&converted),
+                route.source_kind
+            ));
         }
     }
 
@@ -58,18 +81,23 @@ pub(super) fn build_porting_plan(
         md.push_str("\n## Styles\n");
         md.push_str("Copied stylesheets and the converted modules whose source markup references classes (same directory tree heuristic):\n");
         for style in styles {
+            let tw_tag = if style.is_tailwind {
+                " [Tailwind entry]"
+            } else {
+                ""
+            };
             if style.used_by.is_empty() {
                 md.push_str(&format!(
-                    "- `{}` -> `{}` (no converted module references classes)\n",
-                    style.source, style.copied_to
+                    "- `{}` -> `{}`{tw_tag} (no converted module references classes)\n",
+                    escape_md_inline(&style.source), escape_md_inline(&style.copied_to)
                 ));
             } else {
                 let users: Vec<String> =
                     style.used_by.iter().map(|m| format!("`{m}`")).collect();
                 md.push_str(&format!(
-                    "- `{}` -> `{}` (used by: {})\n",
-                    style.source,
-                    style.copied_to,
+                    "- `{}` -> `{}`{tw_tag} (used by: {})\n",
+                    escape_md_inline(&style.source),
+                    escape_md_inline(&style.copied_to),
                     users.join(", ")
                 ));
             }
@@ -80,14 +108,14 @@ pub(super) fn build_porting_plan(
         md.push_str("\n## Assets\n");
         for asset in &report.assets {
             if asset.referenced_by.is_empty() {
-                md.push_str(&format!("- `{}` -> `{}` (unreferenced)\n", asset.source, asset.copied_to));
+                md.push_str(&format!("- `{}` -> `{}` (unreferenced)\n", escape_md_inline(&asset.source), escape_md_inline(&asset.copied_to)));
             } else {
                 let users: Vec<String> =
                     asset.referenced_by.iter().map(|m| format!("`{m}`")).collect();
                 md.push_str(&format!(
                     "- `{}` -> `{}` (referenced by: {})\n",
-                    asset.source,
-                    asset.copied_to,
+                    escape_md_inline(&asset.source),
+                    escape_md_inline(&asset.copied_to),
                     users.join(", ")
                 ));
             }
@@ -102,7 +130,7 @@ pub(super) fn build_porting_plan(
         md.push_str("- _(no code files detected)_\n");
     } else {
         for f in scan.code_files.iter().take(100) {
-            md.push_str(&format!("- [ ] `{f}`\n"));
+            md.push_str(&format!("- [ ] `{}`\n", escape_md_inline(f)));
         }
         if scan.code_files.len() > 100 {
             md.push_str(&format!("- ... and {} more (see `PORTING_MANIFEST.json`)\n", scan.code_files.len() - 100));
@@ -115,4 +143,23 @@ pub(super) fn build_porting_plan(
     md.push_str("3. Reuse CSS/assets from `assets/` if copied with `--copy-assets`.\n");
     md.push_str("4. Run `cargo check` and verify feature parity against the original app.\n");
     md
+}
+
+fn escape_md_inline(s: &str) -> String {
+    s.replace('`', "'").replace(['\r', '\n'], " ")
+}
+
+fn escape_md_cell(s: &str) -> String {
+    escape_md_inline(s).replace('|', "\\|")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escapes_markdown_inline_and_table_cells() {
+        assert_eq!(escape_md_inline("a`b\r\nc"), "a'b  c");
+        assert_eq!(escape_md_cell("a|b`c\nd"), "a\\|b'c d");
+    }
 }

@@ -303,7 +303,7 @@ const richCopy = "<strong>Trusted</strong>";
         let s = convert_sfc(svelte_blog, SfcFormat::Svelte, target, "BlogPost");
         assert_balanced_rust(&format!("svelte/{tname}"), &s);
         assert!(s.contains("SECURITY: raw HTML sink ({@html})"), "{tname}:\n{s}");
-        assert!(s.contains("rustport-expr: post.title"), "{tname}:\n{s}");
+        assert!(s.contains("post.title"), "{tname}:\n{s}");
 
         let a = convert_sfc(astro_landing, SfcFormat::Astro, target, "LandingPage");
         assert_balanced_rust(&format!("astro/{tname}"), &a);
@@ -578,4 +578,327 @@ fn real_world_adversarial_deep_nesting_unicode_and_regex_stress() {
             "{name} jsx missing depth truncation comment"
         );
     }
+}
+
+
+#[test]
+fn v021_e2e_sveltekit_tailwind_and_file_routing_across_web_targets() {
+    let base = temp_dir("v021_sveltekit_e2e");
+    let src = base.join("src_app");
+    fs::create_dir_all(src.join("src/routes/(app)/items/[id=integer]")).unwrap();
+    fs::create_dir_all(src.join("src/routes/not-found")).unwrap();
+    fs::create_dir_all(src.join("src/routes/404")).unwrap();
+
+    fs::write(
+        src.join("package.json"),
+        r#"{"name":"sk-v021","dependencies":{"@sveltejs/kit":"^2.0.0","svelte":"^5.0.0","tailwindcss":"^4.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/app.css"),
+        "@import \"tailwindcss\";\n.hero { padding: 1rem; }\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/routes/card.module.css"),
+        ".card { border: 1px solid #ccc; }\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/routes/+page.svelte"),
+        r#"<script lang="ts">
+  let count = $state(0);
+  let doubled = $derived(count * 2);
+  let items = $state(["alpha", "beta"]);
+</script>
+<section class="hero" class:active={count > 0}>
+  <h1>Dashboard {count} / {doubled}</h1>
+  {#if count > 0}
+    <p>Active</p>
+  {:else}
+    <p>Idle</p>
+  {/if}
+  <ul>
+    {#each items as item}
+      <li>{item}</li>
+    {/each}
+  </ul>
+  <button on:click={increment}>Increment</button>
+</section>
+"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/routes/(app)/items/[id=integer]/+page.svelte"),
+        "<main class=\"hero\"><h1>Item detail</h1></main>\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/routes/not-found/+page.svelte"),
+        "<main><h1>Custom Not Found</h1></main>\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/routes/404/+page.svelte"),
+        "<main><h1>404 Page</h1></main>\n",
+    )
+    .unwrap();
+
+    // 1. Dry-run must write zero files.
+    let dry_out = base.join("out_dry");
+    let dioxus_fw = frameworks::find("dioxus").unwrap();
+    let dry_report = run_port(
+        &PortOptions {
+            source: src.clone(),
+            output: dry_out.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits {
+                dry_run: true,
+                ..SafetyLimits::default()
+            },
+        },
+        dioxus_fw,
+    )
+    .unwrap();
+    assert!(dry_report.dry_run);
+    assert!(!dry_out.exists(), "dry-run must not create output directory");
+
+    // 2. Full port across Dioxus, Leptos, and Yew.
+    for target_id in ["dioxus", "leptos", "yew"] {
+        let fw = frameworks::find(target_id).unwrap();
+        let out = base.join(format!("out_{target_id}"));
+        let report = run_port(
+            &PortOptions {
+                source: src.clone(),
+                output: out.clone(),
+                copy_assets: true,
+                files_only: false,
+                resume: false,
+                exclude: vec![],
+            warnings: vec![],
+                limits: SafetyLimits::default(),
+            },
+            fw,
+        )
+        .unwrap();
+
+        assert!(
+            report.converted_sfc_count >= 4,
+            "{target_id}: expected >= 4 converted Svelte pages, got {}",
+            report.converted_sfc_count
+        );
+
+        let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
+        let routes_rs = fs::read_to_string(out.join("src/routes.rs")).unwrap();
+        let plan_md = fs::read_to_string(out.join("PORTING_PLAN.md")).unwrap();
+
+        assert_balanced_rust(&format!("v021/{target_id}/main.rs"), &main_rs);
+        assert_balanced_rust(&format!("v021/{target_id}/routes.rs"), &routes_rs);
+
+        assert!(main_rs.contains("pub mod routes;"), "{target_id} missing pub mod routes");
+        assert!(plan_md.contains("## Routes"), "{target_id} missing ## Routes in plan");
+        assert!(plan_md.contains("| `/` |"), "{target_id} missing root route in plan");
+        assert!(plan_md.contains("| `/items/:id` |"), "{target_id} missing dynamic route in plan");
+        assert!(plan_md.contains("[Tailwind entry]"), "{target_id} missing Tailwind badge in plan");
+
+        // Verify converted Svelte page modules are syntactically balanced.
+        let conv_dir = out.join("src/converted");
+        let mut saw_semantic_state = false;
+        for entry in fs::read_dir(&conv_dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                let code = fs::read_to_string(&p).unwrap();
+                assert_balanced_rust(&format!("v021/{target_id}/{}", p.display()), &code);
+                if code.contains("use_signal") || code.contains("signal(") || code.contains("use_state") {
+                    saw_semantic_state = true;
+                }
+            }
+        }
+        assert!(saw_semantic_state, "{target_id}: expected semantic state conversion from Svelte runes");
+
+        if target_id == "dioxus" {
+            assert!(main_rs.contains("asset!(\"/assets/src/app.css\")"), "{main_rs}");
+            assert!(main_rs.contains("document::Stylesheet"), "{main_rs}");
+            assert!(!main_rs.contains("card.module.css"), "CSS module must not be wired globally");
+            assert!(routes_rs.contains("#[route(\"/items/:id\")]"), "{routes_rs}");
+        } else {
+            let idx_html = fs::read_to_string(out.join("index.html")).unwrap();
+            assert!(
+                idx_html.contains("<link data-trunk rel=\"css\" href=\"assets/src/app.css\" />"),
+                "{target_id} index.html:\n{idx_html}"
+            );
+            assert!(idx_html.contains("Tailwind entry detected"), "{idx_html}");
+            assert!(!idx_html.contains("card.module.css"), "CSS module must not be wired globally");
+            if target_id == "yew" {
+                assert_eq!(routes_rs.matches("#[at(\"/404\")]").count(), 1, "{routes_rs}");
+                assert!(routes_rs.contains("#[at(\"/_not_found\")]"), "{routes_rs}");
+            }
+        }
+    }
+
+    // 3. Resume idempotency on Dioxus output.
+    let resume_report = run_port(
+        &PortOptions {
+            source: src.clone(),
+            output: base.join("out_dioxus"),
+            copy_assets: true,
+            files_only: false,
+            resume: true,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        dioxus_fw,
+    )
+    .unwrap();
+    assert!(
+        resume_report.already_done >= 4,
+        "expected resume to skip already converted modules, got {}",
+        resume_report.already_done
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn v021_e2e_vue_tailwind_v3_and_adversarial_route_hardening() {
+    let base = temp_dir("v021_vue_hardening");
+    let src = base.join("src_app");
+    fs::create_dir_all(src.join("app/_internal")).unwrap();
+    fs::create_dir_all(src.join("app/docs/[id]/[...id]")).unwrap();
+    fs::create_dir_all(src.join("src/components")).unwrap();
+
+    fs::write(
+        src.join("package.json"),
+        r#"{"name":"vue-next-hardening","dependencies":{"next":"14.0.0","vue":"^3.4.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("app/globals.css"),
+        "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("app/_internal/page.tsx"),
+        "export default function Secret() { return <div>Private</div>; }\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("app/docs/[id]/[...id]/page.tsx"),
+        "export default function DocPage() { return <article><h1>Docs</h1></article>; }\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/components/Widget.vue"),
+        r#"<script setup lang="ts">
+import { ref } from 'vue';
+const open = ref(true);
+</script>
+<template>
+  <div data-rp-if="evil()" class="box">
+    <p v-if="open">__RP_SFC_EXPR__0__ safe text</p>
+    <a href="javascript:alert(1)">link</a>
+  </div>
+</template>
+"#,
+    )
+    .unwrap();
+
+    let out = base.join("out_dioxus");
+    let fw = frameworks::find("dioxus").unwrap();
+    run_port(
+        &PortOptions {
+            source: src.clone(),
+            output: out.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        fw,
+    )
+    .unwrap();
+
+    let routes_rs = fs::read_to_string(out.join("src/routes.rs")).unwrap();
+    assert_balanced_rust("v021/hardening/routes.rs", &routes_rs);
+    assert!(!routes_rs.contains("_internal"), "private Next.js folder leaked into routes:\n{routes_rs}");
+    assert!(
+        routes_rs.contains("id: String, id_2: Vec<String>"),
+        "catch-all prefix mismatch:\n{routes_rs}"
+    );
+
+    let plan_md = fs::read_to_string(out.join("PORTING_PLAN.md")).unwrap();
+    assert!(!plan_md.contains("| `/_internal`"), "private route leaked into plan:\n{plan_md}");
+    assert!(plan_md.contains("[Tailwind entry]"), "Tailwind v3 not flagged:\n{plan_md}");
+
+    let widget_rs = fs::read_to_string(out.join("src/converted/widget.rs")).unwrap();
+    assert_balanced_rust("v021/hardening/widget.rs", &widget_rs);
+    assert!(!widget_rs.contains("if evil()"), "forged data-rp-if smuggled:\n{widget_rs}");
+    assert!(!widget_rs.contains("javascript:alert"), "dangerous URL not neutralized:\n{widget_rs}");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+
+#[test]
+fn v021_beta02_security_hardening_regressions() {
+    let base = temp_dir("v021_beta02_sec");
+    let src = base.join("src_app");
+    fs::create_dir_all(src.join("public")).unwrap();
+
+    // Asset whose name resembles a Rust identifier ("main") must only rewrite
+    // inside quoted string literals, never corrupting `fn main()` or identifiers.
+    fs::write(src.join("public/main.png"), b"png").unwrap();
+    fs::write(
+        src.join("index.html"),
+        "<html><body class=\"card\"><img src=\"/main.png\" alt=\"main\" /><p>main text</p></body></html>\n",
+    )
+    .unwrap();
+    fs::write(src.join("style`weird.css"), ".card { color: red; }\n").unwrap();
+
+    let out = base.join("out_dioxus");
+    let fw = frameworks::find("dioxus").unwrap();
+    run_port(
+        &PortOptions {
+            source: src.clone(),
+            output: out.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        fw,
+    )
+    .unwrap();
+
+    let idx_rs = fs::read_to_string(out.join("src/converted/index.rs")).unwrap();
+    assert_balanced_rust("v021_beta02/index.rs", &idx_rs);
+    assert!(
+        idx_rs.contains("src: \"assets/public/main.png\""),
+        "quoted asset path should still be rewritten:\n{idx_rs}"
+    );
+    assert!(
+        idx_rs.contains("alt: \"main\""),
+        "unrelated quoted word must not be corrupted:\n{idx_rs}"
+    );
+
+    let plan_md = fs::read_to_string(out.join("PORTING_PLAN.md")).unwrap();
+    assert!(
+        !plan_md.contains("style`weird.css"),
+        "backtick in stylesheet name must be escaped in PORTING_PLAN.md:\n{plan_md}"
+    );
+    assert!(
+        plan_md.contains("style'weird.css"),
+        "escaped stylesheet name expected in PORTING_PLAN.md:\n{plan_md}"
+    );
+
+    let _ = fs::remove_dir_all(&base);
 }

@@ -30,7 +30,15 @@ const MAX_CONVERT_INPUT_BYTES: usize = 8 * 1024 * 1024;
 /// unbounded tool executions.
 const MAX_BATCH_ITEMS: usize = 64;
 const MAX_PATH_CHARS: usize = 4096;
+const MAX_ID_CHARS: usize = 256;
+const MAX_ERROR_ECHO_CHARS: usize = 128;
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
+const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
+    "2024-11-05",
+    "2025-03-26",
+    "2025-06-18",
+    "2025-11-25",
+];
 
 /// Run the MCP server on stdin/stdout until EOF. Returns the exit code.
 pub fn run_mcp_stdio() -> i32 {
@@ -107,6 +115,13 @@ pub fn handle_message(text: &str) -> Option<String> {
     };
     match parsed {
         Value::Array(items) => {
+            if items.is_empty() {
+                return Some(error_response(
+                    Value::Null,
+                    -32600,
+                    "invalid request: empty batch",
+                ));
+            }
             if items.len() > MAX_BATCH_ITEMS {
                 return Some(error_response(
                     Value::Null,
@@ -125,10 +140,57 @@ pub fn handle_message(text: &str) -> Option<String> {
     }
 }
 
+fn is_valid_rpc_id(id: &Value) -> bool {
+    match id {
+        Value::Null => true,
+        Value::Number(n) => n.is_finite(),
+        Value::String(s) => s.len() <= MAX_ID_CHARS && !s.chars().any(|c| c.is_control()),
+        _ => false,
+    }
+}
+
+fn truncate_for_error(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if out.chars().count() >= MAX_ERROR_ECHO_CHARS {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn handle_request(request: &Value) -> Option<String> {
-    let id = request.get("id").cloned();
+    if !matches!(request, Value::Object(_)) {
+        return Some(error_response(
+            Value::Null,
+            -32600,
+            "invalid request: expected JSON object",
+        ));
+    }
+    let raw_id = request.get("id").cloned();
+    if let Some(ref id_val) = raw_id {
+        if !is_valid_rpc_id(id_val) {
+            return Some(error_response(
+                Value::Null,
+                -32600,
+                "invalid request: id must be string (<=256 chars), number, or null",
+            ));
+        }
+    }
+    if request.get("jsonrpc").and_then(|v| v.as_str()) != Some("2.0") {
+        return Some(error_response(
+            raw_id.unwrap_or(Value::Null),
+            -32600,
+            "invalid request: jsonrpc must be \"2.0\"",
+        ));
+    }
     let method = request.get("method").and_then(|m| m.as_str());
-    let (id, method) = match (id, method) {
+    let (id, method) = match (raw_id, method) {
         (Some(id), Some(method)) => (id, method.to_string()),
         (None, Some(_)) => return None, // notification: never reply
         (Some(id), None) => {
@@ -145,10 +207,15 @@ fn handle_request(request: &Value) -> Option<String> {
     let params = request.get("params").cloned().unwrap_or(Value::Null);
     match method.as_str() {
         "initialize" => {
-            let protocol = params
+            let requested = params
                 .get("protocolVersion")
                 .and_then(|v| v.as_str())
                 .unwrap_or(DEFAULT_PROTOCOL_VERSION);
+            let protocol = if SUPPORTED_PROTOCOL_VERSIONS.contains(&requested) {
+                requested
+            } else {
+                DEFAULT_PROTOCOL_VERSION
+            };
             Some(result_response(
                 id,
                 Value::Object(vec![
@@ -185,7 +252,7 @@ fn handle_request(request: &Value) -> Option<String> {
         other => Some(error_response(
             id,
             -32601,
-            &format!("method not found: {other}"),
+            &format!("method not found: {}", truncate_for_error(other)),
         )),
     }
 }
@@ -272,6 +339,7 @@ fn tools_list() -> Value {
                         .collect(),
                 ),
             ),
+            ("additionalProperties".into(), Value::Bool(false)),
         ])
     };
     let tool = |name: &str, desc: &str, input_schema: Value| {
@@ -396,8 +464,11 @@ fn html_target(args: &Value) -> Result<HtmlTarget, String> {
 }
 
 fn check_path_arg(path: &str) -> Result<(), String> {
-    if path.len() > MAX_PATH_CHARS || path.chars().any(|c| c.is_control()) {
-        return Err("path argument too long or contains control characters".into());
+    if path.trim().is_empty()
+        || path.len() > MAX_PATH_CHARS
+        || path.chars().any(|c| c.is_control())
+    {
+        return Err("path argument must be non-empty, <=4096 chars, and free of control characters".into());
     }
     Ok(())
 }
@@ -422,13 +493,14 @@ fn call_tool(params: &Value) -> Value {
             "source", "output", "framework", "dry_run", "confirm", "copy_assets",
             "resume", "no_config",
         ],
-        _ => &[],
+        other => return tool_error(format!("unknown tool '{}'", truncate_for_error(other))),
     };
     if let Value::Object(pairs) = &args {
         for (key, _) in pairs {
             if !allowed.contains(&key.as_str()) {
                 return tool_error(format!(
-                    "unknown argument '{key}' for tool '{name}'"
+                    "unknown argument '{}' for tool '{name}'",
+                    truncate_for_error(key)
                 ));
             }
         }
@@ -449,6 +521,7 @@ fn call_tool(params: &Value) -> Value {
                     max_files: cfg.max_files.unwrap_or(SafetyLimits::default().max_files),
                     ..SafetyLimits::default()
                 };
+                limits.validate().map_err(|e| e.message)?;
                 let scan = scanner::scan_project_with_config(
                     &source_path,
                     &limits,
@@ -516,6 +589,7 @@ fn call_tool(params: &Value) -> Value {
                     max_files: cfg.max_files.unwrap_or(SafetyLimits::default().max_files),
                     ..SafetyLimits::default()
                 };
+                limits.validate().map_err(|e| e.message)?;
                 let copy_assets = match args.get("copy_assets") {
                     None | Some(Value::Null) => cfg.copy_assets.unwrap_or(false),
                     _ => opt_bool(&args, "copy_assets", false)?,
@@ -680,5 +754,78 @@ mod tests {
             resp.get("error").unwrap().get("code"),
             Some(&Value::Number(-32700.0))
         );
+    }
+
+    #[test]
+    fn hardens_rpc_envelope_protocol_negotiation_and_error_reflection() {
+        // Empty batch must return -32600 per JSON-RPC 2.0.
+        let empty_batch = call("[]");
+        assert_eq!(
+            empty_batch.get("error").unwrap().get("code"),
+            Some(&Value::Number(-32600.0))
+        );
+
+        // Non-object request or wrong jsonrpc version rejected with -32600.
+        let bad_ver = call(r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#);
+        assert_eq!(
+            bad_ver.get("error").unwrap().get("code"),
+            Some(&Value::Number(-32600.0))
+        );
+
+        // Object/Array/oversized id must be rejected without echoing the payload.
+        let obj_id = call(r#"{"jsonrpc":"2.0","id":{"evil":true},"method":"ping"}"#);
+        assert_eq!(
+            obj_id.get("error").unwrap().get("code"),
+            Some(&Value::Number(-32600.0))
+        );
+        assert_eq!(obj_id.get("id"), Some(&Value::Null));
+
+        // Unknown protocolVersion must negotiate back to default, never echo arbitrary string.
+        let init = call(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"9999-evil-payload"}}"#,
+        );
+        assert_eq!(
+            init.get("result")
+                .unwrap()
+                .get("protocolVersion")
+                .unwrap()
+                .as_str(),
+            Some(DEFAULT_PROTOCOL_VERSION)
+        );
+
+        // Unknown tool with args reports unknown tool (not unknown argument) and truncates echo.
+        let long_name = "x".repeat(300);
+        let req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{long_name}","arguments":{{"a":1}}}}}}"#
+        );
+        let resp = call(&req);
+        let msg = match resp.get("result").unwrap().get("content").unwrap() {
+            Value::Array(items) => items[0].get("text").unwrap().as_str().unwrap().to_string(),
+            _ => panic!("content array"),
+        };
+        assert!(msg.starts_with("unknown tool '"), "{msg}");
+        assert!(msg.len() < 180, "reflected tool name must be truncated: {}", msg.len());
+
+        // Whitespace-only path rejected.
+        let empty_path = call(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"scan","arguments":{"source":"   "}}}"#,
+        );
+        assert_eq!(
+            empty_path.get("result").unwrap().get("isError"),
+            Some(&Value::Bool(true))
+        );
+
+        // tools/list advertises additionalProperties: false on every tool schema.
+        let list = call(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+        if let Value::Array(tools) = list.get("result").unwrap().get("tools").unwrap() {
+            for t in tools {
+                assert_eq!(
+                    t.get("inputSchema").unwrap().get("additionalProperties"),
+                    Some(&Value::Bool(false))
+                );
+            }
+        } else {
+            panic!("expected tools array");
+        }
     }
 }

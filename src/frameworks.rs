@@ -284,12 +284,12 @@ pub fn prompt_interactive() -> Result<&'static FrameworkInfo, String> {
     stdout.flush().map_err(|e| e.to_string())?;
     drop(stdout);
 
-    let mut line = String::new();
+    let mut buf = Vec::new();
     let stdin = io::stdin();
-    stdin
-        .lock()
-        .read_line(&mut line)
+    std::io::Read::take(stdin.lock(), 1024)
+        .read_until(b'\n', &mut buf)
         .map_err(|e| format!("failed to read selection: {e}"))?;
+    let line = String::from_utf8_lossy(&buf);
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return Err("no framework selected".to_string());

@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "framework": "leptos",
+  "truncated": false,
+  "converted_modules": ["src/converted/page.rs", "src/converted/page_2.rs", "src/converted/page_3.rs"],
+  "preexisting_modules": [],
+  "module_sources": [{"module": "src/converted/page.rs", "source": "src/routes/(dashboard)/orders/[id=integer]/+page.svelte"}, {"module": "src/converted/page_2.rs", "source": "src/routes/+page.svelte"}, {"module": "src/converted/page_3.rs", "source": "src/routes/settings/+page.svelte"}],
+  "styles": [{"source": "src/app.css", "copied_to": "assets/src/app.css", "used_by": ["src/converted/page.rs", "src/converted/page_2.rs", "src/converted/page_3.rs"]}, {"source": "src/routes/card.module.css", "copied_to": "assets/src/routes/card.module.css", "used_by": ["src/converted/page.rs", "src/converted/page_2.rs", "src/converted/page_3.rs"]}],
+  "assets": [{"source": "public/badge.svg", "copied_to": "assets/public/badge.svg", "referenced_by": ["src/converted/page_2.rs"]}, {"source": "src/app.css", "copied_to": "assets/src/app.css", "referenced_by": []}, {"source": "src/routes/card.module.css", "copied_to": "assets/src/routes/card.module.css", "referenced_by": []}],
+  "warnings": [],
+  "pending": [{"path": "src/routes/(dashboard)/orders/[id=integer]/+page.svelte", "status": "pending"}, {"path": "src/routes/+page.svelte", "status": "pending"}, {"path": "src/routes/settings/+page.svelte", "status": "pending"}, {"path": "package.json", "status": "unclassified"}]
+}

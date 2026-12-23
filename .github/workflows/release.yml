@@ -113,14 +113,23 @@ jobs:
           sudo apt-get install -y gcc-aarch64-linux-gnu
           echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
 
-      - name: Configure Android NDK linker
+      - name: Configure Android NDK r30 linker (API 37)
         if: matrix.target == 'aarch64-linux-android'
+        env:
+          ANDROID_NDK_VERSION: 30.0.16248370
+          ANDROID_NDK_TAG: r30
+          ANDROID_NDK_SHA1: 5107f898313790e449e87eee2183d9a20602dee9
+          ANDROID_API_LEVEL: 37
         run: |
-          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
-          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
-            NDK=$(ls -d "$ANDROID_HOME/ndk/"* 2>/dev/null | sort -V | tail -n 1)
+          NDK="$ANDROID_HOME/ndk/${ANDROID_NDK_VERSION}"
+          if [ ! -d "$NDK" ]; then
+            curl -fsSL -o /tmp/android-ndk.zip "https://dl.google.com/android/repository/android-ndk-${ANDROID_NDK_TAG}-linux.zip"
+            echo "${ANDROID_NDK_SHA1}  /tmp/android-ndk.zip" | sha1sum -c -
+            unzip -q /tmp/android-ndk.zip -d /tmp
+            rm -f /tmp/android-ndk.zip
+            NDK="/tmp/android-ndk-${ANDROID_NDK_TAG}"
           fi
-          LINKER="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          LINKER="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API_LEVEL}-clang"
           test -x "$LINKER"
           echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$LINKER" >> "$GITHUB_ENV"
           echo "CC_aarch64_linux_android=$LINKER" >> "$GITHUB_ENV"
@@ -130,16 +139,17 @@ jobs:
         env:
           ZIG_VERSION: 0.17.1
           ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+          MATRIX_TARGET: ${{ matrix.target }}
         run: |
           curl -fsSL -o /tmp/zig.tar.xz "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
           echo "${ZIG_SHA256}  /tmp/zig.tar.xz" | sha256sum -c -
           tar --no-same-owner -xf /tmp/zig.tar.xz -C /tmp
           ZIG="/tmp/zig-x86_64-linux-${ZIG_VERSION}/zig"
           "$ZIG" version
-          case "${{ matrix.target }}" in
+          case "$MATRIX_TARGET" in
             x86_64-apple-darwin) ZIG_TARGET=x86_64-macos ;;
             aarch64-apple-darwin) ZIG_TARGET=aarch64-macos ;;
-            *) echo "unexpected Apple target ${{ matrix.target }}"; exit 1 ;;
+            *) echo "unexpected Apple target $MATRIX_TARGET"; exit 1 ;;
           esac
           mkdir -p /tmp/ziglink
           cat > /tmp/ziglink/cc <<EOF
@@ -156,23 +166,30 @@ jobs:
           exec "$ZIG" cc -target "$ZIG_TARGET" "\${args[@]}"
           EOF
           chmod +x /tmp/ziglink/cc
-          UPPER=$(echo "${{ matrix.target }}" | tr 'a-z-' 'A-Z_')
+          UPPER=$(echo "$MATRIX_TARGET" | tr 'a-z-' 'A-Z_')
           echo "CARGO_TARGET_${UPPER}_LINKER=/tmp/ziglink/cc" >> "$GITHUB_ENV"
 
       - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        shell: bash
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked --target "$MATRIX_TARGET"
 
       - name: Package release archive (Unix)
         if: matrix.archive == 'tar.gz'
         shell: bash
+        env:
+          MATRIX_PLATFORM: ${{ matrix.platform }}
+          MATRIX_TARGET: ${{ matrix.target }}
+          MATRIX_EXT: ${{ matrix.ext }}
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [[ "$GITHUB_REF" != refs/tags/* ]]; then
             TAG="v$(grep '^version' Cargo.toml | head -n1 | cut -d'"' -f2)"
           fi
-          PKG="rustport-${TAG}-${{ matrix.platform }}"
+          PKG="rustport-${TAG}-${MATRIX_PLATFORM}"
           mkdir -p "dist/$PKG"
-          cp "target/${{ matrix.target }}/release/rustport${{ matrix.ext }}" "dist/$PKG/"
+          cp "target/${MATRIX_TARGET}/release/rustport${MATRIX_EXT}" "dist/$PKG/"
           cp README.md AGENTS.md "dist/$PKG/"
           tar -C dist -czf "dist/${PKG}.tar.gz" "$PKG"
           rm -rf "dist/$PKG"
@@ -181,15 +198,19 @@ jobs:
       - name: Package release archive (Windows)
         if: matrix.archive == 'zip'
         shell: pwsh
+        env:
+          MATRIX_PLATFORM: ${{ matrix.platform }}
+          MATRIX_TARGET: ${{ matrix.target }}
+          MATRIX_EXT: ${{ matrix.ext }}
         run: |
           $tag = $env:GITHUB_REF_NAME
           if ($env:GITHUB_REF -notlike 'refs/tags/*') {
             $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
             $tag = "v$ver"
           }
-          $pkg = "rustport-$tag-${{ matrix.platform }}"
+          $pkg = "rustport-$tag-$($env:MATRIX_PLATFORM)"
           New-Item -ItemType Directory -Force -Path "dist/$pkg" | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/rustport${{ matrix.ext }}" "dist/$pkg/"
+          Copy-Item "target/$($env:MATRIX_TARGET)/release/rustport$($env:MATRIX_EXT)" "dist/$pkg/"
           Copy-Item README.md, AGENTS.md "dist/$pkg/"
           Compress-Archive -Path "dist/$pkg/*" -DestinationPath "dist/$pkg.zip" -Force
           Remove-Item -Recurse -Force "dist/$pkg"
@@ -227,6 +248,8 @@ jobs:
       - name: Compute release tag & SHA256SUMS
         id: meta
         shell: bash
+        env:
+          INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [[ "$GITHUB_REF" != refs/tags/* ]]; then
@@ -234,7 +257,7 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           IS_PRERELEASE="false"
-          if [[ "$TAG" == *-alpha* || "$TAG" == *-beta* || "$TAG" == *-rc* || "${{ github.event.inputs.prerelease }}" == "true" ]]; then
+          if [[ "$TAG" == *-alpha* || "$TAG" == *-beta* || "$TAG" == *-rc* || "$INPUT_PRERELEASE" == "true" ]]; then
             IS_PRERELEASE="true"
           fi
           echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
@@ -255,7 +278,7 @@ jobs:
             echo "- **Linux:** \`x86_64\`, \`aarch64\` (\`.tar.gz\`)"
             echo "- **Windows:** \`x86_64\`, \`aarch64\` (\`.zip\`)"
             echo "- **macOS:** \`x86_64\`, \`aarch64\` (\`.tar.gz\`)"
-            echo "- **Android:** \`aarch64\` (\`.tar.gz\`, NDK API 24)"
+            echo "- **Android:** \`aarch64\` (\`.tar.gz\`, NDK r30 / API 37)"
             echo "- **Checksums:** \`SHA256SUMS.txt\` plus per-archive \`.sha256\` sidecars"
           } >> release-notes.md
           cat release-notes.md
@@ -334,5 +357,6 @@ jobs:
       - name: Purge GitHub Actions caches
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
         run: |
-          gh cache delete --all --repo "${{ github.repository }}" 2>/dev/null || true
+          gh cache delete --all --repo "$GITHUB_REPO" 2>/dev/null || true
