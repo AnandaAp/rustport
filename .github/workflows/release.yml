@@ -301,7 +301,7 @@ jobs:
 
   publish-mcp:
     name: Publish to MCP registry
-    needs: ci
+    needs: publish-crate
     if: github.event_name == 'push'
     permissions:
       contents: read
