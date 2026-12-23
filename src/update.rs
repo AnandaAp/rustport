@@ -37,7 +37,7 @@ pub fn crates_io_api_url() -> String {
 /// One-line shell pipeline for live checking with `curl`.
 pub fn check_command() -> String {
     format!(
-        "curl -fsSL {} | rustport update --release-json - --json",
+        "curl --proto '=https' --tlsv1.2 -fsSL {} | rustport update --release-json - --json",
         releases_api_url()
     )
 }
@@ -253,9 +253,15 @@ pub fn extract_latest_from_release_json(
             "safety block: release JSON input exceeds 1 MiB limit",
         ));
     }
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let val = json::parse(text).map_err(|e| SafetyError::new(format!("invalid release JSON: {e}")))?;
     // GitHub Releases API shape: {"tag_name": "v0.2.2", "html_url": "..."}
     if let Some(tag) = val.get("tag_name").and_then(|v| v.as_str()) {
+        if val.get("draft").and_then(|v| v.as_bool()) == Some(true) {
+            return Err(SafetyError::new(
+                "release JSON represents a draft release; refusing to treat draft as latest",
+            ));
+        }
         let ver = SemVer::parse(tag)?;
         let safe_url = val
             .get("html_url")
@@ -285,14 +291,44 @@ pub fn extract_latest_from_release_json(
 }
 
 fn is_safe_release_url(url: &str) -> bool {
-    let prefix = format!("{REPO_URL}/");
-    url.starts_with(&prefix)
-        && url.len() <= 256
-        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+    let prefix = format!("{RELEASES_PAGE_URL}/tag/");
+    let Some(tag) = url.strip_prefix(&prefix) else {
+        return false;
+    };
+    !tag.is_empty()
+        && tag.len() <= 128
+        && !tag.contains("..")
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
 /// Safely read a `--release-json <FILE>` without following symlinks.
 pub fn read_release_json_file(path: &Path) -> Result<String, SafetyError> {
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty()
+        || raw.len() > 4096
+        || raw.chars().any(|c| c.is_control())
+        || raw.split(['/', '\\']).any(|seg| seg == "..")
+    {
+        return Err(SafetyError::new(
+            "safety block: --release-json path must be non-empty, <=4096 chars, and free of '..' traversal or control characters",
+        ));
+    }
+    let lowered = raw.replace('\\', "/").to_ascii_lowercase();
+    let blocked_prefixes = [
+        "/etc/", "/proc/", "/sys/", "/root/", "/dev/", "/boot/", "/sbin/", "/bin/", "/usr/",
+        "/lib/", "/lib64/", "/run/", "/system/", "/library/", "/private/etc/",
+    ];
+    if blocked_prefixes.iter().any(|p| lowered.starts_with(p))
+        || lowered.contains(":/windows/")
+        || lowered.contains(":/program files")
+        || lowered.contains(":/programdata/")
+    {
+        return Err(SafetyError::new(
+            "safety block: refusing to read --release-json from a protected system directory",
+        ));
+    }
     let meta = fs::symlink_metadata(path).map_err(|e| {
         SafetyError::runtime(format!(
             "cannot inspect release JSON file '{}': {e}",
@@ -495,5 +531,42 @@ mod tests {
         assert_eq!(offline.status, UpdateStatus::CheckRequired);
         assert!(!offline.update_available);
         assert!(offline.to_json().contains("\"schema_version\": 1"));
+    }
+
+    #[test]
+    fn hardens_release_url_traversal_draft_bom_and_system_paths() {
+        // Traversal, query, fragment, and percent-encoded URLs must be rejected
+        for bad in [
+            format!("{REPO_URL}/../../other/repo/releases/tag/v9.9.9"),
+            format!("{RELEASES_PAGE_URL}/tag/v9.9.9?redirect=1"),
+            format!("{RELEASES_PAGE_URL}/tag/v9.9.9#frag"),
+            format!("{RELEASES_PAGE_URL}/tag/v9.9.9%2f.."),
+        ] {
+            let payload = format!(r#"{{"tag_name":"v9.9.9","html_url":"{bad}"}}"#);
+            let (_, url) = extract_latest_from_release_json(&payload).unwrap();
+            assert!(url.is_none(), "expected unsafe URL to be dropped: {bad}");
+        }
+        // Valid tag URL is accepted
+        let good = format!("{RELEASES_PAGE_URL}/tag/v9.9.9");
+        let payload = format!(r#"{{"tag_name":"v9.9.9","html_url":"{good}"}}"#);
+        let (_, url) = extract_latest_from_release_json(&payload).unwrap();
+        assert_eq!(url.as_deref(), Some(good.as_str()));
+
+        // Draft release is rejected
+        let draft = r#"{"tag_name":"v9.9.9","draft":true}"#;
+        assert!(extract_latest_from_release_json(draft).is_err());
+
+        // UTF-8 BOM prefix is stripped cleanly
+        let with_bom = "\u{feff}{\"tag_name\":\"v9.9.9\"}";
+        let (ver, _) = extract_latest_from_release_json(with_bom).unwrap();
+        assert_eq!(ver, "9.9.9");
+
+        // Traversal and system dirs blocked before filesystem access
+        assert!(read_release_json_file(Path::new("../secret.json")).is_err());
+        assert!(read_release_json_file(Path::new("/etc/passwd")).is_err());
+        assert!(read_release_json_file(Path::new("C:\\Windows\\System32\\config")).is_err());
+
+        // Recommended curl pipeline enforces HTTPS + TLS 1.2+
+        assert!(check_command().contains("--proto '=https' --tlsv1.2"));
     }
 }

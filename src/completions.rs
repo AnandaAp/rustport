@@ -41,6 +41,8 @@ pub const FLAGS: &[&str] = &[
     "--limit",
     "--latest",
     "--release-json",
+    "--only",
+    "--file",
 ];
 
 pub const SHORT_FLAGS: &[&str] = &["-h", "-V", "-s", "-o", "-f", "-i", "-t", "-c"];

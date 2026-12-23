@@ -1004,3 +1004,72 @@ fn read_port_status_summarizes_progress_next_batch_and_rejects_bad_state() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn selective_port_with_only_filters_accounts_resumes_and_blocks_hostile_patterns() {
+    let dir = test_dir("selective_only");
+    let src = dir.join("src_app");
+    let out = dir.join("out_app");
+    fs::create_dir_all(src.join("src/pages")).unwrap();
+    fs::create_dir_all(src.join("src/components")).unwrap();
+    fs::write(
+        src.join("package.json"),
+        r#"{"dependencies":{"react":"18.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/pages/Home.tsx"),
+        "export default function Home() { return <h1>Home</h1>; }",
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/pages/About.tsx"),
+        "export default function About() { return <h1>About</h1>; }",
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/components/Badge.tsx"),
+        "export default function Badge() { return <span>New</span>; }",
+    )
+    .unwrap();
+
+    let fw = crate::frameworks::find("dioxus").unwrap();
+    let opts = PortOptions {
+        source: src.clone(),
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: vec![],
+        warnings: vec![],
+        limits: SafetyLimits::default(),
+    };
+
+    // Hostile traversal or absolute patterns blocked (exit 2)
+    assert!(run_port_with_only(&opts, fw, &["../evil.tsx".to_string()]).is_err());
+    assert!(run_port_with_only(&opts, fw, &["/etc/passwd".to_string()]).is_err());
+
+    // Batch 1: only src/pages/*.tsx (2 converted, Badge.tsx recorded as filtered_by_only)
+    let r1 = run_port_with_only(&opts, fw, &["src/pages/*.tsx".to_string()]).unwrap();
+    assert_eq!(r1.converted_jsx_count, 2);
+    assert!(
+        r1.skipped_with_reason
+            .iter()
+            .any(|(p, r)| p == "src/components/Badge.tsx" && r == "filtered_by_only")
+    );
+
+    // Batch 2: --resume + --file ./src/components/Badge.tsx (leaves 2 pages already_done, converts Badge)
+    let mut resume_opts = opts.clone();
+    resume_opts.resume = true;
+    let r2 = run_port_with_only(
+        &resume_opts,
+        fw,
+        &["./src/components/Badge.tsx".to_string()],
+    )
+    .unwrap();
+    assert_eq!(r2.already_done, 2);
+    assert_eq!(r2.newly_converted, 1);
+    assert_eq!(r2.converted_jsx_count, 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}

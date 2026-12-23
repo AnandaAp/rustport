@@ -941,3 +941,85 @@ fn v022_update_cli_json_and_mcp_end_to_end() {
     let bad = run(&["update", "--latest", "not-a-version"]);
     assert_eq!(bad.status.code(), Some(2));
 }
+
+#[test]
+fn v022_selective_port_only_file_and_update_hardening_e2e() {
+    use rustport::json::Value;
+
+    // Duplicate --latest flag on `update` exits 2
+    let dup = run(&["update", "--latest", "0.2.2", "--latest", "0.2.3"]);
+    assert_eq!(dup.status.code(), Some(2));
+
+    let dir = temp_root("v022_only_e2e");
+    let src = dir.join("src_app");
+    let out = dir.join("out_app");
+    fs::create_dir_all(src.join("src/pages")).unwrap();
+    fs::create_dir_all(src.join("src/components")).unwrap();
+    fs::write(
+        src.join("package.json"),
+        r#"{"dependencies":{"react":"18.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(src.join("src/pages/Home.tsx"), "export default function Home() { return <p>Home</p>; }").unwrap();
+    fs::write(src.join("src/components/Nav.tsx"), "export default function Nav() { return <nav>Nav</nav>; }").unwrap();
+
+    // CLI --only converts only matching page
+    let p1 = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--only",
+        "src/pages/*.tsx",
+        "--json",
+    ]);
+    assert_eq!(p1.status.code(), Some(0));
+    let v1 = parse_stdout_json(&p1);
+    assert!(matches!(v1.get("converted_jsx_count"), Some(Value::Number(n)) if *n == 1.0));
+
+    // Hostile --only traversal exits 2
+    let bad = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--only",
+        "../secret.tsx",
+        "--dry-run",
+    ]);
+    assert_eq!(bad.status.code(), Some(2));
+
+    // MCP `port` with `file` and `resume: true`, dry-run preview
+    let src_s = src.to_string_lossy().replace('\\', "/");
+    let out_s = out.to_string_lossy().replace('\\', "/");
+    let mcp_input = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"port\",\"arguments\":{{\"source\":\"{src_s}\",\"output\":\"{out_s}\",\"framework\":\"dioxus\",\"resume\":true,\"file\":\"src/components/Nav.tsx\",\"dry_run\":true}}}}}}\n"
+    );
+    let mut child = Command::new(bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(mcp_input.as_bytes())
+        .unwrap();
+    let mcp_out = child.wait_with_output().unwrap();
+    assert_eq!(mcp_out.status.code(), Some(0));
+    let mv = rustport::json::parse(String::from_utf8(mcp_out.stdout).unwrap().trim()).unwrap();
+    let sc = mv.get("result").and_then(|r| r.get("structuredContent")).unwrap();
+    assert!(matches!(sc.get("already_done"), Some(Value::Number(n)) if *n == 1.0));
+    assert!(matches!(sc.get("newly_converted"), Some(Value::Number(n)) if *n == 1.0));
+
+    let _ = fs::remove_dir_all(&dir);
+}

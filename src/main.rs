@@ -6,7 +6,7 @@
 //!   2 = usage or agent-safety violation
 
 use std::env;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -41,7 +41,7 @@ USAGE:
   rustport convert-jsx [--input <FILE>] --target <dioxus|leptos|yew> [--component <NAME>]
   rustport convert-sfc [--input <FILE>] --target <dioxus|leptos|yew> [--format <vue|svelte|astro>] [--component <NAME>]
   rustport port --source <DIR> --output <DIR> [--framework <ID>]
-                [--files-only] [--copy-assets] [--no-copy-assets] [--resume]
+                [--only <GLOB>] [--file <PATH>] [--files-only] [--copy-assets] [--no-copy-assets] [--resume]
                 [--dry-run] [--force] [--max-files N] [--max-bytes N]
                 [--no-config] [--json]
   rustport status --output <DIR> [--limit N] [--json]
@@ -362,6 +362,7 @@ fn cmd_port(args: &[String]) -> ExitCode {
     let mut files_only = false;
     let mut resume = false;
     let mut as_json = false;
+    let mut only: Vec<String> = Vec::new();
     let mut limits = SafetyLimits::default();
 
     let mut i = 0;
@@ -380,6 +381,14 @@ fn cmd_port(args: &[String]) -> ExitCode {
             },
             "--framework" | "-f" => match next_val(args, &mut i, "--framework") {
                 Ok(v) => fw_id = Some(v.to_string()),
+                Err(code) => return code,
+            },
+            "--only" => match next_val(args, &mut i, "--only") {
+                Ok(v) => only.push(v.to_string()),
+                Err(code) => return code,
+            },
+            "--file" => match next_val(args, &mut i, "--file") {
+                Ok(v) => only.push(v.to_string()),
                 Err(code) => return code,
             },
             "--copy-assets" => copy_assets_cli = Some(true),
@@ -456,7 +465,7 @@ fn cmd_port(args: &[String]) -> ExitCode {
         limits,
     };
 
-    match porter::run_port(&opts, fw) {
+    match porter::run_port_with_only(&opts, fw, &only) {
         Ok(report) => {
             if as_json {
                 write_stdout(&format!("{}\n", report.to_json()))
@@ -531,6 +540,9 @@ fn cmd_update(args: &[String]) -> ExitCode {
         match args[i].as_str() {
             "-h" | "--help" => return print_help(),
             "--latest" => {
+                if latest.is_some() {
+                    return usage_err("--latest may only be specified once");
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return usage_err("--latest requires a SemVer string (e.g. 0.2.2)");
@@ -538,6 +550,9 @@ fn cmd_update(args: &[String]) -> ExitCode {
                 latest = Some(val.clone());
             }
             "--release-json" => {
+                if release_json.is_some() {
+                    return usage_err("--release-json may only be specified once");
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return usage_err("--release-json requires a file path or '-' for stdin");
@@ -556,6 +571,11 @@ fn cmd_update(args: &[String]) -> ExitCode {
 
     let report_res = if let Some(ref src) = release_json {
         let raw_json = if src == "-" {
+            if io::stdin().is_terminal() {
+                return usage_err(
+                    "--release-json - requires piped stdin (refusing to block on interactive TTY)",
+                );
+            }
             let mut bytes = Vec::new();
             let mut limited = io::stdin().take(update::MAX_RELEASE_JSON_BYTES + 1);
             if let Err(e) = limited.read_to_end(&mut bytes) {

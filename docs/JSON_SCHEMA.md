@@ -61,7 +61,7 @@ relative to the source root with `/` separators unless noted.
 | `written_files` | string[] | Files written, or planned in dry-run (relative to output). |
 | `skipped_files` | string[] | Files not written because they already exist (no `--force`). |
 | `skipped_with_reason` | object[] | `{path, reason}` for every scanned file not converted/copied; nothing is dropped silently. |
-| `excluded_files` | string[] | Same as scan (also present in `skipped_with_reason` as `excluded_by_config`). |
+| `excluded_files` | string[] | Same as scan (also present in `skipped_with_reason` as `excluded_by_config`, `filtered_by_only`). |
 | `warnings` | string[] | Config warnings (unknown keys/sections). |
 | `assets` | object[] | `{source, copied_to, referenced_by}` for every copied/planned asset; `copied_to` is the portable path under `assets/`. |
 

@@ -358,6 +358,8 @@ fn tools_list() -> Value {
                 vec![
                     ("source", "string", "Path to the source project directory"),
                     ("no_config", "boolean", "Ignore rustport.toml config (default false)"),
+                    ("only", "array", "Optional list of glob patterns to restrict UI conversion (e.g. ['src/pages/**/*.tsx'])"),
+                    ("file", "string", "Optional single relative file path to convert selectively"),
                 ],
                 &["source"],
             ),
@@ -532,7 +534,7 @@ fn call_tool(params: &Value) -> Value {
         "convert_sfc" => &["input", "framework", "component", "kind"],
         "port" => &[
             "source", "output", "framework", "dry_run", "confirm", "copy_assets",
-            "resume", "no_config",
+            "resume", "no_config", "only", "file",
         ],
         "status" => &["output", "limit"],
         "update" => &["latest_version", "release_json"],
@@ -676,7 +678,31 @@ fn call_tool(params: &Value) -> Value {
                     warnings: cfg.warnings.clone(),
                     limits,
                 };
-                let report = porter::run_port(&opts, fw).map_err(|e| e.message)?;
+                let mut only: Vec<String> = Vec::new();
+                if let Some(val) = args.get("only") {
+                    match val {
+                        Value::Null => {}
+                        Value::Array(items) => {
+                            if items.len() > porter::MAX_ONLY_PATTERNS {
+                                return Err(format!(
+                                    "argument 'only' exceeds maximum of {} patterns",
+                                    porter::MAX_ONLY_PATTERNS
+                                ));
+                            }
+                            for item in items {
+                                match item {
+                                    Value::String(s) => only.push(s.clone()),
+                                    _ => return Err("argument 'only' must contain only strings".into()),
+                                }
+                            }
+                        }
+                        _ => return Err("argument 'only' must be an array of strings".into()),
+                    }
+                }
+                if let Some(f) = opt_str(&args, "file")? {
+                    only.push(f.to_string());
+                }
+                let report = porter::run_port_with_only(&opts, fw, &only).map_err(|e| e.message)?;
                 Ok((report.to_json(), false))
             }
             other => Err(format!("unknown tool '{other}'")),
