@@ -311,6 +311,7 @@ fn paths_overlap(a: &Path, b: &Path) -> bool {
 }
 
 /// MSRV 1.70-compatible check for `NotFound` or Unix `ENOTDIR` (avoids 1.83+ `ErrorKind::NotADirectory`).
+#[allow(clippy::needless_bool)]
 fn is_not_found_or_not_dir(e: &std::io::Error) -> bool {
     if e.kind() == std::io::ErrorKind::NotFound {
         return true;

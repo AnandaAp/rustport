@@ -4,6 +4,94 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-24
+
+### Added
+- **Component props extraction (`src/jsx_convert.rs`, `src/html_convert.rs`)**: Extracts destructured React/TSX props and TypeScript types (`string`, `boolean`, `number`, `string[]`/`Array<T>`, `React.ReactNode`/`JSX.Element`, callbacks, optional `?`, and default values) into Rust component signatures (`#[component]` params for Dioxus/Leptos, `#[derive(Properties)]` structs + local prop bindings for Yew).
+- **Dynamic, boolean & template-literal attributes (`src/jsx_convert.rs`, `src/html_convert.rs`)**: Maps dynamic boolean attributes (`checked={done}`, `disabled={!ready}`), dynamic value/string attributes (`value={name}`, `href={item.url}`, `src`, `placeholder`, `aria-label`, etc.), and simple template-literal attributes (``className={`base ${extra}`}`` -> `format!(...)`) directly to idiomatic Rust across Dioxus, Leptos, and Yew.
+- **`useMemo` & `useCallback` hook preludes (`src/jsx_convert.rs`)**: Surfaces `useMemo` and `useCallback` calls as target-aware `// TODO` preludes (`use_memo`/`Memo::new`/`use_callback`/`Callback::new`) in source order.
+- **Modularized `src/porter/` & English parity (`src/porter/`, `src/frameworks.rs`, `docs/ROADMAP.md`)**: Split `src/porter.rs` into focused internal submodules (`mod.rs`, `assets.rs`, `state.rs`, `manifest.rs`, `plan.rs`, `tests.rs`) preserving all public exports, standardized all 8 frameworks' CLI/JSON copy to English, and published `docs/ROADMAP.md`.
+- **Balanced-syntax guardrail & real-world integration test suite (`tests/fixture_corpus.rs`, `tests/real_world_cases.rs`, `tests/cli_instrumentation.rs`)**: Added output syntax guardrails across all 6 starter fixtures x 3 targets, end-to-end CLI/MCP `v0.2.0` tests, and a real-world production test suite (E-Commerce Checkout TSX, SaaS untrusted XSS/security, Vue 3/SvelteKit/Astro SFCs, monorepo cross-OS portability + `egui` non-HTML accounting, deep-nesting >140-level Unicode/regex stress, and full-cycle `port` -> `resume` idempotency).
+
+### Security
+- **Sentinel spoofing & Rust code-injection defense (`src/html_parser.rs`, `src/jsx_convert.rs`, `src/html_convert.rs`)**: Stripped internal AST sentinel control bytes (`\u{1}`, `\u{2}`, `\u{3}`) at HTML/SFC and JSX string-literal boundaries and added renderer-side identifier, member-path, and prop-type validation as defense in depth.
+- **Dangerous URL scheme neutralization (`src/html_convert.rs`)**: Neutralizes `javascript:`, `vbscript:`, and `data:text/html` (case- and whitespace/control-insensitive) on `href`, `src`, `action`, `formaction`, and `xlink:href` across Dioxus, Leptos, and Yew with explicit `// SECURITY:` comments.
+- **Unified raw HTML sink guardrails (`src/html_convert.rs`, `src/sfc_convert.rs`, `docs/SECURITY_AUDIT.md`)**: Flags `dangerouslySetInnerHTML`, `v-html`, `set:html`, `srcdoc`, and Svelte `{@html ...}` with `// SECURITY: raw HTML sink (...) requires sanitization before porting`.
+- **TS `$`-prop identifier sanitization (`src/jsx_convert.rs`, `src/html_convert.rs`)**: Normalizes `$`-prefixed and non-identifier prop names and Rust keywords into valid Rust identifiers.
+
+### Fixed
+- **Windows debug stack-overflow on deep nesting (`src/html_parser.rs`, `src/jsx_convert.rs`)**: Aligned `MAX_HTML_DEPTH` and `MAX_JSX_DEPTH` to `64` (matching `json.rs`), preventing stack overflows on Windows debug threads when converting deeply nested HTML/JSX trees.
+- **MSRV 1.70 & Clippy zero-warning hygiene**: Replaced Rust 1.82+ `Option::is_none_or` calls with MSRV `1.70`-compatible `map_or(true, ...)`, fixed a char-boundary loop in the JSX fuzz test, and resolved all `cargo clippy --all-targets --locked -- -D warnings` lints.
+
+## [0.2.0-rc02] - 2026-12-24
+
+### Release Candidate Polish
+- **Verification evidence refresh (`docs/TEST_EVIDENCE.md`, `docs/ROADMAP.md`)**: Recorded the `v0.2.0` 152-test matrix (including `tests/real_world_cases.rs`), Clippy MSRV `1.70` zero-warning gate, and 7-platform release binary verification from `v0.2.0-rc01`.
+
+## [0.2.0-rc01] - 2026-12-24
+
+### Release Candidate Freeze
+- **Release candidate verification (`v0.2.0-rc01`)**: Feature-freeze candidate consolidating all `v0.2.0-alpha01` through `v0.2.0-beta03` work ? modularized `src/porter/`, TS props & dynamic attribute extraction, `useMemo`/`useCallback` preludes, sentinel/URL/raw-HTML security guardrails (HTML/JSX/Vue/Svelte/Astro/`srcdoc`), Windows deep-nesting stack-safety cap (`64`), MSRV `1.70` / Clippy zero-warning hygiene, and real-world integration test suite.
+- **Verified standing invariants**: zero external dependencies in `Cargo.lock`, zero `unsafe` blocks and zero `std::process::Command` in `src/`, `--locked` release binary smoke-tested end-to-end.
+
+## [0.2.0-beta03] - 2026-12-23
+
+### Added
+- **Monorepo, cross-OS portability & adversarial stress tests (`tests/real_world_cases.rs`)**: Added real-world monorepo tests covering Windows reserved filenames (`aux.tsx`), `rustport.toml` exclusions, non-HTML target (`egui`) accounting, plus deep-nesting (>140 levels), Unicode/emoji, and regex-literal stress tests across Dioxus, Leptos, and Yew.
+
+### Fixed
+- **Windows debug stack-overflow on deep nesting (`src/html_parser.rs`, `src/jsx_convert.rs`)**: Aligned `MAX_HTML_DEPTH` and `MAX_JSX_DEPTH` to `64` (matching `json.rs`), preventing stack overflows on 1 MiB/2 MiB Windows debug stacks when converting deeply nested (>128-level) HTML/JSX trees.
+
+### Documentation
+- **Pre-release docs sync (`CONTEXT.md`, `llms.txt`)**: Updated architecture map and agent summary to reflect all 22 modules, `v0.2.0` JSX/SFC capabilities, security guardrails, and the `tests/real_world_cases.rs` suite.
+
+## [0.2.0-beta02] - 2026-12-23
+
+### Added
+- **Real-world integration test suite (`tests/real_world_cases.rs`)**: Added end-to-end production scenario tests spanning E-Commerce Checkout TSX (`useState`/`useMemo`/`useCallback`/`useEffect`/`useRef`, TS arrays/ReactNode/optional props, dynamic attrs), SaaS untrusted user-content XSS hardening, Vue 3/SvelteKit/Astro SFC components, and full-cycle `port` -> `resume` idempotency with asset/CSS copying across Dioxus, Leptos, and Yew.
+- **`useMemo` & `useCallback` hook preludes (`src/jsx_convert.rs`)**: Surfaces `useMemo` and `useCallback` calls as target-aware `// TODO` preludes (`use_memo`/`Memo::new`/`use_callback`/`Callback::new`) in source order instead of omitting them silently.
+
+### Security
+- **`iframe srcdoc` raw HTML sink guardrail (`src/html_convert.rs`, `docs/SECURITY_AUDIT.md`)**: Extended raw HTML sink detection to flag `srcdoc` with `// SECURITY: raw HTML sink (srcdoc) requires sanitization before porting` across all markup targets.
+
+## [0.2.0-beta01] - 2026-12-23
+
+### Security & SFC Parity
+- **Unified raw HTML sink guardrails across SFCs (`src/sfc_convert.rs`)**: Extended `SECURITY: raw HTML sink (...)` warnings to Svelte `{@html ...}`, Vue `v-html`, and Astro `set:html` across Dioxus, Leptos, and Yew, matching React `dangerouslySetInnerHTML` and HTML parity.
+
+### Quality, MSRV & Verification
+- **MSRV 1.70 & Clippy zero-warning polish (`src/jsx_convert.rs`, `src/completions.rs`, `src/porter/mod.rs`, `src/safety.rs`)**: Replaced Rust 1.82+ `Option::is_none_or` calls with MSRV 1.70-compatible `map_or(true, ...)`, fixed a char-boundary truncation loop in the JSX fuzz test, and resolved all `cargo clippy --all-targets --locked` warnings.
+- **End-to-end CLI & MCP integration tests (`tests/cli_instrumentation.rs`)**: Added `v020_cli_and_mcp_security_and_props_end_to_end` covering `convert-jsx`, `convert-sfc` (Svelte), and MCP `convert_html` for TS props, dynamic attributes, dangerous URL neutralization, raw HTML sinks, and sentinel spoofing.
+
+## [0.2.0-alpha03] - 2026-12-23
+
+### Security
+- **Sentinel spoofing & Rust code-injection defense (`src/html_parser.rs`, `src/jsx_convert.rs`, `src/html_convert.rs`)**: Stripped internal AST sentinel control bytes (`\u{1}`, `\u{2}`, `\u{3}`) at HTML/SFC and JSX string-literal boundaries, and added renderer-side identifier/member-path/prop-type validation on `VALUE_EXPR_SENTINEL`, `TEMPLATE_EXPR_SENTINEL`, `Node::Expr`, `Node::List`, `ComponentProp`, and `dioxus_attr_name`.
+- **Dangerous URL scheme neutralization (`src/html_convert.rs`)**: Neutralizes `javascript:`, `vbscript:`, and `data:text/html` (case- and whitespace/control-insensitive) on `href`, `src`, `action`, `formaction`, and `xlink:href` across Dioxus, Leptos, and Yew with explicit `// SECURITY:` comments.
+- **Raw HTML sink guardrails (`src/html_convert.rs`)**: Replaces `dangerouslySetInnerHTML`, `v-html`, and `set:html` with visible `// SECURITY:` warnings instead of forwarding raw HTML attributes.
+- **TS `$`-prop identifier sanitization (`src/jsx_convert.rs`, `src/html_convert.rs`)**: Sanitizes `$`-prefixed and non-identifier prop names into valid Rust identifiers, backed by new security regression tests and `docs/SECURITY_AUDIT.md` addendum.
+
+## [0.2.0-alpha02] - 2026-12-23
+
+### Added
+- **Dynamic value & string attributes (`src/jsx_convert.rs`, `src/html_convert.rs`):** Maps simple identifier/member expressions on standard HTML value/link attributes (`value`, `href`, `src`, `alt`, `title`, `placeholder`, `id`, `name`, `aria-label`, etc.) directly to idiomatic Rust expressions across Dioxus, Leptos, and Yew instead of `"{{rustport: ...}}"` placeholders.
+- **Extended TypeScript prop types (`src/jsx_convert.rs`):** Maps array prop types (`string[]`, `number[]`, `boolean[]`, `Array<T>`) to `Vec<T>` and `React.ReactNode` / `JSX.Element` to target UI node types (`Element`, `Children`, `Html`).
+- **Yew prop local bindings (`src/html_convert.rs`):** Emits automatic `let <prop> = props.<prop>` (or `.clone()`) bindings at the top of generated Yew function components so extracted props resolve directly inside `html!` expressions and conditionals.
+- **Expanded syntax guardrail tests (`tests/fixture_corpus.rs`):** Added direct balanced-syntax guardrail coverage across `convert_jsx` and `convert_sfc` (Vue, Svelte, Astro) for all three HTML targets.
+
+## [0.2.0-alpha01] - 2026-12-23
+
+### Added
+- **Roadmap documentation (`docs/ROADMAP.md`):** Published the `v0.2.x` -> `v0.3.x` release plan and standing invariants, linked from `AGENTS.md`, `README.md`, and `llms.txt`.
+- **Component props extraction (`src/jsx_convert.rs`, `src/html_convert.rs`):** Extracts destructured React/TSX component props and simple TypeScript types (`string`, `boolean`, `number`, callbacks, optional `?` / defaults) into Rust signatures (`#[component]` parameters for Dioxus/Leptos, `#[derive(Properties, PartialEq)]` structs for Yew).
+- **Dynamic boolean & template-literal attributes (`src/jsx_convert.rs`, `src/html_convert.rs`):** Maps dynamic HTML boolean attributes (`checked={done}`, `disabled={!isReady}`) and simple template literals (``className={`base ${extra}`}``) to idiomatic Rust expressions (`format!`) across Dioxus, Leptos, and Yew instead of `"{{rustport: ...}}"` placeholders.
+- **Output syntax guardrail test (`tests/fixture_corpus.rs`):** Verifies balanced delimiters (`{}`, `()`, `[]`), closed string literals and comments, and zero leaked internal sentinels across all 6 fixture projects and all 3 HTML targets (`dioxus`, `leptos`, `yew`).
+
+### Changed
+- **Modularized `src/porter/`:** Split `src/porter.rs` into focused internal submodules (`mod.rs`, `assets.rs`, `state.rs`, `manifest.rs`, `plan.rs`, `tests.rs`) while preserving the public `PortOptions`, `PortReport`, `AssetMapping`, and `run_port` API; updated `CONTEXT.md` and `_tools/sync_check.py` to track nested `src/**/*.rs` modules.
+- **English parity in `src/frameworks.rs`:** Standardized all 8 framework descriptions, pros, cons, `best_for` summaries, and human-table labels to English for consistency across CLI output and `frameworks --json`.
+- **Security audit addendum (`docs/SECURITY_AUDIT.md`):** Documented the `v0.1.5` hardening pass (pinned `mcp-publisher` SHA-256 + job split, byte-slice JSON parser, `StagedFile` atomic overwrites, and `validate_component_name`).
+
 ## [0.1.5] - 2026-12-23
 
 Security hardening release:

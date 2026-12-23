@@ -183,3 +183,64 @@ fixes were prioritized.
   are SHA-pinned.
 - `cargo audit` was unavailable in the audit environment (see
   Scope); the zero-dependency lockfile is the control.
+
+## Follow-up Hardening -> v0.1.5
+
+A second security pass before the `v0.2.x` roadmap closed five
+additional supply-chain, parser, and filesystem edge cases:
+
+1. **Release pipeline supply-chain & token scoping (`.github/workflows/release.yml`):**
+   Pinned `mcp-publisher` to `v1.8.41` with SHA-256 verification
+   (`19c312e8ca959461cdcd66dd64439a0cbfba0ba0ad546faf9ab2b69d66955821`),
+   split `publish-crate` and `publish-mcp` into separate jobs (with
+   `publish-mcp` depending on `publish-crate` and scoped `id-token: write`
+   without exposing `CARGO_REGISTRY_TOKEN`), and hardened the `ziglink/cc`
+   wrapper to use bash arrays rather than unquoted `$@` word splitting.
+2. **Zero-`Vec<char>` streaming JSON parser (`src/json.rs`):**
+   Replaced `Vec<char>` allocation (4x memory amplification on ASCII
+   inputs) with a `&[u8]` byte-slice cursor (`parse_json`), preserving
+   strict duplicate-key, number-grammar, depth (`64`), and node (`100,000`)
+   limits.
+3. **Atomic `--force` overwrites (`src/safety.rs`, `src/porter/`):**
+   Replaced in-place truncation during `--force` overwrites and asset
+   copies with `StagedFile` (exclusive temp file in the target directory +
+   atomic `rename`), preventing partial/corrupted files on crash or cap
+   breach and avoiding overwriting through existing hardlinks.
+4. **Strict `--component` identifier validation (`src/safety.rs`, `src/main.rs`, `src/mcp.rs`):**
+   Added `validate_component_name` (valid Rust identifier, non-keyword,
+   `<= 128` chars) to block code/syntax injection via `--component` in CLI
+   and MCP `convert_*` tools (exit `2` on invalid input).
+5. **Expanded symlink & traversal tests:**
+   Added unit and CLI instrumentation tests covering `validate_component_name`,
+   `StagedFile` atomic replacement, and byte-slice JSON edge cases.
+
+## Follow-up Hardening -> v0.2.0-alpha03
+
+A third security pass hardened the expanded `v0.2.0` JSX/HTML/SFC
+conversion pipeline against code-injection, sentinel spoofing, and
+browser XSS patterns:
+
+1. **Sentinel spoofing & Rust code-injection defense (`src/html_parser.rs`, `src/jsx_convert.rs`, `src/html_convert.rs`):**
+   Stripped internal AST sentinel control bytes (`\u{1}`, `\u{2}`, `\u{3}`)
+   at HTML/SFC and JSX string-literal parser boundaries so untrusted source
+   attributes can never forge `VALUE_EXPR_SENTINEL`, `TEMPLATE_EXPR_SENTINEL`,
+   `BOOL_EXPR_SENTINEL`, or `\u{1}bool`/`\u{1}omit` directives. Added
+   renderer-side `is_safe_rust_member_path`, `sanitize_rust_ident`, and
+   `is_safe_rust_prop_type` validation on `VALUE_EXPR_SENTINEL`,
+   `TEMPLATE_EXPR_SENTINEL`, `Node::Expr`, `Node::List`, `ComponentProp`,
+   and `dioxus_attr_name` as defense in depth for both CLI and library callers.
+2. **Dangerous URL scheme neutralization (`src/html_convert.rs`):**
+   Detects `javascript:`, `vbscript:`, and `data:text/html` (ignoring
+   case and embedded ASCII whitespace/control characters) on `href`, `src`,
+   `action`, `formaction`, and `xlink:href` across Dioxus, Leptos, and Yew,
+   neutralizing the emitted attribute value (`"#"` or `""`) and emitting a
+   visible `// SECURITY: blocked dangerous URL scheme (...)` comment while
+   preserving benign URLs (such as `https://` and `data:image/...`).
+3. **Raw HTML sink guardrails (`src/html_convert.rs`, `src/sfc_convert.rs`):**
+   Flags `dangerouslySetInnerHTML`, `v-html`, `set:html`, `srcdoc` (beta02), and Svelte `{@html ...}` (beta01 SFC parity) with an
+   explicit `// SECURITY: raw HTML sink (...) requires sanitization before porting`
+   comment instead of forwarding raw HTML attributes into generated Rust UI.
+4. **Identifier sanitization for `$`-prefixed TS props (`src/jsx_convert.rs`, `src/html_convert.rs`):**
+   Normalizes `$`-prefixed and non-identifier prop names (e.g. `$active`,
+   `$$id`) and Rust keywords into valid Rust identifiers across all three
+   markup targets, backed by new security regression tests.

@@ -1,6 +1,6 @@
 //! Pure-Rust, bounded-depth HTML tokenizer/parser used by `html_convert`.
 
-const MAX_HTML_DEPTH: usize = 128;
+const MAX_HTML_DEPTH: usize = 64;
 
 #[derive(Debug, Clone)]
 pub enum Node {
@@ -265,7 +265,7 @@ impl Parser {
     }
 
     fn parse_attr_value(&mut self) -> String {
-        match self.peek() {
+        let raw = match self.peek() {
             Some('"') => {
                 self.pos += 1;
                 self.read_until("\"")
@@ -285,7 +285,12 @@ impl Parser {
                 }
                 out
             }
-        }
+        };
+        // Strip internal AST sentinel control bytes so untrusted HTML/SFC
+        // attribute values can never spoof converter sentinels.
+        raw.chars()
+            .filter(|&c| !matches!(c, '\u{1}' | '\u{2}' | '\u{3}'))
+            .collect()
     }
 }
 

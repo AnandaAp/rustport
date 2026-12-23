@@ -1,0 +1,118 @@
+//! `PORTING_PLAN.md` builder.
+
+use crate::frameworks::FrameworkInfo;
+use crate::scanner::ProjectScan;
+
+use super::{PortReport, StyleMapping};
+
+pub(super) fn build_porting_plan(
+    scan: &ProjectScan,
+    fw: &FrameworkInfo,
+    converted_mods: &[String],
+    preexisting_mods: &[String],
+    styles: &[StyleMapping],
+    report: &PortReport,
+) -> String {
+    let mut md = String::new();
+    md.push_str(&format!("# Porting Plan: {} -> {}\n\n", scan.project_name, fw.name));
+    md.push_str(&format!("- **Source (read-only):** `{}`\n", scan.root.display()));
+    md.push_str(&format!("- **Detected stack:** {}\n", scan.detected_stacks.join(", ")));
+    md.push_str(&format!("- **Target framework:** **{}** (`{}`) -> {}\n", fw.name, fw.id, fw.category));
+    md.push_str(&format!("- **Targets:** {}\n\n", fw.targets.join(", ")));
+
+    md.push_str("## Plus\n");
+    for p in fw.pros {
+        md.push_str(&format!("- {p}\n"));
+    }
+    md.push_str("\n## Minus\n");
+    for c in fw.cons {
+        md.push_str(&format!("- {c}\n"));
+    }
+
+    md.push_str("\n## Converted HTML/JSX/SFC Modules\n");
+    if converted_mods.is_empty() {
+        md.push_str("- _(none -> convert/design UI manually for this framework)_\n");
+    } else {
+        for m in converted_mods {
+            md.push_str(&format!("- `src/converted/{m}.rs`\n"));
+        }
+    }
+
+    if !preexisting_mods.is_empty() {
+        md.push_str("\n## Pre-existing Converted Modules (skipped, not written by rustport)\n");
+        for m in preexisting_mods {
+            md.push_str(&format!("- `src/converted/{m}.rs`\n"));
+        }
+    }
+    if report.truncated {
+        md.push_str("\n> Scan truncated by --max-files/--max-bytes; this scaffold may be incomplete.\n");
+    }
+    if !report.skipped_with_reason.is_empty() {
+        md.push_str("\n## Skipped With Reason\n");
+        for (path, reason) in &report.skipped_with_reason {
+            md.push_str(&format!("- `{path}` ({reason})\n"));
+        }
+    }
+
+    if !styles.is_empty() {
+        md.push_str("\n## Styles\n");
+        md.push_str("Copied stylesheets and the converted modules whose source markup references classes (same directory tree heuristic):\n");
+        for style in styles {
+            if style.used_by.is_empty() {
+                md.push_str(&format!(
+                    "- `{}` -> `{}` (no converted module references classes)\n",
+                    style.source, style.copied_to
+                ));
+            } else {
+                let users: Vec<String> =
+                    style.used_by.iter().map(|m| format!("`{m}`")).collect();
+                md.push_str(&format!(
+                    "- `{}` -> `{}` (used by: {})\n",
+                    style.source,
+                    style.copied_to,
+                    users.join(", ")
+                ));
+            }
+        }
+    }
+
+    if !report.assets.is_empty() {
+        md.push_str("\n## Assets\n");
+        for asset in &report.assets {
+            if asset.referenced_by.is_empty() {
+                md.push_str(&format!("- `{}` -> `{}` (unreferenced)\n", asset.source, asset.copied_to));
+            } else {
+                let users: Vec<String> =
+                    asset.referenced_by.iter().map(|m| format!("`{m}`")).collect();
+                md.push_str(&format!(
+                    "- `{}` -> `{}` (referenced by: {})\n",
+                    asset.source,
+                    asset.copied_to,
+                    users.join(", ")
+                ));
+            }
+        }
+    }
+    for w in &report.warnings {
+        md.push_str(&format!("\n> Warning: {w}\n"));
+    }
+
+    md.push_str("\n## Source Files Pending Manual / Agent-Assisted Porting\n");
+    if scan.code_files.is_empty() {
+        md.push_str("- _(no code files detected)_\n");
+    } else {
+        for f in scan.code_files.iter().take(100) {
+            md.push_str(&format!("- [ ] `{f}`\n"));
+        }
+        if scan.code_files.len() > 100 {
+            md.push_str(&format!("- ... and {} more (see `PORTING_MANIFEST.json`)\n", scan.code_files.len() - 100));
+        }
+    }
+
+    md.push_str("\n## Next Steps\n");
+    md.push_str("1. Review `PORTING_MANIFEST.json` and prioritize core business logic modules.\n");
+    md.push_str("2. Port state, routing, and API calls into Rust.\n");
+    md.push_str("3. Reuse CSS/assets from `assets/` if copied with `--copy-assets`.\n");
+    md.push_str("4. Run `cargo check` and verify feature parity against the original app.\n");
+    md
+}

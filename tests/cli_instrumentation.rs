@@ -601,3 +601,81 @@ fn malformed_config_exits_two() {
     }
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn v020_cli_and_mcp_security_and_props_end_to_end() {
+    // 1. CLI convert-jsx: TS props + dynamic attrs + security guardrails
+    let jsx_input = concat!(
+        "interface Props { title: string; $active: boolean; url: string }\n",
+        "export function Banner({ title, $active, url }: Props) {\n",
+        "  return (\n",
+        "    <div dangerouslySetInnerHTML={{ __html: title }}>\n",
+        "      <a href={url} className={`banner ${title}`}>{title}</a>\n",
+        "      <a href=\"javascript:alert(1)\">bad</a>\n",
+        "      <input type=\"checkbox\" checked={$active} />\n",
+        "    </div>\n",
+        "  );\n",
+        "}\n"
+    );
+    let mut child = Command::new(bin())
+        .args(["convert-jsx", "--target", "yew", "--component", "Banner"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(jsx_input.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let yew = String::from_utf8_lossy(&out.stdout);
+    assert!(yew.contains("pub title: String"), "{yew}");
+    assert!(yew.contains("pub active: bool"), "{yew}");
+    assert!(yew.contains("let active = props.active;"), "{yew}");
+    assert!(yew.contains("href={url.clone()}"), "{yew}");
+    assert!(yew.contains("SECURITY: blocked dangerous URL scheme (javascript:)"), "{yew}");
+    assert!(yew.contains("SECURITY: raw HTML sink (dangerouslySetInnerHTML)"), "{yew}");
+    assert!(!yew.contains("alert(1)"), "{yew}");
+
+    // 2. CLI convert-sfc (Svelte): {@html} sink + dangerous URL blocked
+    let mut sfc_child = Command::new(bin())
+        .args(["convert-sfc", "--format", "svelte", "--target", "dioxus", "--component", "SvelteBox"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    sfc_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"<div>{@html raw}<a href=\"javascript:alert(1)\">x</a></div>")
+        .unwrap();
+    let sfc_out = sfc_child.wait_with_output().unwrap();
+    assert_eq!(sfc_out.status.code(), Some(0));
+    let sfc_str = String::from_utf8_lossy(&sfc_out.stdout);
+    assert!(sfc_str.contains("SECURITY: raw HTML sink ({@html})"), "{sfc_str}");
+    assert!(sfc_str.contains("SECURITY: blocked dangerous URL scheme (javascript:)"), "{sfc_str}");
+    assert!(!sfc_str.contains("alert(1)"), "{sfc_str}");
+
+    // 3. MCP convert_html: sentinel spoofing + dangerous URL neutralized over JSON-RPC
+    let hostile_html = "<a href=\"\u{2}valexpr\u{2}panic!()\">spoof</a><a href=\"vbscript:msgbox(1)\">vbs</a>";
+    let mut mcp = Command::new(bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = mcp.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"convert_html","arguments":{{"input":{},"framework":"leptos","component":"SafeLink"}}}}}}"#,
+            rustport::json::escape(hostile_html)
+        )
+        .unwrap();
+    }
+    let mcp_out = mcp.wait_with_output().unwrap();
+    assert_eq!(mcp_out.status.code(), Some(0));
+    let mcp_stdout = String::from_utf8_lossy(&mcp_out.stdout);
+    assert!(mcp_stdout.contains("SECURITY: blocked dangerous URL scheme (vbscript:)"), "{mcp_stdout}");
+    assert!(!mcp_stdout.contains("panic!().clone()"), "{mcp_stdout}");
+    assert!(!mcp_stdout.contains("msgbox(1)"), "{mcp_stdout}");
+}

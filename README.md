@@ -152,10 +152,10 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 - **Android / iOS:** `aarch64` (`.tar.gz`)
 
 ```bash
-# Example (Linux x86_64, current release v0.1.5)
-curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.1.5/rustport-v0.1.5-linux-x86_64.tar.gz \
+# Example (Linux x86_64, current release v0.2.0)
+curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.2.0/rustport-v0.2.0-linux-x86_64.tar.gz \
   | tar -xz
-sudo mv rustport-v0.1.5-linux-x86_64/rustport /usr/local/bin/
+sudo mv rustport-v0.2.0-linux-x86_64/rustport /usr/local/bin/
 rustport --help
 ```
 
@@ -343,7 +343,8 @@ cargo test --test porting_matrix    # language/stack matrix only
 - [skills/rustport/SKILL.md](./skills/rustport/SKILL.md) → Reusable agent skill for porting projects with the `rustport` CLI.
 - [CHANGELOG.md](./CHANGELOG.md) → Release history (Keep a Changelog format).
 - [SECURITY.md](./SECURITY.md) → Vulnerability reporting policy.
-- [docs/SECURITY_AUDIT.md](./docs/SECURITY_AUDIT.md) → beta03 audit scope, findings, fixes, residual risks.
+- [docs/SECURITY_AUDIT.md](./docs/SECURITY_AUDIT.md) → beta03 + v0.1.5 audit scope, findings, fixes, residual risks.
+- [docs/ROADMAP.md](./docs/ROADMAP.md) → `v0.2.x` -> `v0.3.x` milestone plan and standing invariants.
 - [examples/ported-react-app](./examples/ported-react-app/README.md) → Hand-written React source plus committed generated Dioxus scaffold.
 
 ### AI Agent & Plugin Support

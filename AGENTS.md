@@ -9,9 +9,9 @@ Pure-Rust, zero-dependency CLI + MCP server for scanning Web, Desktop & Backend 
 | [CONTEXT.md](CONTEXT.md) | Repo map: module graph, CLI flow, change-impact (`Hits` / `Does not hit`), test gaps |
 | [README.md](README.md) | Human overview, usage examples, and supported frameworks |
 | [Cargo.toml](Cargo.toml) | Zero-dependency package manifest and release profile |
-| `src/` | All 17 Rust source files (`lib.rs` + `main.rs` + 15 core modules); see [CONTEXT.md](CONTEXT.md#modules) |
+| `src/` | All Rust source modules (`lib.rs`, `main.rs`, `src/porter/` submodules, and core modules); see [CONTEXT.md](CONTEXT.md#modules) |
 | `tests/` | [porting_matrix.rs](tests/porting_matrix.rs) (12-stack matrix), [cli_instrumentation.rs](tests/cli_instrumentation.rs) (CLI flags, schema, symlink/injection guards), and [fixture_corpus.rs](tests/fixture_corpus.rs) with hand-written project trees under `tests/fixtures/` |
-| `docs/` | [TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md): recorded test matrix and raw `cargo test` output (linked from `README.md`); [JSON_SCHEMA.md](docs/JSON_SCHEMA.md): stable `schema_version: 1` JSON fields/types/exit codes; [SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md): beta03 audit scope/findings/residual risks |
+| `docs/` | [TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md): recorded test matrix and raw `cargo test` output (linked from `README.md`); [JSON_SCHEMA.md](docs/JSON_SCHEMA.md): stable `schema_version: 1` JSON fields/types/exit codes; [SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md): beta03 + v0.1.5 audit scope/findings/residual risks; [ROADMAP.md](docs/ROADMAP.md): `v0.2.x` -> `v0.3.x` release plan & invariants |
 | `examples/ported-react-app/` | Hand-written React source + committed generated Dioxus scaffold (excluded from the crates.io package) |
 | `SECURITY.md` | Vulnerability reporting policy |
 | `skills/` | [skills/rustport/SKILL.md](skills/rustport/SKILL.md): reusable agent skill for running `rustport` |
@@ -29,7 +29,8 @@ Pure-Rust, zero-dependency CLI + MCP server for scanning Web, Desktop & Backend 
 | adding or editing a target framework | [CONTEXT.md](CONTEXT.md#change-impact) & [src/frameworks.rs](src/frameworks.rs) | `cargo test frameworks` |
 | changing HTML/JSX/SFC → Rust UI conversion | [CONTEXT.md](CONTEXT.md#change-impact), [src/html_convert.rs](src/html_convert.rs), [src/jsx_convert.rs](src/jsx_convert.rs) & [src/sfc_convert.rs](src/sfc_convert.rs) | `cargo test html_convert && cargo test jsx_convert && cargo test sfc_convert` |
 | changing project detection / ignore rules | [CONTEXT.md](CONTEXT.md#change-impact) & [src/scanner.rs](src/scanner.rs) | `cargo test scanner` |
-| changing scaffold output, manifest, or plan | [CONTEXT.md](CONTEXT.md#change-impact) & [src/porter.rs](src/porter.rs) | `cargo test && cargo build --release` |
+| changing scaffold output, manifest, or plan | [CONTEXT.md](CONTEXT.md#change-impact) & [src/porter/mod.rs](src/porter/mod.rs) | `cargo test && cargo build --release` |
+| planning or picking up a milestone from the roadmap | [docs/ROADMAP.md](docs/ROADMAP.md) & [CONTEXT.md](CONTEXT.md) | `cargo test --locked && python3 _tools/sync_check.py` |
 | adding or changing a supported language/stack or test fixture | [tests/porting_matrix.rs](tests/porting_matrix.rs) & [docs/TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md) | `cargo test --test porting_matrix`, then update the table in `docs/TEST_EVIDENCE.md` and `README.md` |
 | updating agent plugin manifests or skill instructions | [skills/rustport/SKILL.md](skills/rustport/SKILL.md) & root/hidden plugin JSONs | `python3 _tools/sync_check.py` |
 | moving/renaming root docs (`README.md`, `AGENTS.md`) | [.github/workflows/release.yml](.github/workflows/release.yml#L130) (Unix) & [#L146](.github/workflows/release.yml#L146) (Windows) | Update both `release.yml` and `README.md` |

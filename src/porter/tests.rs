@@ -1,0 +1,837 @@
+use super::state::parse_resume_state;
+use super::*;
+use crate::frameworks;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn test_dir(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("rustport-porter-tests")
+        .join(format!("{label}_{}_{nanos}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn converts_idents_to_pascal_case() {
+    assert_eq!(to_pascal_case("index"), "Index");
+    assert_eq!(to_pascal_case("home_page"), "HomePage");
+    assert_eq!(to_pascal_case(""), "Page");
+}
+
+#[test]
+fn skips_existing_files_without_force_and_enforces_cumulative_max_bytes() {
+    let base = test_dir("guards");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    fs::write(src.join("a.css"), "1234567890").unwrap();
+    fs::write(src.join("b.css"), "1234567890").unwrap();
+    fs::write(out.join("Cargo.toml"), "KEEP_ME").unwrap();
+
+    let fw = frameworks::find("dioxus").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: true,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits {
+            max_files: 100,
+            max_bytes: 15,
+            allow_overwrite: false,
+            dry_run: false,
+        },
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert_eq!(fs::read_to_string(out.join("Cargo.toml")).unwrap(), "KEEP_ME");
+    assert!(report.skipped_files.iter().any(|f| f == "Cargo.toml"));
+    assert!(report.copied_assets_count <= 1);
+    assert!(report.to_json().contains("\"schema_version\": 1"));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn dry_run_copy_assets_writes_nothing() {
+    let base = test_dir("dry_assets");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("style.css"), "body{}").unwrap();
+
+    let fw = frameworks::find("axum").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: true,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits {
+            dry_run: true,
+            ..SafetyLimits::default()
+        },
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert!(!out.exists());
+    assert_eq!(report.copied_assets_count, 1);
+    assert!(report.written_files.iter().any(|f| f == "assets/style.css"));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn writes_porting_state_and_dry_run_plans_it() {
+    let base = test_dir("state");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("index.html"), "<html><body>Hi</body></html>").unwrap();
+    fs::write(src.join("app.js"), "console.log(1);").unwrap();
+    let fw = frameworks::find("dioxus").unwrap();
+
+    let dry_opts = PortOptions {
+        source: src.clone(),
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits {
+            dry_run: true,
+            ..SafetyLimits::default()
+        },
+    };
+    let dry = run_port(&dry_opts, fw).unwrap();
+    assert!(dry.written_files.iter().any(|f| f == "PORTING_STATE.json"));
+    assert!(!out.exists(), "dry-run must not write state file");
+
+    let opts = PortOptions {
+        limits: SafetyLimits::default(),
+        ..dry_opts
+    };
+    run_port(&opts, fw).unwrap();
+    let state = fs::read_to_string(out.join("PORTING_STATE.json")).unwrap();
+    assert!(state.contains("\"schema_version\": 1"), "{state}");
+    assert!(state.contains("\"framework\": \"dioxus\""), "{state}");
+    assert!(state.contains("src/converted/index.rs"), "{state}");
+    assert!(state.contains("{\"path\": \"app.js\", \"status\": \"pending\"}"), "{state}");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn cumulative_conversion_byte_cap_skips_later_files() {
+    let base = test_dir("cumulative_cap");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    // Two HTML files of equal size; cap fits only the first.
+    let page = "<html><body><h1>0123456789</h1></body></html>";
+    fs::write(src.join("a.html"), page).unwrap();
+    fs::write(src.join("b.html"), page).unwrap();
+
+    let fw = frameworks::find("dioxus").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits {
+            max_bytes: page.len() as u64,
+            ..SafetyLimits::default()
+        },
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert_eq!(report.converted_html_count, 1);
+    assert!(out.join("src/converted/a.rs").is_file());
+    assert!(!out.join("src/converted/b.rs").exists());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn converted_html_count_skips_existing_files_without_force() {
+    let base = test_dir("html_skip_count");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::create_dir_all(out.join("src/converted")).unwrap();
+    fs::write(src.join("index.html"), "<html><body><h1>Hi</h1></body></html>").unwrap();
+    fs::write(out.join("src/converted/index.rs"), "// existing").unwrap();
+
+    let fw = frameworks::find("dioxus").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out,
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert_eq!(report.converted_html_count, 0);
+    assert!(report.skipped_files.iter().any(|f| f == "src/converted/index.rs"));
+
+    let _ = fs::remove_dir_all(&base);
+}
+#[test]
+fn port_json_reports_truncation_and_skipped_reasons() {
+    let base = test_dir("honesty");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("a.html"), "<html><body>A</body></html>").unwrap();
+    fs::write(src.join("b.html"), "<html><body>B</body></html>").unwrap();
+    fs::write(src.join("c.html"), "<html><body>C</body></html>").unwrap();
+    let fw = frameworks::find("dioxus").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out,
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits {
+            max_files: 1,
+            ..SafetyLimits::default()
+        },
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert!(report.truncated);
+    assert!(report.to_json().contains("\"truncated\": true"), "{}", report.to_json());
+    assert!(report.format_human().contains("Truncated"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn invalid_utf8_html_is_accounted_not_dropped() {
+    let base = test_dir("invalid_utf8");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("index.html"), b"<html><body>caf\xe9</body></html>").unwrap();
+    let fw = frameworks::find("dioxus").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert_eq!(report.converted_html_count, 0);
+    assert!(
+        report
+            .skipped_with_reason
+            .iter()
+            .any(|(p, r)| p == "index.html" && r == "invalid_utf8"),
+        "{:?}",
+        report.skipped_with_reason
+    );
+    let state = fs::read_to_string(out.join("PORTING_STATE.json")).unwrap();
+    assert!(state.contains("\"path\": \"index.html\""), "{state}");
+    assert!(state.contains("\"reason\": \"invalid_utf8\""), "{state}");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn handwritten_converted_file_not_claimed_as_converted() {
+    let base = test_dir("handwritten");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::create_dir_all(out.join("src/converted")).unwrap();
+    fs::write(src.join("index.html"), "<html><body>Hi</body></html>").unwrap();
+    fs::write(out.join("src/converted/index.rs"), "// handwritten").unwrap();
+    let fw = frameworks::find("dioxus").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    run_port(&opts, fw).unwrap();
+    assert_eq!(
+        fs::read_to_string(out.join("src/converted/index.rs")).unwrap(),
+        "// handwritten"
+    );
+    let state = fs::read_to_string(out.join("PORTING_STATE.json")).unwrap();
+    assert!(state.contains("\"converted_modules\": []"), "{state}");
+    assert!(
+        state.contains("\"preexisting_modules\": [\"src/converted/index.rs\"]"),
+        "{state}"
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+#[cfg(unix)]
+#[test]
+fn backslash_filename_reported_faithfully_and_converted() {
+    let base = test_dir("backslash");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("back\\slash.html"), "<html><body>Hi</body></html>").unwrap();
+    let fw = frameworks::find("dioxus").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert_eq!(report.scan.html_files, vec!["back\\slash.html".to_string()]);
+    assert_eq!(report.converted_html_count, 1);
+    assert!(report.skipped_with_reason.is_empty(), "{:?}", report.skipped_with_reason);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn port_converts_vue_sfc_and_accounts_for_it() {
+    let base = test_dir("vue_sfc");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(
+        src.join("App.vue"),
+        "<script setup>const t = 'x';</script><template><div class=\"app\" v-if=\"ok\"><h1>{{ title }}</h1></div></template>",
+    )
+    .unwrap();
+    fs::write(src.join("Widget.svelte"), "<p on:click={go}>hi</p>").unwrap();
+    let fw = frameworks::find("dioxus").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert_eq!(report.scan.sfc_files.len(), 2, "{:?}", report.scan.sfc_files);
+    assert_eq!(report.converted_sfc_count, 2);
+    assert!(report.to_json().contains("\"converted_sfc_count\": 2"), "{}", report.to_json());
+    let app = fs::read_to_string(out.join("src/converted/app.rs")).unwrap();
+    assert!(app.contains("v-if"), "{app}");
+    assert!(app.contains("rustport-expr: title"), "{app}");
+    // Accounting: SFC files are converted, never in skipped_with_reason.
+    assert!(
+        !report.skipped_with_reason.iter().any(|(p, _)| p.ends_with(".vue") || p.ends_with(".svelte")),
+        "{:?}",
+        report.skipped_with_reason
+    );
+    let manifest = fs::read_to_string(out.join("PORTING_MANIFEST.json")).unwrap();
+    assert!(manifest.contains("\"sfc_files\""), "{manifest}");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn port_sfc_skipped_with_reason_for_non_html_target() {
+    let base = test_dir("vue_sfc_axum");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("App.vue"), "<template><p>hi</p></template>").unwrap();
+    let fw = frameworks::find("axum").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out,
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert_eq!(report.converted_sfc_count, 0);
+    assert!(
+        report
+            .skipped_with_reason
+            .iter()
+            .any(|(p, r)| p == "App.vue" && r == "framework_no_html_target"),
+        "{:?}",
+        report.skipped_with_reason
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+fn resume_opts(src: PathBuf, out: PathBuf, limits: SafetyLimits) -> PortOptions {
+    PortOptions {
+        source: src,
+        output: out,
+        copy_assets: false,
+        files_only: false,
+        resume: true,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits,
+    }
+}
+
+#[test]
+fn resume_skips_done_modules_and_reports_counts() {
+    let base = test_dir("resume_done");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("index.html"), "<html><body>Hi</body></html>").unwrap();
+    let fw = frameworks::find("dioxus").unwrap();
+    let first = PortOptions {
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        ..resume_opts(src.clone(), out.clone(), SafetyLimits::default())
+    };
+    run_port(&first, fw).unwrap();
+    // Hand-edit the converted module; resume must not touch it.
+    let module = out.join("src/converted/index.rs");
+    let edited = format!("{}// hand edit\n", fs::read_to_string(&module).unwrap());
+    fs::write(&module, &edited).unwrap();
+    // A new source file appears between runs.
+    fs::write(src.join("about.html"), "<html><body>About</body></html>").unwrap();
+
+    let report = run_port(
+        &resume_opts(src, out.clone(), SafetyLimits::default()),
+        fw,
+    )
+    .unwrap();
+    assert!(report.resumed);
+    assert_eq!(report.already_done, 1);
+    assert_eq!(report.newly_converted, 1);
+    assert!(report.to_json().contains("\"resumed\": true"), "{}", report.to_json());
+    assert!(report.to_json().contains("\"already_done\": 1"), "{}", report.to_json());
+    assert_eq!(fs::read_to_string(&module).unwrap(), edited);
+    assert!(out.join("src/converted/about.rs").is_file());
+    let state = fs::read_to_string(out.join("PORTING_STATE.json")).unwrap();
+    assert!(state.contains("src/converted/index.rs"), "{state}");
+    assert!(state.contains("src/converted/about.rs"), "{state}");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn resume_retries_skipped_after_cap_raised() {
+    let base = test_dir("resume_retry");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    let page = "<html><body><h1>0123456789</h1></body></html>";
+    fs::write(src.join("a.html"), page).unwrap();
+    fs::write(src.join("b.html"), page).unwrap();
+    let fw = frameworks::find("dioxus").unwrap();
+    let first = PortOptions {
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        ..resume_opts(
+            src.clone(),
+            out.clone(),
+            SafetyLimits {
+                max_bytes: page.len() as u64 + 1,
+                ..SafetyLimits::default()
+            },
+        )
+    };
+    let first_report = run_port(&first, fw).unwrap();
+    assert_eq!(first_report.converted_html_count, 1);
+    assert!(
+        first_report
+            .skipped_with_reason
+            .iter()
+            .any(|(p, r)| p == "b.html" && r == "byte_cap_exceeded"),
+        "{:?}",
+        first_report.skipped_with_reason
+    );
+
+    let report = run_port(
+        &resume_opts(src, out.clone(), SafetyLimits::default()),
+        fw,
+    )
+    .unwrap();
+    assert!(report.resumed);
+    assert_eq!(report.already_done, 1);
+    assert_eq!(report.retried, 1);
+    assert_eq!(report.newly_converted, 1);
+    assert!(out.join("src/converted/b.rs").is_file());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn resume_malformed_state_errors_and_leaves_state_untouched() {
+    let base = test_dir("resume_malformed");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    fs::write(src.join("index.html"), "<html><body>Hi</body></html>").unwrap();
+    fs::write(out.join("PORTING_STATE.json"), "{not json").unwrap();
+    let fw = frameworks::find("dioxus").unwrap();
+    let err = run_port(&resume_opts(src, out.clone(), SafetyLimits::default()), fw)
+        .expect_err("malformed state must fail");
+    assert_eq!(err.kind, crate::safety::ErrorKind::Safety);
+    assert_eq!(
+        fs::read_to_string(out.join("PORTING_STATE.json")).unwrap(),
+        "{not json"
+    );
+    assert!(!out.join("Cargo.toml").exists(), "nothing written on state failure");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn resume_traversal_state_entries_rejected() {
+    let base = test_dir("resume_traversal");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    fs::write(src.join("index.html"), "<html><body>Hi</body></html>").unwrap();
+    let fw = frameworks::find("dioxus").unwrap();
+    for state in [
+        r#"{"schema_version":1,"framework":"dioxus","converted_modules":["../evil.rs"],"preexisting_modules":[],"pending":[]}"#,
+        r#"{"schema_version":1,"framework":"dioxus","converted_modules":[],"preexisting_modules":[],"pending":[{"path":"../../etc/passwd","status":"skipped","reason":"x"}]}"#,
+        r#"{"schema_version":1,"framework":"leptos","converted_modules":[],"preexisting_modules":[],"pending":[]}"#,
+    ] {
+        fs::write(out.join("PORTING_STATE.json"), state).unwrap();
+        let err = run_port(
+            &resume_opts(src.clone(), out.clone(), SafetyLimits::default()),
+            fw,
+        )
+        .expect_err("hostile state must fail");
+        assert_eq!(err.kind, crate::safety::ErrorKind::Safety, "{state}");
+        assert_eq!(
+            fs::read_to_string(out.join("PORTING_STATE.json")).unwrap(),
+            state
+        );
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn resume_dry_run_plans_without_writing() {
+    let base = test_dir("resume_dry");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("index.html"), "<html><body>Hi</body></html>").unwrap();
+    let fw = frameworks::find("dioxus").unwrap();
+    let first = PortOptions {
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        ..resume_opts(src.clone(), out.clone(), SafetyLimits::default())
+    };
+    run_port(&first, fw).unwrap();
+    let state_before = fs::read_to_string(out.join("PORTING_STATE.json")).unwrap();
+    fs::write(src.join("new.html"), "<html><body>New</body></html>").unwrap();
+    let report = run_port(
+        &resume_opts(
+            src,
+            out.clone(),
+            SafetyLimits {
+                dry_run: true,
+                ..SafetyLimits::default()
+            },
+        ),
+        fw,
+    )
+    .unwrap();
+    assert!(report.resumed);
+    assert_eq!(report.already_done, 1);
+    assert_eq!(report.newly_converted, 1);
+    assert!(!out.join("src/converted/new.rs").exists());
+    assert_eq!(
+        fs::read_to_string(out.join("PORTING_STATE.json")).unwrap(),
+        state_before
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn css_copied_with_mapping_plan_section_and_module_header() {
+    let base = test_dir("css_pipeline");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(src.join("components")).unwrap();
+    fs::write(
+        src.join("App.vue"),
+        "<template><div class=\"app\">hi</div></template>",
+    )
+    .unwrap();
+    fs::write(src.join("plain.html"), "<html><body>plain</body></html>").unwrap();
+    fs::write(
+        src.join("components/Card.vue"),
+        "<template><section class=\"card\">c</section></template>",
+    )
+    .unwrap();
+    fs::write(src.join("style.css"), ".app { color: red; }").unwrap();
+    fs::write(src.join("components/card.css"), ".card { color: blue; }").unwrap();
+    let fw = frameworks::find("dioxus").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: true,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert_eq!(report.copied_assets_count, 2);
+    assert!(out.join("assets/style.css").is_file());
+    assert!(out.join("assets/components/card.css").is_file());
+
+    let state = fs::read_to_string(out.join("PORTING_STATE.json")).unwrap();
+    assert!(state.contains("\"styles\""), "{state}");
+    assert!(state.contains("\"source\": \"style.css\""), "{state}");
+    assert!(state.contains("\"copied_to\": \"assets/style.css\""), "{state}");
+    // Root stylesheet used by class-referencing modules only.
+    assert!(state.contains("src/converted/app.rs"), "{state}");
+    assert!(state.contains("src/converted/card.rs"), "{state}");
+    let styles_part = state.split("\"styles\"").nth(1).unwrap();
+    assert!(!styles_part.contains("plain.rs"), "{state}");
+
+    let plan = fs::read_to_string(out.join("PORTING_PLAN.md")).unwrap();
+    assert!(plan.contains("## Styles"), "{plan}");
+    assert!(plan.contains("`style.css` -> `assets/style.css`"), "{plan}");
+    assert!(plan.contains("used by:"), "{plan}");
+
+    let app = fs::read_to_string(out.join("src/converted/app.rs")).unwrap();
+    assert!(
+        app.starts_with("// Stylesheet: assets/style.css (copied from style.css)"),
+        "{app}"
+    );
+    let card = fs::read_to_string(out.join("src/converted/card.rs")).unwrap();
+    assert!(card.contains("// Stylesheet: assets/style.css"), "{card}");
+    assert!(
+        card.contains("// Stylesheet: assets/components/card.css (copied from components/card.css)"),
+        "{card}"
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn no_css_project_has_empty_styles_and_no_plan_section() {
+    let base = test_dir("no_css");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("index.html"), "<html><body class=\"x\">Hi</body></html>").unwrap();
+    let fw = frameworks::find("dioxus").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: true,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    run_port(&opts, fw).unwrap();
+    let state = fs::read_to_string(out.join("PORTING_STATE.json")).unwrap();
+    assert!(state.contains("\"styles\": []"), "{state}");
+    let plan = fs::read_to_string(out.join("PORTING_PLAN.md")).unwrap();
+    assert!(!plan.contains("## Styles"), "{plan}");
+    let module = fs::read_to_string(out.join("src/converted/index.rs")).unwrap();
+    assert!(!module.contains("Stylesheet:"), "{module}");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn css_not_copied_still_accounted_and_unmapped() {
+    let base = test_dir("css_not_copied");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("index.html"), "<html><body class=\"x\">Hi</body></html>").unwrap();
+    fs::write(src.join("style.css"), ".x {}").unwrap();
+    let fw = frameworks::find("dioxus").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert!(
+        report
+            .skipped_with_reason
+            .iter()
+            .any(|(p, r)| p == "style.css" && r == "copy_assets_not_requested"),
+        "{:?}",
+        report.skipped_with_reason
+    );
+    let state = fs::read_to_string(out.join("PORTING_STATE.json")).unwrap();
+    assert!(state.contains("\"styles\": []"), "{state}");
+    let module = fs::read_to_string(out.join("src/converted/index.rs")).unwrap();
+    assert!(!module.contains("Stylesheet:"), "{module}");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn asset_pipeline_copies_referenced_and_public_with_rewrites() {
+    let base = test_dir("asset_pipeline");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(src.join("src/assets")).unwrap();
+    fs::create_dir_all(src.join("public")).unwrap();
+    fs::create_dir_all(src.join("src/fonts")).unwrap();
+    fs::write(
+        src.join("src/App.tsx"),
+        "export default function App() { return <main><img src=\"/logo.png\" /><img src=\"./assets/hero image.png\" /></main>; }",
+    )
+    .unwrap();
+    fs::write(src.join("src/style.css"), "@font-face { src: url(./fonts/main.woff2); } body { color: red; }").unwrap();
+    fs::write(src.join("public/logo.png"), b"logo").unwrap();
+    fs::write(src.join("public/unused.txt"), b"unused").unwrap();
+    fs::write(src.join("src/assets/hero image.png"), b"hero").unwrap();
+    fs::write(src.join("src/fonts/main.woff2"), b"font").unwrap();
+    let fw = frameworks::find("dioxus").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: true,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    let report = run_port(&opts, fw).unwrap();
+    // Relative structure preserved under assets/.
+    assert!(out.join("assets/public/logo.png").is_file());
+    assert!(out.join("assets/public/unused.txt").is_file(), "unreferenced public asset copied");
+    assert!(out.join("assets/src/fonts/main.woff2").is_file());
+    assert!(out.join("assets/src/style.css").is_file());
+    // Reference rewritten in generated code (simple string match).
+    let module = fs::read_to_string(out.join("src/converted/app.rs")).unwrap();
+    assert!(module.contains("assets/public/logo.png"), "{module}");
+    assert!(!module.contains("\"/logo.png\""), "{module}");
+    // State records assets with referenced_by.
+    let state = fs::read_to_string(out.join("PORTING_STATE.json")).unwrap();
+    assert!(state.contains("\"assets\""), "{state}");
+    assert!(state.contains("src/converted/app.rs"), "{state}");
+    let logo = report.assets.iter().find(|a| a.source == "public/logo.png").unwrap();
+    assert_eq!(logo.copied_to, "assets/public/logo.png");
+    assert_eq!(logo.referenced_by, vec!["src/converted/app.rs"]);
+    let font = report.assets.iter().find(|a| a.source == "src/fonts/main.woff2").unwrap();
+    assert_eq!(font.referenced_by, vec!["src/style.css"]);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn asset_names_sanitized_and_case_collisions_deduped() {
+    let base = test_dir("asset_names");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(src.join("public")).unwrap();
+    fs::write(src.join("index.html"), "<html><body>Hi</body></html>").unwrap();
+    // Legal on Linux, hostile on Windows / case-insensitive disks.
+    fs::write(src.join("public/CON.png"), b"a").unwrap();
+    fs::write(src.join("public/Logo.png"), b"b").unwrap();
+    fs::write(src.join("public/logo.PNG"), b"c").unwrap();
+    fs::write(src.join("public/trailing... .png"), b"d").unwrap();
+    let fw = frameworks::find("dioxus").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: true,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    let report = run_port(&opts, fw).unwrap();
+    let targets: Vec<&str> = report.assets.iter().map(|a| a.copied_to.as_str()).collect();
+    assert!(targets.contains(&"assets/public/CON_.png"), "{targets:?}");
+    let lowers: Vec<String> = targets.iter().map(|s| s.to_lowercase()).collect();
+    let mut deduped = lowers.clone();
+    deduped.sort();
+    deduped.dedup();
+    assert_eq!(deduped.len(), lowers.len(), "{targets:?}");
+    for target in &targets {
+        assert!(out.join(target).is_file(), "{target}");
+        assert!(!target.contains("..."), "{target}");
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn excluded_files_accounted_in_port_report_and_state() {
+    let base = test_dir("excluded_port");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("index.html"), "<html><body>Hi</body></html>").unwrap();
+    fs::write(src.join("debug.log"), "x").unwrap();
+    let fw = frameworks::find("dioxus").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: true,
+        files_only: false,
+        resume: false,
+        exclude: vec!["*.log".to_string()],
+        warnings: vec!["unknown config key 'x' ignored".to_string()],
+        limits: SafetyLimits::default(),
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert_eq!(report.scan.excluded_files, vec!["debug.log"]);
+    assert!(report
+        .skipped_with_reason
+        .contains(&("debug.log".to_string(), "excluded_by_config".to_string())));
+    assert!(report.to_json().contains("unknown config key"));
+    let state = fs::read_to_string(out.join("PORTING_STATE.json")).unwrap();
+    assert!(state.contains("excluded_by_config"), "{state}");
+    assert!(!out.join("assets/debug.log").exists());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn resume_state_backslash_traversal_rejected() {
+    let bad = r#"{"schema_version":1,"framework":"dioxus","pending":[{"path":"..\\evil.txt","status":"skipped"}]}"#;
+    assert!(parse_resume_state(bad, "dioxus").is_err());
+    let bad2 = r#"{"schema_version":1,"framework":"dioxus","assets":[{"source":"a.png","copied_to":"assets/../../evil.png","referenced_by":[]}]}"#;
+    assert!(parse_resume_state(bad2, "dioxus").is_err());
+    let dup = r#"{"schema_version":1,"schema_version":1,"framework":"dioxus"}"#;
+    assert!(parse_resume_state(dup, "dioxus").is_err());
+    // A Unix backslash filename stays legal.
+    let ok = r#"{"schema_version":1,"framework":"dioxus","pending":[{"path":"back\\slash.html","status":"skipped"}]}"#;
+    assert!(parse_resume_state(ok, "dioxus").is_ok());
+}
