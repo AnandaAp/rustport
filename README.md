@@ -152,10 +152,10 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 - **Android / iOS:** `aarch64` (`.tar.gz`)
 
 ```bash
-# Example (Linux x86_64, current release v0.1.2)
-curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.1.2/rustport-v0.1.2-linux-x86_64.tar.gz \
+# Example (Linux x86_64, current release v0.1.3)
+curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.1.3/rustport-v0.1.3-linux-x86_64.tar.gz \
   | tar -xz
-sudo mv rustport-v0.1.2-linux-x86_64/rustport /usr/local/bin/
+sudo mv rustport-v0.1.3-linux-x86_64/rustport /usr/local/bin/
 rustport --help
 ```
 
@@ -270,6 +270,8 @@ rustport completions bash  # also: zsh, fish, powershell
 zero dependencies), exposing `scan`, `frameworks`, `doctor`, `convert_html`,
 `convert_jsx`, `convert_sfc`, and `port` as native tools. `port` is dry-run by
 default; a real write requires `dry_run: false` together with `confirm: true`.
+
+MCP registry name: mcp-name: io.github.AnandaAp/rustport
 
 Client configuration example (Claude Code / Muse / other MCP clients):
 

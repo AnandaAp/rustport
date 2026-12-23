@@ -4,6 +4,16 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-23
+
+Registry patch release, no code changes since 0.1.2:
+
+- README carries the MCP registry ownership marker
+  (`mcp-name: io.github.AnandaAp/rustport`) and the repo ships a
+  `server.json` for the official MCP Registry.
+- Release workflow: Apple jobs are optional and never block publishing;
+  release notes are generated from this changelog.
+
 ## [0.1.2] - 2026-12-22
 
 Stable release of the 0.1.2 alpha/beta line. Highlights since 0.1.1:
