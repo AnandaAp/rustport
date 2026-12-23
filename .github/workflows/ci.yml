@@ -88,9 +88,8 @@ jobs:
         run: cargo check --release --locked
 
   test-macos:
-    name: Test & Verify (macOS)
-    runs-on: macos-15
-    continue-on-error: ${{ inputs.macos_optional == true }}
+    name: Cross-check (macOS targets on Linux)
+    runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:
@@ -102,23 +101,19 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          targets: aarch64-apple-ios
+          targets: x86_64-apple-darwin, aarch64-apple-darwin
 
       - name: Setup Rust cache
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: '.'
-          shared-key: 'rustport-macos'
+          shared-key: 'rustport-macos-cross'
           cache-on-failure: false
 
-      - name: Run unit tests
-        run: cargo test --locked
-
-      - name: Check release build
-        run: cargo check --release --locked
-
-      - name: Check iOS release build
-        run: cargo check --release --locked --target aarch64-apple-ios
+      - name: Cross-check macOS release builds
+        run: |
+          cargo check --release --locked --target x86_64-apple-darwin
+          cargo check --release --locked --target aarch64-apple-darwin
 
   check-android:
     name: Check Build (Android arm64)

@@ -76,7 +76,6 @@ jobs:
             archive: tar.gz
           # macOS, cross-compiled on Linux with zig as linker (std-only
           # binary, no Apple frameworks; avoids macOS runner queue).
-          # iOS stays on an Apple runner: zig ships no iOS SDK and its
           # libSystem stubs lack symbols std needs (proven locally).
           - platform: macos-x86_64
             os: ubuntu-latest
@@ -204,67 +203,10 @@ jobs:
           path: dist/*
           retention-days: 7
 
-  # iOS only: zig has no iOS SDK and its libSystem stubs miss symbols
-  # std needs, so this one target still builds on an Apple runner.
   # macOS binaries cross-compile on Linux in the matrix above.
-  build-ios:
-    name: Build (iOS aarch64)
-    needs: ci
-    if: success()
-    # Optional: Apple runner queues must not block the release. If this job
-    # is skipped, cancelled or times out, the release ships without iOS.
-    continue-on-error: true
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    runs-on: macos-15
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          targets: aarch64-apple-ios
-
-      - name: Setup Rust cache
-        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: '.'
-          shared-key: 'rustport-macos'
-          cache-on-failure: false
-
-      - name: Build & package iOS release archive
-        shell: bash
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
-            TAG="v$(grep '^version' Cargo.toml | head -n1 | cut -d'"' -f2)"
-          fi
-          mkdir -p dist
-          cargo build --release --locked --target aarch64-apple-ios
-          PKG="rustport-${TAG}-ios-aarch64"
-          mkdir -p "dist/$PKG"
-          cp "target/aarch64-apple-ios/release/rustport" "dist/$PKG/"
-          cp README.md AGENTS.md "dist/$PKG/"
-          tar -C dist -czf "dist/${PKG}.tar.gz" "$PKG"
-          rm -rf "dist/$PKG"
-          (cd dist && sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256")
-          ls -lh dist
-
-      - name: Upload iOS artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: release-ios-aarch64
-          path: dist/*
-          retention-days: 7
-
   release:
     name: Create GitHub Release
-    needs: [build, build-ios]
+    needs: [build]
     if: always() && needs.build.result == 'success'
     permissions:
       contents: write
@@ -314,7 +256,6 @@ jobs:
             echo "- **Windows:** \`x86_64\`, \`aarch64\` (\`.zip\`)"
             echo "- **macOS:** \`x86_64\`, \`aarch64\` (\`.tar.gz\`)"
             echo "- **Android:** \`aarch64\` (\`.tar.gz\`, NDK API 24)"
-            echo "- **iOS:** \`aarch64\` (\`.tar.gz\`, unsigned Mach-O CLI binary, when the Apple runner is available)"
             echo "- **Checksums:** \`SHA256SUMS.txt\` plus per-archive \`.sha256\` sidecars"
           } >> release-notes.md
           cat release-notes.md
@@ -367,7 +308,7 @@ jobs:
 
   purge-cache:
     name: Purge GitHub Actions Caches
-    needs: [ci, build, build-ios, release]
+    needs: [ci, build, release]
     if: always()
     permissions:
       actions: write
