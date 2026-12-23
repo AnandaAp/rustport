@@ -244,7 +244,7 @@ browser XSS patterns:
    Normalizes `$`-prefixed and non-identifier prop names (e.g. `$active`,
    `$$id`) and Rust keywords into valid Rust identifiers across all three
    markup targets, backed by new security regression tests.
-## Follow-up Hardening -> v0.2.1-beta02
+## Follow-up Hardening -> v0.2.1
 
 A fourth security pass audited all `v0.2.1` additions (SFC semantic parity,
 CSS/Tailwind wiring, file-based routing) and CI/release workflows:
