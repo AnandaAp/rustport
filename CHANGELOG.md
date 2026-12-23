@@ -4,6 +4,14 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-alpha03] - 2026-12-23
+
+### Security
+- **Sentinel spoofing & Rust code-injection defense (`src/html_parser.rs`, `src/jsx_convert.rs`, `src/html_convert.rs`)**: Stripped internal AST sentinel control bytes (`\u{1}`, `\u{2}`, `\u{3}`) at HTML/SFC and JSX string-literal boundaries, and added renderer-side identifier/member-path/prop-type validation on `VALUE_EXPR_SENTINEL`, `TEMPLATE_EXPR_SENTINEL`, `Node::Expr`, `Node::List`, `ComponentProp`, and `dioxus_attr_name`.
+- **Dangerous URL scheme neutralization (`src/html_convert.rs`)**: Neutralizes `javascript:`, `vbscript:`, and `data:text/html` (case- and whitespace/control-insensitive) on `href`, `src`, `action`, `formaction`, and `xlink:href` across Dioxus, Leptos, and Yew with explicit `// SECURITY:` comments.
+- **Raw HTML sink guardrails (`src/html_convert.rs`)**: Replaces `dangerouslySetInnerHTML`, `v-html`, and `set:html` with visible `// SECURITY:` warnings instead of forwarding raw HTML attributes.
+- **TS `$`-prop identifier sanitization (`src/jsx_convert.rs`, `src/html_convert.rs`)**: Sanitizes `$`-prefixed and non-identifier prop names into valid Rust identifiers, backed by new security regression tests and `docs/SECURITY_AUDIT.md` addendum.
+
 ## [0.2.0-alpha02] - 2026-12-23
 
 ### Added

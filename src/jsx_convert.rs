@@ -467,7 +467,7 @@ impl<'a> JsxParser<'a> {
                         if self.peek() == Some(q) {
                             self.pos += 1;
                         }
-                        Some(decode_entities(&raw))
+                        Some(html_convert::strip_internal_sentinels(&decode_entities(&raw)))
                     }
                     Some('{') => {
                         let expr = self.capture_expr()?;
@@ -731,7 +731,7 @@ fn string_literal(expr: &str) -> Option<String> {
     if inner.contains(quote) {
         return None;
     }
-    Some(decode_entities(inner))
+    Some(html_convert::strip_internal_sentinels(&decode_entities(inner)))
 }
 
 fn attr_expr_value(expr: &str) -> String {
@@ -1361,15 +1361,12 @@ fn extract_component_props(source: &str, target: HtmlTarget) -> Vec<html_convert
         if raw_name == "children" || raw_name.is_empty() {
             continue;
         }
-        let snake = html_convert::to_snake_case(&raw_name);
-        if snake.is_empty() {
+        let cleaned = raw_name.replace('$', "_");
+        let snake = html_convert::to_snake_case(&cleaned);
+        let rust_name = html_convert::sanitize_rust_ident(&snake, "");
+        if rust_name.is_empty() {
             continue;
         }
-        let rust_name = if crate::safety::is_rust_keyword(&snake) {
-            format!("r#{snake}")
-        } else {
-            snake
-        };
         if seen.contains(&rust_name) {
             continue;
         }
@@ -3019,6 +3016,48 @@ mod tests {
             }
             let out = convert_jsx(&input, targets[case % targets.len()], "Fuzz");
             assert!(!out.is_empty(), "empty output for case {case}: {input:?}");
+        }
+    }
+
+    #[test]
+    fn blocks_sentinel_spoofing_dangerous_urls_and_sanitizes_dollar_props() {
+        let src = r#"
+interface BadProps {
+  $active: boolean;
+  $$id: string;
+}
+export function Card({ $active, $$id }: BadProps) {
+  return (
+    <div dangerouslySetInnerHTML={{ __html: $$id }}>
+      <a href={"\u0002valexpr\u0002panic!()"} className={"\u0002tplexpr\u0002a {}\u0003evil()"}>link</a>
+      <a href="javascript:alert(1)">xss</a>
+      <input disabled={"\u0001bool"} />
+    </div>
+  );
+}
+"#;
+        // Also test real raw control bytes in JSX string literals.
+        let src_raw = src
+            .replace(r"\u0002", "\u{2}")
+            .replace(r"\u0003", "\u{3}")
+            .replace(r"\u0001", "\u{1}");
+        for target in [
+            HtmlTarget::DioxusRsx,
+            HtmlTarget::LeptosView,
+            HtmlTarget::YewHtml,
+        ] {
+            let out = convert_jsx(&src_raw, target, "Card");
+            assert!(!out.contains("$active"), "{out}");
+            assert!(!out.contains("$$id"), "{out}");
+            assert!(out.contains("active: bool"), "{out}");
+            assert!(out.contains("id: String"), "{out}");
+            assert!(!out.contains("panic!().clone()"), "{out}");
+            assert!(!out.contains("format!(\"a {}\", evil())"), "{out}");
+            assert!(!out.contains("javascript:alert(1)"), "{out}");
+            assert!(out.contains("SECURITY: blocked dangerous URL scheme (javascript:)"), "{out}");
+            assert!(out.contains("SECURITY: raw HTML sink (dangerouslySetInnerHTML)"), "{out}");
+            // "\u{1}bool" string literal must NOT become boolean `disabled: true`
+            assert!(!out.contains("disabled: true"), "{out}");
         }
     }
 }

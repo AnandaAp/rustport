@@ -213,3 +213,34 @@ additional supply-chain, parser, and filesystem edge cases:
 5. **Expanded symlink & traversal tests:**
    Added unit and CLI instrumentation tests covering `validate_component_name`,
    `StagedFile` atomic replacement, and byte-slice JSON edge cases.
+
+## Follow-up Hardening -> v0.2.0-alpha03
+
+A third security pass hardened the expanded `v0.2.0` JSX/HTML/SFC
+conversion pipeline against code-injection, sentinel spoofing, and
+browser XSS patterns:
+
+1. **Sentinel spoofing & Rust code-injection defense (`src/html_parser.rs`, `src/jsx_convert.rs`, `src/html_convert.rs`):**
+   Stripped internal AST sentinel control bytes (`\u{1}`, `\u{2}`, `\u{3}`)
+   at HTML/SFC and JSX string-literal parser boundaries so untrusted source
+   attributes can never forge `VALUE_EXPR_SENTINEL`, `TEMPLATE_EXPR_SENTINEL`,
+   `BOOL_EXPR_SENTINEL`, or `\u{1}bool`/`\u{1}omit` directives. Added
+   renderer-side `is_safe_rust_member_path`, `sanitize_rust_ident`, and
+   `is_safe_rust_prop_type` validation on `VALUE_EXPR_SENTINEL`,
+   `TEMPLATE_EXPR_SENTINEL`, `Node::Expr`, `Node::List`, `ComponentProp`,
+   and `dioxus_attr_name` as defense in depth for both CLI and library callers.
+2. **Dangerous URL scheme neutralization (`src/html_convert.rs`):**
+   Detects `javascript:`, `vbscript:`, and `data:text/html` (ignoring
+   case and embedded ASCII whitespace/control characters) on `href`, `src`,
+   `action`, `formaction`, and `xlink:href` across Dioxus, Leptos, and Yew,
+   neutralizing the emitted attribute value (`"#"` or `""`) and emitting a
+   visible `// SECURITY: blocked dangerous URL scheme (...)` comment while
+   preserving benign URLs (such as `https://` and `data:image/...`).
+3. **Raw HTML sink guardrails (`src/html_convert.rs`):**
+   Flags `dangerouslySetInnerHTML`, `v-html`, and `set:html` with an
+   explicit `// SECURITY: raw HTML sink (...) requires sanitization before porting`
+   comment instead of forwarding raw HTML attributes into generated Rust UI.
+4. **Identifier sanitization for `$`-prefixed TS props (`src/jsx_convert.rs`, `src/html_convert.rs`):**
+   Normalizes `$`-prefixed and non-identifier prop names (e.g. `$active`,
+   `$$id`) and Rust keywords into valid Rust identifiers across all three
+   markup targets, backed by new security regression tests.

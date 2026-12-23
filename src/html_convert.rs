@@ -113,9 +113,29 @@ pub fn convert_nodes_with_props_and_prelude(
 ) -> String {
     let component_name = sanitize_component_name(component_name);
     let has_children = nodes.iter().any(node_has_children);
-    let filtered_props: Vec<&ComponentProp> = props
+    let mut seen_props: Vec<String> = Vec::new();
+    let filtered_props: Vec<ComponentProp> = props
         .iter()
-        .filter(|p| !(has_children && p.name == "children"))
+        .filter_map(|p| {
+            let safe_name = sanitize_rust_ident(&p.name, "");
+            if safe_name.is_empty()
+                || (has_children && safe_name == "children")
+                || seen_props.contains(&safe_name)
+            {
+                return None;
+            }
+            seen_props.push(safe_name.clone());
+            let safe_type = if is_safe_rust_prop_type(&p.rust_type) {
+                p.rust_type.trim().to_string()
+            } else {
+                "String".to_string()
+            };
+            Some(ComponentProp {
+                name: safe_name,
+                rust_type: safe_type,
+                optional: p.optional,
+            })
+        })
         .collect();
     let prelude_text = if prelude.is_empty() {
         String::new()
@@ -425,13 +445,146 @@ fn cond_class_original(payload: &str) -> &str {
     payload.split('\u{3}').nth(3).unwrap_or(payload)
 }
 
+/// Strip internal AST sentinel control bytes from untrusted source strings.
+pub(crate) fn strip_internal_sentinels(s: &str) -> String {
+    s.chars()
+        .filter(|&c| !matches!(c, '\u{1}' | '\u{2}' | '\u{3}'))
+        .collect()
+}
+
+/// Sanitize a candidate name into a guaranteed-valid Rust identifier
+/// (or `fallback` if nothing usable remains).
+pub(crate) fn sanitize_rust_ident(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    let base = trimmed.strip_prefix("r#").unwrap_or(trimmed);
+    let mut cleaned = String::with_capacity(base.len());
+    for ch in base.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            cleaned.push(ch);
+        } else if ch == '$' {
+            cleaned.push('_');
+        }
+    }
+    let cleaned = cleaned.trim_matches('_');
+    if cleaned.is_empty() {
+        return fallback.to_string();
+    }
+    let candidate = if cleaned.as_bytes()[0].is_ascii_digit() {
+        format!("p_{cleaned}")
+    } else {
+        cleaned.to_string()
+    };
+    if safety::is_rust_keyword(&candidate) {
+        format!("r#{candidate}")
+    } else {
+        candidate
+    }
+}
+
+/// Verify that an expression is strictly a dot-separated chain of valid
+/// Rust identifiers (optional `r#` prefix per segment). Prevents forged
+/// sentinel payloads or library inputs from injecting arbitrary Rust code.
+fn is_safe_rust_member_path(expr: &str) -> bool {
+    let trimmed = expr.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return false;
+    }
+    let mut seg_count = 0usize;
+    for seg in trimmed.split('.') {
+        seg_count += 1;
+        if seg_count > 8 {
+            return false;
+        }
+        let ident = seg.strip_prefix("r#").unwrap_or(seg);
+        let mut chars = ident.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        if !(first.is_ascii_alphabetic() || first == '_') {
+            return false;
+        }
+        if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return false;
+        }
+    }
+    seg_count > 0
+}
+
+/// Verify that a generated component prop type contains only safe Rust
+/// type-expression characters with balanced delimiters (`<>`, `()`).
+fn is_safe_rust_prop_type(ty: &str) -> bool {
+    let trimmed = ty.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return false;
+    }
+    let mut angle = 0isize;
+    let mut paren = 0isize;
+    for ch in trimmed.chars() {
+        match ch {
+            '<' => angle += 1,
+            '>' => {
+                angle -= 1;
+                if angle < 0 {
+                    return false;
+                }
+            }
+            '(' => paren += 1,
+            ')' => {
+                paren -= 1;
+                if paren < 0 {
+                    return false;
+                }
+            }
+            c if c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | ',' | ' ') => {}
+            _ => return false,
+        }
+    }
+    angle == 0 && paren == 0
+}
+
+/// Attributes whose static values are interpreted as navigable or loadable URLs.
+fn is_url_attr(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "href" | "src" | "action" | "formaction" | "xlink:href"
+    )
+}
+
+/// Detect dangerous executable URL schemes (`javascript:`, `vbscript:`,
+/// `data:text/html`), ignoring embedded ASCII whitespace and control bytes.
+fn dangerous_url_scheme(val: &str) -> Option<&'static str> {
+    let normalized: String = val
+        .chars()
+        .filter(|c| !c.is_ascii_control() && !c.is_ascii_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if normalized.starts_with("javascript:") {
+        Some("javascript:")
+    } else if normalized.starts_with("vbscript:") {
+        Some("vbscript:")
+    } else if normalized.starts_with("data:text/html") {
+        Some("data:text/html")
+    } else {
+        None
+    }
+}
+
+/// Attributes that inject raw unescaped HTML in JS frameworks and must be
+/// flagged rather than forwarded verbatim.
+fn is_raw_html_sink_attr(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "dangerouslysetinnerhtml" | "v-html" | "set:html"
+    )
+}
+
 /// Build a `format!("...", arg1, arg2)` Rust expression from a
 /// `TEMPLATE_EXPR_SENTINEL` payload (`fmt\u{3}arg1\u{3}arg2...`).
 fn template_format_expr(payload: &str) -> Option<String> {
     let mut parts = payload.split('\u{3}');
     let fmt = parts.next()?;
     let args: Vec<&str> = parts.collect();
-    if args.is_empty() {
+    if args.is_empty() || args.len() > 16 || !args.iter().all(|a| is_safe_rust_member_path(a)) {
         return None;
     }
     Some(format!(
@@ -553,18 +706,15 @@ fn dioxus_attr_name(name: &str) -> String {
         "dominant-baseline" | "dominantbaseline" => "dominant_baseline".to_string(),
         "stop-color" | "stopcolor" => "stop_color".to_string(),
         "stop-opacity" | "stopopacity" => "stop_opacity".to_string(),
-        other if other.contains('-') => format!("\"{other}\""),
+        other if other.contains('-') || other.contains(':') || other.contains('.') => {
+            format!("\"{}\"", escape_rust_string(other))
+        }
         // Dogfood: camelCase props were flattened (currentTheme ->
         // currenttheme); keep word boundaries as snake_case instead.
         _ if name.chars().any(|c| c.is_ascii_uppercase()) => {
-            let snake = to_snake_case(name);
-            if safety::is_rust_keyword(&snake) {
-                format!("r#{snake}")
-            } else {
-                snake
-            }
+            sanitize_rust_ident(&to_snake_case(name), "attr")
         }
-        other => other.to_string(),
+        other => sanitize_rust_ident(other, "attr"),
     }
 }
 
@@ -607,8 +757,14 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
             }
         }
         Node::Expr(expr) => {
-            let mapped = rust_member_expr(expr).unwrap_or_else(|| expr.clone());
-            out.push_str(&format!("{pad}\"{}\"\n", format!("{{{mapped}}}")));
+            if let Some(mapped) = rust_member_expr(expr) {
+                out.push_str(&format!("{pad}\"{{{mapped}}}\"\n"));
+            } else {
+                out.push_str(&format!(
+                    "{pad}\"{{{{rustport: {}}}}}\"\n",
+                    escape_dioxus_string(&sanitize_comment(expr))
+                ));
+            }
         }
         Node::Children => {
             out.push_str(&format!("{pad}{{children}}\n"));
@@ -642,12 +798,21 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
             key,
             body,
         } => {
-            let coll = rust_member_expr(collection).unwrap_or_else(|| collection.clone());
-            let item_name = to_snake_case(item);
+            let coll = match rust_member_expr(collection) {
+                Some(mapped) => mapped,
+                None => {
+                    out.push_str(&format!(
+                        "{pad}// TODO port list collection: {}\n",
+                        sanitize_comment(collection)
+                    ));
+                    "items".to_string()
+                }
+            };
+            let item_name = sanitize_rust_ident(&to_snake_case(item), "item");
             match index {
                 Some(idx) => out.push_str(&format!(
                     "{pad}for ({}, {item_name}) in {coll}.into_iter().enumerate() {{\n",
-                    to_snake_case(idx)
+                    sanitize_rust_ident(&to_snake_case(idx), "idx")
                 )),
                 None => out.push_str(&format!("{pad}for {item_name} in {coll} {{\n")),
             }
@@ -786,20 +951,42 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
                         continue;
                     }
                 }
+                if is_raw_html_sink_attr(k) {
+                    out.push_str(&format!(
+                        "{pad}    // SECURITY: raw HTML sink ({}) requires sanitization before porting\n",
+                        sanitize_comment(k)
+                    ));
+                    continue;
+                }
                 if let Some(mapped) =
                     v.as_deref().and_then(|val| val.strip_prefix(VALUE_EXPR_SENTINEL))
                 {
-                    let key = dioxus_attr_name(k);
-                    if mapped.contains('.') {
-                        out.push_str(&format!("{pad}    {key}: format!(\"{{}}\", {mapped}),\n"));
-                    } else {
-                        out.push_str(&format!("{pad}    {key}: \"{{{mapped}}}\",\n"));
+                    if is_safe_rust_member_path(mapped) {
+                        let key = dioxus_attr_name(k);
+                        if mapped.contains('.') {
+                            out.push_str(&format!(
+                                "{pad}    {key}: format!(\"{{}}\", {mapped}),\n"
+                            ));
+                        } else {
+                            out.push_str(&format!("{pad}    {key}: \"{{{mapped}}}\",\n"));
+                        }
+                        continue;
                     }
-                    continue;
                 }
                 let key = dioxus_attr_name(k);
                 match v {
                     Some(val) => {
+                        if !is_component && is_url_attr(k) {
+                            if let Some(scheme) = dangerous_url_scheme(val) {
+                                out.push_str(&format!(
+                                    "{pad}    // SECURITY: blocked dangerous URL scheme ({scheme}) on {}\n",
+                                    sanitize_comment(k)
+                                ));
+                                let safe_val = if k.eq_ignore_ascii_case("src") { "" } else { "#" };
+                                out.push_str(&format!("{pad}    {key}: \"{safe_val}\",\n"));
+                                continue;
+                            }
+                        }
                         out.push_str(&format!(
                             "{pad}    {key}: \"{}\",\n",
                             escape_dioxus_string(val)
@@ -848,8 +1035,16 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
             out.push_str(&format!("{pad}</>\n"));
         }
         Node::Expr(expr) => {
-            let mapped = rust_member_expr(expr).unwrap_or_else(|| expr.clone());
-            out.push_str(&format!("{pad}{{ {mapped} }}\n"));
+            if let Some(mapped) = rust_member_expr(expr) {
+                out.push_str(&format!("{pad}{{ {mapped} }}\n"));
+            } else {
+                let esc = escape_rust_string(&sanitize_comment(expr));
+                if target == XmlTarget::Yew {
+                    out.push_str(&format!("{pad}{{ \"{{rustport: {esc}}}\" }}\n"));
+                } else {
+                    out.push_str(&format!("{pad}\"{{rustport: {esc}}}\"\n"));
+                }
+            }
         }
         Node::Children => match target {
             XmlTarget::Leptos => out.push_str(&format!("{pad}{{children()}}\n")),
@@ -916,8 +1111,17 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
             key,
             body,
         } => {
-            let coll = rust_member_expr(collection).unwrap_or_else(|| collection.clone());
-            let item_name = to_snake_case(item);
+            let coll = match rust_member_expr(collection) {
+                Some(mapped) => mapped,
+                None => {
+                    out.push_str(&format!(
+                        "{pad}// TODO port list collection: {}\n",
+                        sanitize_comment(collection)
+                    ));
+                    "items".to_string()
+                }
+            };
+            let item_name = sanitize_rust_ident(&to_snake_case(item), "item");
             match target {
                 XmlTarget::Leptos => {
                     if index.is_some() {
@@ -959,7 +1163,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                     let iter_expr = match index {
                         Some(idx) => format!(
                             "{coll}.iter().enumerate().map(|({}, {item_name})| html! {{",
-                            to_snake_case(idx)
+                            sanitize_rust_ident(&to_snake_case(idx), "idx")
                         ),
                         None => format!("{coll}.iter().map(|{item_name}| html! {{"),
                     };
@@ -1133,23 +1337,43 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                         continue;
                     }
                 }
+                if is_raw_html_sink_attr(k) {
+                    pre_comments.push(format!(
+                        "SECURITY: raw HTML sink ({}) requires sanitization before porting",
+                        sanitize_comment(k)
+                    ));
+                    continue;
+                }
                 if let Some(mapped) =
                     v.as_deref().and_then(|val| val.strip_prefix(VALUE_EXPR_SENTINEL))
                 {
-                    let name = xml_attr_name(k, is_component);
-                    match target {
-                        XmlTarget::Leptos => {
-                            attr_str.push_str(&format!(" {name}=move || {mapped}.clone()"));
+                    if is_safe_rust_member_path(mapped) {
+                        let name = xml_attr_name(k, is_component);
+                        match target {
+                            XmlTarget::Leptos => {
+                                attr_str.push_str(&format!(" {name}=move || {mapped}.clone()"));
+                            }
+                            XmlTarget::Yew => {
+                                attr_str.push_str(&format!(" {name}={{{mapped}.clone()}}"));
+                            }
                         }
-                        XmlTarget::Yew => {
-                            attr_str.push_str(&format!(" {name}={{{mapped}.clone()}}"));
-                        }
+                        continue;
                     }
-                    continue;
                 }
                 let name = xml_attr_name(k, is_component);
                 match v {
                     Some(val) => {
+                        if !is_component && is_url_attr(k) {
+                            if let Some(scheme) = dangerous_url_scheme(val) {
+                                pre_comments.push(format!(
+                                    "SECURITY: blocked dangerous URL scheme ({scheme}) on {}",
+                                    sanitize_comment(k)
+                                ));
+                                let safe_val = if k.eq_ignore_ascii_case("src") { "" } else { "#" };
+                                attr_str.push_str(&format!(" {name}=\"{safe_val}\""));
+                                continue;
+                            }
+                        }
                         attr_str.push_str(&format!(" {name}=\"{}\"", escape_rust_string(val)));
                     }
                     None => {
@@ -1277,5 +1501,97 @@ mod tests {
         let (expr, todo) = rust_condition("items.length > 0 && ready");
         assert_eq!(expr, "true");
         assert!(todo.is_some());
+    }
+
+    #[test]
+    fn blocks_sentinel_spoofing_in_html_and_direct_nodes() {
+        let hostile_html = "<a href=\"\u{2}valexpr\u{2}panic!()\" class=\"\u{2}tplexpr\u{2}x\u{3}evil()\">hi</a>";
+        for target in [
+            HtmlTarget::DioxusRsx,
+            HtmlTarget::LeptosView,
+            HtmlTarget::YewHtml,
+        ] {
+            let out = convert_html(hostile_html, target, "Safe");
+            assert!(!out.contains("panic!().clone()"), "{out}");
+            assert!(!out.contains("format!(\"x\", evil())"), "{out}");
+            assert!(!out.contains('\u{2}'), "{out}");
+            assert!(!out.contains('\u{3}'), "{out}");
+        }
+
+        // Direct Node / ComponentProp API defense-in-depth
+        let nodes = vec![
+            Node::Expr("evil();".to_string()),
+            Node::List {
+                collection: "evil()".to_string(),
+                item: "1bad$item".to_string(),
+                index: Some("fn".to_string()),
+                key: None,
+                body: vec![Node::Element {
+                    tag: "li".to_string(),
+                    attrs: vec![
+                        (
+                            "href".to_string(),
+                            Some(format!("{VALUE_EXPR_SENTINEL}panic!()")),
+                        ),
+                        (
+                            "class".to_string(),
+                            Some(format!("{TEMPLATE_EXPR_SENTINEL}a {{}}\u{3}evil()")),
+                        ),
+                    ],
+                    children: vec![],
+                    self_closing: false,
+                }],
+            },
+        ];
+        let bad_props = vec![ComponentProp {
+            name: "x: String); evil(); //".to_string(),
+            rust_type: "String { evil() }".to_string(),
+            optional: false,
+        }];
+        for target in [
+            HtmlTarget::DioxusRsx,
+            HtmlTarget::LeptosView,
+            HtmlTarget::YewHtml,
+        ] {
+            let out = convert_nodes_with_props_and_prelude(&nodes, target, "Safe", &bad_props, &[]);
+            assert!(!out.contains("in evil()"), "{out}");
+            assert!(!out.contains("evil().iter()"), "{out}");
+            assert!(!out.contains("evil().clone()"), "{out}");
+            assert!(!out.contains("format!(\"a {}\", evil())"), "{out}");
+            assert!(!out.contains("String { evil() }"), "{out}");
+            assert!(out.contains("p_1bad_item"), "{out}");
+            assert!(out.contains("String"), "{out}");
+        }
+    }
+
+    #[test]
+    fn neutralizes_dangerous_url_schemes_and_flags_raw_html_sinks() {
+        let html = concat!(
+            "<a href=\"javascript:alert(1)\">x</a>",
+            "<a href=\"  JaVa\tScRiPt:alert(2)\">y</a>",
+            "<iframe src=\"vbscript:msgbox(1)\"></iframe>",
+            "<form action=\"data:text/html,<script>alert(1)</script>\"></form>",
+            "<div v-html=\"raw\" set:html=\"raw2\" dangerouslySetInnerHTML=\"raw3\"></div>",
+            "<a href=\"https://example.com\">ok</a>",
+            "<img src=\"data:image/png;base64,AAAA\" />"
+        );
+        for target in [
+            HtmlTarget::DioxusRsx,
+            HtmlTarget::LeptosView,
+            HtmlTarget::YewHtml,
+        ] {
+            let out = convert_html(html, target, "Safe");
+            assert!(!out.to_ascii_lowercase().contains("alert(1)"), "{out}");
+            assert!(!out.to_ascii_lowercase().contains("alert(2)"), "{out}");
+            assert!(!out.to_ascii_lowercase().contains("msgbox(1)"), "{out}");
+            assert!(out.contains("SECURITY: blocked dangerous URL scheme (javascript:)"), "{out}");
+            assert!(out.contains("SECURITY: blocked dangerous URL scheme (vbscript:)"), "{out}");
+            assert!(out.contains("SECURITY: blocked dangerous URL scheme (data:text/html)"), "{out}");
+            assert!(out.contains("SECURITY: raw HTML sink (v-html)"), "{out}");
+            assert!(out.contains("SECURITY: raw HTML sink (set:html)"), "{out}");
+            assert!(out.contains("SECURITY: raw HTML sink (dangerouslySetInnerHTML)"), "{out}");
+            assert!(out.contains("https://example.com"), "{out}");
+            assert!(out.contains("data:image/png;base64,AAAA"), "{out}");
+        }
     }
 }
