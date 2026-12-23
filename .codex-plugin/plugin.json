@@ -1,6 +1,6 @@
 {
   "name": "rustport",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Agent-safe CLI + MCP server: scan React, Next.js, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Node, Python, Go, C/C++ and C# projects, convert HTML/JSX/SFC UI, scaffold resumable ports to 8 Rust frameworks (dioxus, leptos, yew, egui, iced, slint, tauri, axum). Std-only.",
   "author": {
     "name": "AnandaAp",
@@ -9,7 +9,14 @@
   "homepage": "https://github.com/AnandaAp/rustport",
   "repository": "https://github.com/AnandaAp/rustport",
   "license": "MIT",
-  "keywords": ["rust", "porting", "migration", "dioxus", "leptos", "yew"],
+  "keywords": [
+    "rust",
+    "porting",
+    "migration",
+    "dioxus",
+    "leptos",
+    "yew"
+  ],
   "skills": "./skills/",
   "interface": {
     "displayName": "rustport",
@@ -17,7 +24,10 @@
     "longDescription": "Scan web/desktop/backend projects read-only (React to C#), convert HTML/JSX/SFC UI, then scaffold resumable ports into dioxus, leptos, yew, egui, iced, slint, tauri, or axum with dry-run-first guardrails, via CLI or MCP.",
     "developerName": "AnandaAp",
     "category": "Developer Tools",
-    "capabilities": ["Instructions"],
+    "capabilities": [
+      "Instructions",
+      "MCP"
+    ],
     "websiteURL": "https://github.com/AnandaAp/rustport",
     "defaultPrompt": [
       "Scan ./my-app and recommend a Rust framework.",
@@ -25,5 +35,13 @@
       "Convert this HTML page into a Leptos component."
     ],
     "logo": "./assets/logo.png"
+  },
+  "mcpServers": {
+    "rustport": {
+      "command": "rustport",
+      "args": [
+        "mcp"
+      ]
+    }
   }
 }

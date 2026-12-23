@@ -4,6 +4,16 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4] - 2026-12-23
+
+Plugin MCP auto-registration patch, no code changes since 0.1.3:
+
+- Repo ships `.mcp.json` so the Claude Code plugin registers the
+  `rustport mcp` server automatically on install; Gemini extension and
+  Codex plugin manifests declare `mcpServers` the same way. The
+  `rustport` binary must be installed and on PATH
+  (`cargo install rustport`).
+
 ## [0.1.3] - 2026-12-23
 
 Registry patch release, no code changes since 0.1.2:
