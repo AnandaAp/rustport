@@ -113,14 +113,21 @@ jobs:
           sudo apt-get install -y gcc-aarch64-linux-gnu
           echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
 
-      - name: Configure Android NDK linker
+      - name: Configure Android NDK r30 linker (API 37)
         if: matrix.target == 'aarch64-linux-android'
+        env:
+          ANDROID_NDK_VERSION: 30.0.16248370
+          ANDROID_API_LEVEL: 37
         run: |
-          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
-          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
-            NDK=$(ls -d "$ANDROID_HOME/ndk/"* 2>/dev/null | sort -V | tail -n 1)
+          NDK="$ANDROID_HOME/ndk/${ANDROID_NDK_VERSION}"
+          if [ ! -d "$NDK" ]; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            if [ ! -x "$SDKMANAGER" ]; then
+              SDKMANAGER=$(command -v sdkmanager)
+            fi
+            yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "ndk;${ANDROID_NDK_VERSION}" >/dev/null
           fi
-          LINKER="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          LINKER="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API_LEVEL}-clang"
           test -x "$LINKER"
           echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$LINKER" >> "$GITHUB_ENV"
           echo "CC_aarch64_linux_android=$LINKER" >> "$GITHUB_ENV"
@@ -255,7 +262,7 @@ jobs:
             echo "- **Linux:** \`x86_64\`, \`aarch64\` (\`.tar.gz\`)"
             echo "- **Windows:** \`x86_64\`, \`aarch64\` (\`.zip\`)"
             echo "- **macOS:** \`x86_64\`, \`aarch64\` (\`.tar.gz\`)"
-            echo "- **Android:** \`aarch64\` (\`.tar.gz\`, NDK API 24)"
+            echo "- **Android:** \`aarch64\` (\`.tar.gz\`, NDK r30 / API 37)"
             echo "- **Checksums:** \`SHA256SUMS.txt\` plus per-archive \`.sha256\` sidecars"
           } >> release-notes.md
           cat release-notes.md
