@@ -4,6 +4,11 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-rc02] - 2026-12-24
+
+### Release Candidate Polish
+- **Verification evidence refresh (`docs/TEST_EVIDENCE.md`, `docs/ROADMAP.md`)**: Recorded the `v0.2.0` 152-test matrix (including `tests/real_world_cases.rs`), Clippy MSRV `1.70` zero-warning gate, and 7-platform release binary verification from `v0.2.0-rc01`.
+
 ## [0.2.0-rc01] - 2026-12-24
 
 ### Release Candidate Freeze

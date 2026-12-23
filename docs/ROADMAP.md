@@ -1,6 +1,6 @@
 # rustport Roadmap (`v0.2.x` -> `v0.3.x`)
 
-Current baseline: **`v0.1.5`** (security hardening release; zero external dependencies, `std`-only CLI + MCP server).
+Current baseline: **`v0.1.5`** (latest stable) -> **`v0.2.0-rc02`** (release candidate verified across all 7 platforms; zero external dependencies, `std`-only CLI + MCP server).
 
 This roadmap defines the planned release sequence for `rustport` so human contributors and AI coding agents share the same scope, priorities, and invariants.
 

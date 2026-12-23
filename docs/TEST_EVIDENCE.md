@@ -209,3 +209,18 @@ test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 cargo test
 cargo test --test porting_matrix
 ```
+
+## v0.2.0 Verification Refresh (v0.2.0-rc02)
+
+Full release-candidate verification across local Windows (`x86_64`) and
+GitHub Actions multi-OS CI + 7-platform release matrix (`v0.2.0-rc01` run):
+
+- **Test totals (`cargo test --locked`):** **152 passed, 0 failed**
+  - `src/lib.rs` unit tests: **123 passed** (includes JSX props/dynamic attrs, security sentinel/URL/raw-HTML sink regressions, SFC raw-HTML parity, seeded-LCG mutation fuzzing)
+  - `tests/cli_instrumentation.rs`: **15 passed** (includes `v020_cli_and_mcp_security_and_props_end_to_end`)
+  - `tests/fixture_corpus.rs`: **4 passed** (6 starter fixtures x 3 markup targets with balanced-syntax guardrail)
+  - `tests/porting_matrix.rs`: **4 passed** (12 stacks/languages + `--files-only` + exit-code `2` safety blocks)
+  - `tests/real_world_cases.rs`: **6 passed** (E-Commerce Checkout TSX, SaaS untrusted XSS/security, Vue 3/SvelteKit/Astro SFCs, monorepo cross-OS portability + `egui` non-HTML accounting, deep-nesting >140-level Unicode/regex stress, full-cycle `port` -> `resume` idempotency)
+- **Lint & MSRV (`1.70`):** `cargo clippy --all-targets --locked -- -D warnings` -> **0 warnings, 0 errors**.
+- **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (11 manifests, 22 modules, 8 frameworks).
+- **Cross-platform CI & release binaries (verified on `v0.2.0-rc01`):** Linux (`x86_64`, `aarch64`), Windows (`x86_64`, `aarch64`), macOS (`x86_64`, `aarch64`), and Android (`aarch64`, NDK API 24) all built and passed cleanly.
