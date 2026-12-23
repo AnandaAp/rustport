@@ -103,10 +103,42 @@ Both carry `schema_version: 1` and `tool: "rustport"`. The manifest lists
 `unclassified`). `--resume` validates the state file and refuses
 (exit `2`, state untouched) when `schema_version` is not `1`.
 
+## `status --json`
+
+Safely reads `<output>/PORTING_STATE.json` (read-only, symlink-safe, 16 MiB cap) and summarizes progress plus the next batch of files to port (`--limit N`, default `10`, range `1..=100`).
+
+```json
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "output_dir": "/abs/path/to/output",
+  "framework": "leptos",
+  "truncated": false,
+  "counts": {
+    "converted": 3,
+    "preexisting": 0,
+    "pending": 2,
+    "skipped": 1,
+    "unclassified": 1,
+    "styles": 2,
+    "assets": 1,
+    "total_tracked": 7,
+    "percent_done": 50
+  },
+  "converted_modules": ["src/converted/page.rs"],
+  "preexisting_modules": [],
+  "pending": ["src/api.ts", "src/store.ts"],
+  "unclassified": ["package.json"],
+  "skipped_with_reason": [{"path": "src/huge.tsx", "reason": "exceeds cumulative --max-bytes limit"}],
+  "warnings": [],
+  "next_batch": ["src/api.ts", "src/store.ts", "src/huge.tsx"]
+}
+```
+
 ## MCP structuredContent
 
 `rustport mcp` tool results include `structuredContent` whenever the tool
-text is a JSON object (scan, port, doctor, frameworks). It is the same
+text is a JSON object (scan, port, status, doctor, frameworks). It is the same
 object as the CLI JSON above, and `schema_version: 1` is guaranteed: an
 object without the marker gains it as the first key. Convert tools return
 Rust source text only, so they have no `structuredContent`.

@@ -43,6 +43,7 @@ USAGE:
                 [--files-only] [--copy-assets] [--no-copy-assets] [--resume]
                 [--dry-run] [--force] [--max-files N] [--max-bytes N]
                 [--no-config] [--json]
+  rustport status --output <DIR> [--limit N] [--json]
   rustport completions <bash|zsh|fish|powershell>
   rustport doctor [--json]
   rustport mcp   (MCP server over stdio for coding agents)
@@ -81,6 +82,7 @@ fn main() -> ExitCode {
         "convert-jsx" => cmd_convert(rest, ConvertCmd::Jsx),
         "convert-sfc" => cmd_convert(rest, ConvertCmd::Sfc),
         "port" => cmd_port(rest),
+        "status" => cmd_status(rest),
         "completions" => cmd_completions(rest),
         "doctor" => cmd_doctor(rest),
         "mcp" => cmd_mcp(rest),
@@ -457,6 +459,59 @@ fn cmd_port(args: &[String]) -> ExitCode {
                 write_stdout(&format!("{}\n", report.to_json()))
             } else {
                 write_stdout(&report.format_human())
+            }
+        }
+        Err(e) => handle_err(&e),
+    }
+}
+
+fn cmd_status(args: &[String]) -> ExitCode {
+    let mut output: Option<PathBuf> = None;
+    let mut limit: usize = porter::DEFAULT_STATUS_BATCH_LIMIT;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => return print_help(),
+            "-o" | "--output" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return usage_err("--output requires a directory path");
+                };
+                output = Some(PathBuf::from(val));
+            }
+            "--limit" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return usage_err("--limit requires a positive integer");
+                };
+                match val.parse::<usize>() {
+                    Ok(n) if (1..=porter::MAX_STATUS_BATCH_LIMIT).contains(&n) => limit = n,
+                    _ => {
+                        return usage_err(&format!(
+                            "--limit must be an integer between 1 and {} (got '{val}')",
+                            porter::MAX_STATUS_BATCH_LIMIT
+                        ));
+                    }
+                }
+            }
+            "--json" => as_json = true,
+            flag => return usage_err(&format!("unknown flag '{flag}' for status")),
+        }
+        i += 1;
+    }
+
+    let Some(output_dir) = output else {
+        return usage_err("status requires --output <DIR>");
+    };
+
+    match porter::read_port_status(&output_dir, limit) {
+        Ok(status) => {
+            if as_json {
+                write_stdout(&status.to_json())
+            } else {
+                write_stdout(&status.to_human())
             }
         }
         Err(e) => handle_err(&e),

@@ -792,3 +792,105 @@ const doubled = computed(() => count.value * 2);
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn v022_status_cli_json_and_mcp_end_to_end() {
+    use rustport::json::Value;
+
+    let dir = temp_root("v022_status_e2e");
+    let src = dir.join("src_app");
+    let out = dir.join("out_app");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(
+        src.join("package.json"),
+        r#"{"dependencies":{"svelte":"5.0.0","@sveltejs/kit":"2.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(src.join("src/App.svelte"), "<script>let n = $state(0);</script><p>{n}</p>").unwrap();
+    fs::write(src.join("src/api.ts"), "export const fetchData = () => 1;").unwrap();
+    fs::write(src.join("src/store.ts"), "export const store = {};").unwrap();
+
+    // Port first so PORTING_STATE.json exists.
+    let port_out = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--framework",
+        "leptos",
+        "--json",
+    ]);
+    assert_eq!(port_out.status.code(), Some(0));
+
+    // Human `status`
+    let human = run(&["status", "--output", out.to_str().unwrap(), "--limit", "1"]);
+    assert_eq!(human.status.code(), Some(0));
+    let htxt = String::from_utf8(human.stdout).unwrap();
+    assert!(htxt.contains("target: leptos"));
+    assert!(htxt.contains("next batch to port (1 shown)"));
+
+    // JSON `status --json`
+    let js = run(&[
+        "status",
+        "--output",
+        out.to_str().unwrap(),
+        "--limit",
+        "1",
+        "--json",
+    ]);
+    assert_eq!(js.status.code(), Some(0));
+    let v = parse_stdout_json(&js);
+    assert!(matches!(v.get("schema_version"), Some(Value::Number(n)) if *n == 1.0));
+    assert_eq!(v.get("framework").and_then(|s| s.as_str()), Some("leptos"));
+    assert!(matches!(
+        v.get("counts").and_then(|c| c.get("converted")),
+        Some(Value::Number(n)) if *n == 1.0
+    ));
+    assert!(matches!(
+        v.get("counts").and_then(|c| c.get("pending")),
+        Some(Value::Number(n)) if *n == 3.0
+    ));
+    assert!(matches!(v.get("next_batch"), Some(Value::Array(a)) if a.len() == 1));
+
+    // Usage / safety errors exit 2
+    let no_out = run(&["status"]);
+    assert_eq!(no_out.status.code(), Some(2));
+    let bad_lim = run(&["status", "--output", out.to_str().unwrap(), "--limit", "0"]);
+    assert_eq!(bad_lim.status.code(), Some(2));
+    let missing_state_dir = dir.join("no_state");
+    fs::create_dir_all(&missing_state_dir).unwrap();
+    let missing_state = run(&["status", "--output", missing_state_dir.to_str().unwrap()]);
+    assert_eq!(missing_state.status.code(), Some(2));
+
+    // MCP stdio `status` tool call
+    let out_slash = out.to_string_lossy().replace('\\', "/");
+    let mcp_input = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"status\",\"arguments\":{{\"output\":\"{out_slash}\",\"limit\":2}}}}}}\n"
+    );
+    let mut child = Command::new(bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(mcp_input.as_bytes())
+        .unwrap();
+    let mcp_out = child.wait_with_output().unwrap();
+    assert_eq!(mcp_out.status.code(), Some(0));
+    let mcp_stdout = String::from_utf8(mcp_out.stdout).unwrap();
+    let mv = rustport::json::parse(mcp_stdout.trim()).expect("valid MCP JSON-RPC");
+    let sc = mv
+        .get("result")
+        .and_then(|r| r.get("structuredContent"))
+        .expect("status structuredContent");
+    assert!(matches!(sc.get("schema_version"), Some(Value::Number(n)) if *n == 1.0));
+    assert!(matches!(sc.get("next_batch"), Some(Value::Array(a)) if a.len() == 2));
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -26,6 +26,10 @@ use assets::{
 use manifest::build_porting_manifest;
 use plan::build_porting_plan;
 use state::{build_porting_state, load_resume_state};
+pub use state::{
+    read_port_status, PortStatus, SkippedEntry, DEFAULT_STATUS_BATCH_LIMIT,
+    MAX_STATUS_BATCH_LIMIT,
+};
 
 #[derive(Debug, Clone)]
 pub struct PortOptions {

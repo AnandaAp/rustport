@@ -425,6 +425,17 @@ fn tools_list() -> Value {
                 &["source", "output"],
             ),
         ),
+        tool(
+            "status",
+            "Inspect PORTING_STATE.json in a ported output directory (read-only, symlink-safe) and return progress counts plus the next batch of files to port.",
+            schema(
+                vec![
+                    ("output", "string", "Path to the ported output directory containing PORTING_STATE.json"),
+                    ("limit", "integer", "Maximum files to include in next_batch (1..=100, default 10)"),
+                ],
+                &["output"],
+            ),
+        ),
     ])
 }
 
@@ -449,6 +460,24 @@ fn opt_bool(args: &Value, name: &str, default: bool) -> Result<bool, String> {
         None | Some(Value::Null) => Ok(default),
         Some(Value::Bool(b)) => Ok(*b),
         Some(_) => Err(format!("argument '{name}' must be a boolean")),
+    }
+}
+
+fn opt_usize_range(
+    args: &Value,
+    name: &str,
+    default: usize,
+    min: usize,
+    max: usize,
+) -> Result<usize, String> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Number(n)) if n.is_finite() && *n >= (min as f64) && *n <= (max as f64) && n.fract() == 0.0 => {
+            Ok(*n as usize)
+        }
+        Some(_) => Err(format!(
+            "argument '{name}' must be an integer between {min} and {max}"
+        )),
     }
 }
 
@@ -493,6 +522,7 @@ fn call_tool(params: &Value) -> Value {
             "source", "output", "framework", "dry_run", "confirm", "copy_assets",
             "resume", "no_config",
         ],
+        "status" => &["output", "limit"],
         other => return tool_error(format!("unknown tool '{}'", truncate_for_error(other))),
     };
     if let Value::Object(pairs) = &args {
@@ -557,6 +587,20 @@ fn call_tool(params: &Value) -> Value {
                     }
                 };
                 Ok((code, false))
+            }
+            "status" => {
+                let output = req_str(&args, "output")?;
+                check_path_arg(output)?;
+                let limit = opt_usize_range(
+                    &args,
+                    "limit",
+                    porter::DEFAULT_STATUS_BATCH_LIMIT,
+                    1,
+                    porter::MAX_STATUS_BATCH_LIMIT,
+                )?;
+                let status = porter::read_port_status(&PathBuf::from(output), limit)
+                    .map_err(|e| e.message)?;
+                Ok((status.to_json(), false))
             }
             "port" => {
                 let source = req_str(&args, "source")?.to_string();
@@ -674,7 +718,7 @@ mod tests {
             Value::Array(t) => t.clone(),
             _ => panic!("tools array"),
         };
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 8);
         assert!(tools.iter().any(|t| t.get("name").unwrap().as_str() == Some("port")));
 
         let conv = call(
@@ -827,5 +871,51 @@ mod tests {
         } else {
             panic!("expected tools array");
         }
+    }
+
+    #[test]
+    fn status_tool_reads_porting_state_and_validates_limit() {
+        let dir = std::path::PathBuf::from("target").join(format!(
+            "rustport_mcp_status_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("PORTING_STATE.json"),
+            r#"{"schema_version":1,"tool":"rustport","framework":"leptos","truncated":false,"converted_modules":["src/converted/page.rs"],"preexisting_modules":[],"module_sources":[{"module":"src/converted/page.rs","source":"src/page.svelte"}],"styles":[],"assets":[],"warnings":[],"pending":[{"path":"src/api.ts","status":"pending"},{"path":"src/store.ts","status":"pending"},{"path":"src/big.tsx","status":"skipped","reason":"over cap"}]}"#,
+        )
+        .unwrap();
+        let out_str = dir.to_string_lossy().replace('\\', "/");
+
+        // tools/list includes status with additionalProperties: false
+        let list_reply = handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).unwrap();
+        assert!(list_reply.contains("\"name\":\"status\""));
+
+        // Valid status call with limit=2
+        let req = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"status","arguments":{{"output":"{out_str}","limit":2}}}}}}"#
+        );
+        let reply = handle_message(&req).unwrap();
+        let v = json::parse(&reply).unwrap();
+        let res = v.get("result").unwrap();
+        assert_eq!(res.get("isError").and_then(|b| b.as_bool()), Some(false));
+        let sc = res.get("structuredContent").unwrap();
+        assert!(matches!(sc.get("schema_version"), Some(Value::Number(n)) if *n == 1.0));
+        assert_eq!(sc.get("framework").and_then(|s| s.as_str()), Some("leptos"));
+        assert!(matches!(sc.get("next_batch"), Some(Value::Array(a)) if a.len() == 2));
+
+        // Non-integer / out-of-range limit rejected
+        let bad_limit = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"status","arguments":{{"output":"{out_str}","limit":1.5}}}}}}"#
+        );
+        let bad_reply = handle_message(&bad_limit).unwrap();
+        let bv = json::parse(&bad_reply).unwrap();
+        assert_eq!(
+            bv.get("result").and_then(|r| r.get("isError")).and_then(|b| b.as_bool()),
+            Some(true)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

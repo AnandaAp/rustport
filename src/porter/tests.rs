@@ -936,3 +936,71 @@ fn file_based_page_to_route_wiring_generates_plan_table_and_router_stubs() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn read_port_status_summarizes_progress_next_batch_and_rejects_bad_state() {
+    let dir = test_dir("port_status_reader");
+    let src = dir.join("src_app");
+    let out = dir.join("out_app");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(
+        src.join("package.json"),
+        r#"{"dependencies":{"react":"18.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(src.join("src/App.tsx"), "export default function App() { return <h1>Hi</h1>; }").unwrap();
+    fs::write(src.join("src/api.ts"), "export const API = '/v1';").unwrap();
+    fs::write(src.join("src/store.ts"), "export const state = {};").unwrap();
+    fs::write(src.join("src/utils.ts"), "export const add = (a: number, b: number) => a + b;").unwrap();
+
+    let fw = crate::frameworks::find("dioxus").unwrap();
+    let opts = PortOptions {
+        source: src.clone(),
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: vec![],
+        warnings: vec![],
+        limits: SafetyLimits::default(),
+    };
+    run_port(&opts, fw).unwrap();
+
+    // Read status with limit=2: pending has 3 TS files, next_batch must be capped at 2.
+    let status = read_port_status(&out, 2).unwrap();
+    assert_eq!(status.framework, "dioxus");
+    assert_eq!(status.converted_modules.len(), 1);
+    assert_eq!(status.pending_files.len(), 4);
+    assert_eq!(status.next_batch.len(), 2);
+    assert_eq!(status.percent_done(), 20);
+
+    let parsed = crate::json::parse(&status.to_json()).unwrap();
+    assert!(matches!(parsed.get("schema_version"), Some(crate::json::Value::Number(n)) if *n == 1.0));
+    assert!(matches!(parsed.get("counts").and_then(|c| c.get("percent_done")), Some(crate::json::Value::Number(n)) if *n == 20.0));
+    let human = status.to_human();
+    assert!(human.contains("20% done"));
+    assert!(human.contains("next batch to port (2 shown)"));
+
+    // Invalid limit rejected.
+    assert!(read_port_status(&out, 0).is_err());
+    assert!(read_port_status(&out, MAX_STATUS_BATCH_LIMIT + 1).is_err());
+
+    // Missing PORTING_STATE.json rejected cleanly.
+    let empty = dir.join("empty_out");
+    fs::create_dir_all(&empty).unwrap();
+    let err = read_port_status(&empty, 10).unwrap_err();
+    assert!(err.message.contains("no PORTING_STATE.json found"));
+
+    // Traversal inside PORTING_STATE.json rejected cleanly.
+    let bad = dir.join("bad_out");
+    fs::create_dir_all(&bad).unwrap();
+    fs::write(
+        bad.join("PORTING_STATE.json"),
+        r#"{"schema_version":1,"framework":"dioxus","converted_modules":["src/converted/app.rs"],"pending":[{"path":"../evil.ts","status":"pending"}]}"#,
+    )
+    .unwrap();
+    let bad_err = read_port_status(&bad, 10).unwrap_err();
+    assert!(bad_err.message.contains("unsafe pending path"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
