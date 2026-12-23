@@ -4,6 +4,17 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-beta03] - 2026-12-23
+
+### Added
+- **Monorepo, cross-OS portability & adversarial stress tests (`tests/real_world_cases.rs`)**: Added real-world monorepo tests covering Windows reserved filenames (`aux.tsx`), `rustport.toml` exclusions, non-HTML target (`egui`) accounting, plus deep-nesting (>140 levels), Unicode/emoji, and regex-literal stress tests across Dioxus, Leptos, and Yew.
+
+### Fixed
+- **Windows debug stack-overflow on deep nesting (`src/html_parser.rs`, `src/jsx_convert.rs`)**: Aligned `MAX_HTML_DEPTH` and `MAX_JSX_DEPTH` to `64` (matching `json.rs`), preventing stack overflows on 1 MiB/2 MiB Windows debug stacks when converting deeply nested (>128-level) HTML/JSX trees.
+
+### Documentation
+- **Pre-release docs sync (`CONTEXT.md`, `llms.txt`)**: Updated architecture map and agent summary to reflect all 22 modules, `v0.2.0` JSX/SFC capabilities, security guardrails, and the `tests/real_world_cases.rs` suite.
+
 ## [0.2.0-beta02] - 2026-12-23
 
 ### Added

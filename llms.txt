@@ -36,7 +36,10 @@
   docs/ROADMAP.md in the repo.
 
 ## Honest limits
-- Generated code is a scaffold, not a finished app. Common patterns (useState,
-  handlers, .map lists, conditionals) map to target idioms; complex expressions
+- Generated code is a scaffold, not a finished app. Common patterns (TS props,
+  useState/useEffect/useRef/useMemo/useCallback, dynamic attrs, handlers,
+  .map lists, conditionals) map to target idioms with built-in security
+  guardrails (blocking javascript:/vbscript:/data:text/html URLs, raw HTML
+  sinks, and sentinel spoofing); complex expressions
   become clearly marked placeholders for a human or agent to finish.
 - Business logic is ported separately; rustport converts UI structure.

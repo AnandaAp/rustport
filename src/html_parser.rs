@@ -1,6 +1,6 @@
 //! Pure-Rust, bounded-depth HTML tokenizer/parser used by `html_convert`.
 
-const MAX_HTML_DEPTH: usize = 128;
+const MAX_HTML_DEPTH: usize = 64;
 
 #[derive(Debug, Clone)]
 pub enum Node {

@@ -414,3 +414,168 @@ export function ProductCard({ name, inStock, url }: ProductProps) {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn real_world_monorepo_cross_os_portability_and_non_html_targets() {
+    let base = temp_dir("monorepo");
+    let root = base.join("acme-mono");
+    fs::create_dir_all(root.join("apps/web/src")).unwrap();
+    fs::create_dir_all(root.join("apps/web/public")).unwrap();
+    fs::create_dir_all(root.join("packages/ui/src")).unwrap();
+
+    fs::write(
+        root.join("package.json"),
+        r#"{"name":"acme-mono","private":true,"workspaces":["apps/*","packages/*"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("apps/web/package.json"),
+        r#"{"name":"@acme/web","dependencies":{"react":"^18.3.0"},"devDependencies":{"vite":"^5.0.0"}}"#,
+    )
+    .unwrap();
+    // Windows reserved device name component (`aux.tsx`) + normal component.
+    fs::write(
+        root.join("packages/ui/src/aux.tsx"),
+        r#"export function AuxBadge({ label }: { label: string }) { return <span className="badge">{label}</span>; }"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("apps/web/src/App.tsx"),
+        r#"export function App() { return <main><h1>Acme Workspace</h1><img src="/logo.png" alt="logo" /></main>; }"#,
+    )
+    .unwrap();
+    fs::write(root.join("apps/web/public/logo.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    fs::write(root.join("apps/web/debug.log"), "noisy log\n").unwrap();
+
+    let exclude = vec!["*.log".to_string()];
+
+    // 1. HTML-capable target (dioxus): reserved name sanitized, log excluded, syntax balanced
+    let fw_dioxus = frameworks::find("dioxus").expect("dioxus");
+    let out_dioxus = base.join("out-dioxus");
+    let report = run_port(
+        &PortOptions {
+            source: root.clone(),
+            output: out_dioxus.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: exclude.clone(),
+            warnings: Vec::new(),
+            limits: SafetyLimits::default(),
+        },
+        fw_dioxus,
+    )
+    .expect("monorepo dioxus port");
+
+    assert_eq!(report.converted_jsx_count, 2);
+    assert!(
+        report
+            .scan
+            .excluded_files
+            .iter()
+            .any(|f| f.ends_with("debug.log")),
+        "expected debug.log in excluded_files: {:?}",
+        report.scan.excluded_files
+    );
+    // Generated module for aux.tsx must never be bare `src/converted/aux.rs` (Windows reserved).
+    assert!(
+        !report
+            .written_files
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case("src/converted/aux.rs")),
+        "reserved aux.rs must be sanitized: {:?}",
+        report.written_files
+    );
+    for rel in &report.written_files {
+        if rel.starts_with("src/converted/") && rel.ends_with(".rs") && !rel.ends_with("mod.rs") {
+            let code = fs::read_to_string(out_dioxus.join(rel)).expect("read generated rs");
+            assert_balanced_rust(&format!("monorepo/{rel}"), &code);
+        }
+    }
+
+    // 2. Non-HTML target (egui): JSX files accounted in skipped_with_reason, never dropped
+    let fw_egui = frameworks::find("egui").expect("egui");
+    let out_egui = base.join("out-egui");
+    let report_egui = run_port(
+        &PortOptions {
+            source: root.clone(),
+            output: out_egui.clone(),
+            copy_assets: false,
+            files_only: false,
+            resume: false,
+            exclude,
+            warnings: Vec::new(),
+            limits: SafetyLimits::default(),
+        },
+        fw_egui,
+    )
+    .expect("monorepo egui port");
+
+    assert_eq!(report_egui.converted_jsx_count, 0);
+    let no_html_skips = report_egui
+        .skipped_with_reason
+        .iter()
+        .filter(|(_, reason)| reason == "framework_no_html_target")
+        .count();
+    assert_eq!(
+        no_html_skips, 2,
+        "expected 2 skipped JSX files with framework_no_html_target: {:?}",
+        report_egui.skipped_with_reason
+    );
+    assert!(
+        report_egui
+            .skipped_with_reason
+            .iter()
+            .any(|(f, r)| f.ends_with("debug.log") && r == "excluded_by_config"),
+        "expected debug.log excluded_by_config: {:?}",
+        report_egui.skipped_with_reason
+    );
+    assert!(out_egui.join("Cargo.toml").is_file());
+    assert!(out_egui.join("PORTING_STATE.json").is_file());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn real_world_adversarial_deep_nesting_unicode_and_regex_stress() {
+    let mut deep_html = String::new();
+    for _ in 0..145 {
+        deep_html.push_str("<div>");
+    }
+    deep_html.push_str("Halo ?? ???");
+    for _ in 0..145 {
+        deep_html.push_str("</div>");
+    }
+
+    let mut deep_jsx = String::from(
+        "export function Stress() {\n  const re = /<div>|<\\/div>/gi;\n  /* outer comment */\n  return (\n",
+    );
+    for _ in 0..145 {
+        deep_jsx.push_str("<div>");
+    }
+    deep_jsx.push_str("<span>Halo ?? ???</span>");
+    for _ in 0..145 {
+        deep_jsx.push_str("</div>");
+    }
+    deep_jsx.push_str("\n  );\n}\n");
+
+    for (name, target) in [
+        ("dioxus", HtmlTarget::DioxusRsx),
+        ("leptos", HtmlTarget::LeptosView),
+        ("yew", HtmlTarget::YewHtml),
+    ] {
+        let html_out = convert_html(&deep_html, target, "DeepHtml");
+        assert_balanced_rust(&format!("stress-html/{name}"), &html_out);
+        assert!(
+            html_out.contains("nesting depth limit reached"),
+            "{name} html missing depth truncation comment"
+        );
+
+        let jsx_out = convert_jsx(&deep_jsx, target, "DeepJsx");
+        assert_balanced_rust(&format!("stress-jsx/{name}"), &jsx_out);
+        assert!(
+            jsx_out.contains("nesting depth limit reached"),
+            "{name} jsx missing depth truncation comment"
+        );
+    }
+}
