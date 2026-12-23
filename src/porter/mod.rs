@@ -842,15 +842,19 @@ fn write_planned_modules(
                 if style_applies(&style.source, &module.rel_source) {
                     text.push_str(&format!(
                         "// Stylesheet: {} (copied from {})\n",
-                        style.copied_to, style.source
+                        safety::escape_rust_str(&style.copied_to),
+                        safety::escape_rust_str(&style.source),
                     ));
                 }
             }
         }
         let mut body = module.text.clone();
-        for (original, copied_to) in asset_rewrites {
-            if body.contains(original.as_str()) {
-                body = body.replace(original.as_str(), copied_to);
+        const MAX_ASSET_REWRITES: usize = 512;
+        for (original, copied_to) in asset_rewrites.iter().take(MAX_ASSET_REWRITES) {
+            let quoted_orig = format!("\"{}\"", safety::escape_rust_str(original));
+            if body.contains(&quoted_orig) {
+                let quoted_new = format!("\"{}\"", safety::escape_rust_str(copied_to));
+                body = body.replace(&quoted_orig, &quoted_new);
             }
         }
         text.push_str(&body);

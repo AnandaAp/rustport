@@ -145,5 +145,6 @@ jobs:
       - name: Purge GitHub Actions caches
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
         run: |
-          gh cache delete --all --repo "${{ github.repository }}" 2>/dev/null || true
+          gh cache delete --all --repo "$GITHUB_REPO" 2>/dev/null || true

@@ -844,3 +844,61 @@ const open = ref(true);
 
     let _ = fs::remove_dir_all(&base);
 }
+
+
+#[test]
+fn v021_beta02_security_hardening_regressions() {
+    let base = temp_dir("v021_beta02_sec");
+    let src = base.join("src_app");
+    fs::create_dir_all(src.join("public")).unwrap();
+
+    // Asset whose name resembles a Rust identifier ("main") must only rewrite
+    // inside quoted string literals, never corrupting `fn main()` or identifiers.
+    fs::write(src.join("public/main.png"), b"png").unwrap();
+    fs::write(
+        src.join("index.html"),
+        "<html><body class=\"card\"><img src=\"/main.png\" alt=\"main\" /><p>main text</p></body></html>\n",
+    )
+    .unwrap();
+    fs::write(src.join("style`weird.css"), ".card { color: red; }\n").unwrap();
+
+    let out = base.join("out_dioxus");
+    let fw = frameworks::find("dioxus").unwrap();
+    run_port(
+        &PortOptions {
+            source: src.clone(),
+            output: out.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        fw,
+    )
+    .unwrap();
+
+    let idx_rs = fs::read_to_string(out.join("src/converted/index.rs")).unwrap();
+    assert_balanced_rust("v021_beta02/index.rs", &idx_rs);
+    assert!(
+        idx_rs.contains("src: \"assets/public/main.png\""),
+        "quoted asset path should still be rewritten:\n{idx_rs}"
+    );
+    assert!(
+        idx_rs.contains("alt: \"main\""),
+        "unrelated quoted word must not be corrupted:\n{idx_rs}"
+    );
+
+    let plan_md = fs::read_to_string(out.join("PORTING_PLAN.md")).unwrap();
+    assert!(
+        !plan_md.contains("style`weird.css"),
+        "backtick in stylesheet name must be escaped in PORTING_PLAN.md:\n{plan_md}"
+    );
+    assert!(
+        plan_md.contains("style'weird.css"),
+        "escaped stylesheet name expected in PORTING_PLAN.md:\n{plan_md}"
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}

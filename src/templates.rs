@@ -104,10 +104,19 @@ pub struct WiredStylesheet {
 }
 
 fn escape_html_attr(raw: &str) -> String {
-    raw.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 pub fn index_html(
@@ -447,6 +456,20 @@ mod tests {
             assert!(main.contains("(Tailwind)"), "{main}");
         }
         assert!(index_html("leptos", "Shop", &[]).is_none());
+    }
+
+    #[test]
+    fn index_html_escapes_single_quotes_and_strips_control_chars() {
+        let styles = vec![WiredStylesheet {
+            path: "assets/a'b\r\n<script>.css".to_string(),
+            is_tailwind: false,
+        }];
+        let html = index_html("leptos", "My 'App'\n<title>", &styles).unwrap();
+        assert!(html.contains("<title>My &#39;App&#39;&lt;title&gt;</title>"), "{html}");
+        assert!(
+            html.contains("href=\"assets/a&#39;b&lt;script&gt;.css\""),
+            "{html}"
+        );
     }
 
     #[test]

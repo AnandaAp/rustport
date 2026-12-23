@@ -52,7 +52,7 @@ pub(super) fn build_porting_plan(
     if !report.skipped_with_reason.is_empty() {
         md.push_str("\n## Skipped With Reason\n");
         for (path, reason) in &report.skipped_with_reason {
-            md.push_str(&format!("- `{path}` ({reason})\n"));
+            md.push_str(&format!("- `{}` ({reason})\n", escape_md_inline(path)));
         }
     }
 
@@ -89,15 +89,15 @@ pub(super) fn build_porting_plan(
             if style.used_by.is_empty() {
                 md.push_str(&format!(
                     "- `{}` -> `{}`{tw_tag} (no converted module references classes)\n",
-                    style.source, style.copied_to
+                    escape_md_inline(&style.source), escape_md_inline(&style.copied_to)
                 ));
             } else {
                 let users: Vec<String> =
                     style.used_by.iter().map(|m| format!("`{m}`")).collect();
                 md.push_str(&format!(
                     "- `{}` -> `{}`{tw_tag} (used by: {})\n",
-                    style.source,
-                    style.copied_to,
+                    escape_md_inline(&style.source),
+                    escape_md_inline(&style.copied_to),
                     users.join(", ")
                 ));
             }
@@ -108,14 +108,14 @@ pub(super) fn build_porting_plan(
         md.push_str("\n## Assets\n");
         for asset in &report.assets {
             if asset.referenced_by.is_empty() {
-                md.push_str(&format!("- `{}` -> `{}` (unreferenced)\n", asset.source, asset.copied_to));
+                md.push_str(&format!("- `{}` -> `{}` (unreferenced)\n", escape_md_inline(&asset.source), escape_md_inline(&asset.copied_to)));
             } else {
                 let users: Vec<String> =
                     asset.referenced_by.iter().map(|m| format!("`{m}`")).collect();
                 md.push_str(&format!(
                     "- `{}` -> `{}` (referenced by: {})\n",
-                    asset.source,
-                    asset.copied_to,
+                    escape_md_inline(&asset.source),
+                    escape_md_inline(&asset.copied_to),
                     users.join(", ")
                 ));
             }
@@ -130,7 +130,7 @@ pub(super) fn build_porting_plan(
         md.push_str("- _(no code files detected)_\n");
     } else {
         for f in scan.code_files.iter().take(100) {
-            md.push_str(&format!("- [ ] `{f}`\n"));
+            md.push_str(&format!("- [ ] `{}`\n", escape_md_inline(f)));
         }
         if scan.code_files.len() > 100 {
             md.push_str(&format!("- ... and {} more (see `PORTING_MANIFEST.json`)\n", scan.code_files.len() - 100));
@@ -145,7 +145,21 @@ pub(super) fn build_porting_plan(
     md
 }
 
+fn escape_md_inline(s: &str) -> String {
+    s.replace('`', "'").replace(['\r', '\n'], " ")
+}
+
 fn escape_md_cell(s: &str) -> String {
-    s.replace('|', "\\|")
-        .replace(['\r', '\n'], " ")
+    escape_md_inline(s).replace('|', "\\|")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escapes_markdown_inline_and_table_cells() {
+        assert_eq!(escape_md_inline("a`b\r\nc"), "a'b  c");
+        assert_eq!(escape_md_cell("a|b`c\nd"), "a\\|b'c d");
+    }
 }
