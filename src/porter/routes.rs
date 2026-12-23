@@ -1,4 +1,4 @@
-﻿//! File-based page-to-route extraction (Next.js App Router, SvelteKit, Astro)
+//! File-based page-to-route extraction (Next.js App Router, SvelteKit, Astro)
 //! and starter router stub generation (`dioxus-router`, `leptos_router`, `yew-router`).
 
 use crate::safety;
@@ -27,7 +27,7 @@ pub(crate) fn extract_page_routes(
 ) -> Vec<PageRoute> {
     let mut routes: Vec<PageRoute> = Vec::new();
     let mut seen_paths: Vec<String> = Vec::new();
-    let mut used_variants: Vec<String> = Vec::new();
+    let mut used_variants: Vec<String> = vec!["NotFound".to_string()];
 
     let candidates = scan
         .jsx_files
@@ -93,6 +93,9 @@ fn parse_file_route(rel: &str) -> Option<(&'static str, String, Vec<String>)> {
                 Some(idx) => &rest[..idx],
                 None => "",
             };
+            if dir.split('/').any(|seg| seg.starts_with('_')) {
+                return None;
+            }
             let (path, params) = build_route_path(dir, true);
             return Some(("Next.js App Router", path, params));
         }
@@ -130,6 +133,9 @@ fn parse_file_route(rel: &str) -> Option<(&'static str, String, Vec<String>)> {
             let s = lower.strip_suffix(".md")?;
             &rest[..s.len()]
         };
+        if stem.split('/').any(|seg| seg.starts_with('_')) {
+            return None;
+        }
         let without_index = if stem == "index" {
             ""
         } else if let Some(prefix) = stem.strip_suffix("/index") {
@@ -244,6 +250,12 @@ pub(crate) fn render_router_stub(framework_id: &str, routes: &[PageRoute]) -> Op
     }
 }
 
+fn is_catch_all_param(route_path: &str, param: &str) -> bool {
+    route_path
+        .split('/')
+        .any(|seg| seg.strip_prefix('*') == Some(param))
+}
+
 fn dioxus_route_attr(route: &PageRoute) -> String {
     // Dioxus router uses `/:..param` for catch-all segments.
     let path = route
@@ -278,7 +290,7 @@ fn render_dioxus_router(routes: &[PageRoute]) -> String {
                 .params
                 .iter()
                 .map(|p| {
-                    if r.route_path.contains(&format!("*{p}")) {
+                    if is_catch_all_param(&r.route_path, p) {
                         format!("{p}: Vec<String>")
                     } else {
                         format!("{p}: String")
@@ -298,7 +310,7 @@ fn render_dioxus_router(routes: &[PageRoute]) -> String {
             .params
             .iter()
             .map(|p| {
-                if r.route_path.contains(&format!("*{p}")) {
+                if is_catch_all_param(&r.route_path, p) {
                     format!("{p}: Vec<String>")
                 } else {
                     format!("{p}: String")
@@ -381,7 +393,14 @@ fn render_yew_router(routes: &[PageRoute]) -> String {
             out.push_str(&format!("    {} {{ {fields} }},\n", r.variant_name));
         }
     }
-    out.push_str("    #[not_found]\n    #[at(\"/404\")]\n    NotFound,\n}\n\n");
+    let not_found_path = if routes.iter().any(|r| r.route_path == "/404") {
+        "/_not_found"
+    } else {
+        "/404"
+    };
+    out.push_str(&format!(
+        "    #[not_found]\n    #[at(\"{not_found_path}\")]\n    NotFound,\n}}\n\n"
+    ));
     out.push_str("pub fn switch(routes: Route) -> Html {\n    match routes {\n");
     for r in routes {
         let target_hint = r
@@ -480,5 +499,58 @@ mod tests {
         assert!(yew.contains("pub fn switch(routes: Route) -> Html"), "{yew}");
 
         assert!(render_router_stub("axum", &routes).is_none());
+    }
+
+    #[test]
+    fn hardens_private_routes_not_found_collision_and_catchall_prefixes() {
+        assert_eq!(parse_file_route("app/_components/page.tsx"), None);
+        assert_eq!(parse_file_route("src/pages/_draft.astro"), None);
+        assert_eq!(parse_file_route("src/pages/blog/_wip.md"), None);
+
+        assert!(!is_catch_all_param("/items/:id/*id_2", "id"));
+        assert!(is_catch_all_param("/items/:id/*id_2", "id_2"));
+
+        let scan = ProjectScan {
+            root: std::path::PathBuf::from("."),
+            project_name: "route-hardening".to_string(),
+            detected_stacks: vec!["Next.js".to_string()],
+            recommended_frameworks: vec![],
+            total_files: 5,
+            total_bytes: 0,
+            skipped_symlinks: 0,
+            skipped_dirs: 0,
+            truncated: false,
+            by_extension: std::collections::BTreeMap::new(),
+            html_files: vec![],
+            jsx_files: vec![
+                "app/404/page.tsx".to_string(),
+                "app/_private/page.tsx".to_string(),
+                "app/docs/[id]/[...id]/page.tsx".to_string(),
+                "app/not-found/page.tsx".to_string(),
+                "app/page.tsx".to_string(),
+            ],
+            sfc_files: vec![],
+            css_files: vec![],
+            asset_files: vec![],
+            code_files: vec![],
+            other_files: vec![],
+            excluded_files: vec![],
+            warnings: vec![],
+        };
+
+        let routes = extract_page_routes(&scan, &[]);
+        assert!(routes.iter().all(|r| !r.source_file.contains("_private")));
+        let nf = routes.iter().find(|r| r.route_path == "/not-found").unwrap();
+        assert_ne!(nf.variant_name, "NotFound", "must not collide with Yew NotFound");
+
+        let dioxus = render_router_stub("dioxus", &routes).unwrap();
+        assert!(
+            dioxus.contains("id: String, id_2: Vec<String>"),
+            "catch-all prefix check must keep id as String and id_2 as Vec<String>:\n{dioxus}"
+        );
+
+        let yew = render_router_stub("yew", &routes).unwrap();
+        assert_eq!(yew.matches("#[at(\"/404\")]").count(), 1, "{yew}");
+        assert!(yew.contains("#[at(\"/_not_found\")]"), "{yew}");
     }
 }

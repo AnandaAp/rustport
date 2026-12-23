@@ -69,7 +69,10 @@ pub(super) fn build_porting_plan(
                 .unwrap_or_else(|| "_(manual)_".to_string());
             md.push_str(&format!(
                 "| `{}` | `{}` | {} | {} |\n",
-                route.route_path, route.source_file, converted, route.source_kind
+                escape_md_cell(&route.route_path),
+                escape_md_cell(&route.source_file),
+                escape_md_cell(&converted),
+                route.source_kind
             ));
         }
     }
@@ -140,4 +143,9 @@ pub(super) fn build_porting_plan(
     md.push_str("3. Reuse CSS/assets from `assets/` if copied with `--copy-assets`.\n");
     md.push_str("4. Run `cargo check` and verify feature parity against the original app.\n");
     md
+}
+
+fn escape_md_cell(s: &str) -> String {
+    s.replace('|', "\\|")
+        .replace(['\r', '\n'], " ")
 }

@@ -1,4 +1,4 @@
-﻿//! Vue / Svelte / Astro single-file component conversion to Rust UI macros.
+//! Vue / Svelte / Astro single-file component conversion to Rust UI macros.
 //!
 //! Deterministic, std-only markup & script-prelude extractor, not a full
 //! JavaScript parser. Vue `<script setup>` (`ref`, `computed`, `defineProps`)
