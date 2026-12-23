@@ -33,6 +33,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       purge_cache: false
+      macos_optional: true
 
   build:
     name: Build (${{ matrix.platform }})
@@ -210,6 +211,10 @@ jobs:
     name: Build (iOS aarch64)
     needs: ci
     if: success()
+    # Optional: Apple runner queues must not block the release. If this job
+    # is skipped, cancelled or times out, the release ships without iOS.
+    continue-on-error: true
+    timeout-minutes: 15
     permissions:
       contents: read
     runs-on: xcode-27
@@ -260,7 +265,7 @@ jobs:
   release:
     name: Create GitHub Release
     needs: [build, build-ios]
-    if: success()
+    if: always() && needs.build.result == 'success'
     permissions:
       contents: write
     runs-on: ubuntu-latest
