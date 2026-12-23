@@ -245,6 +245,10 @@ fn cmd_convert(args: &[String], kind: ConvertCmd) -> ExitCode {
         i += 1;
     }
 
+    if let Err(e) = rustport::safety::validate_component_name(&component) {
+        return handle_err(&e);
+    }
+
     let html_target = match target.as_deref().map(|s| s.to_ascii_lowercase()).as_deref() {
         Some("dioxus") => HtmlTarget::DioxusRsx,
         Some("leptos") => HtmlTarget::LeptosView,

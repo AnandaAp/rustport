@@ -1081,14 +1081,14 @@ fn copy_asset_guarded(
     })?;
     let safe_target = canon_parent.join(file_name);
 
-    let Some(mut dst_file) = safety::open_write_nofollow(&safe_target, limits.allow_overwrite)?
+    let Some(mut staged) = safety::open_staged_write_nofollow(&safe_target, limits.allow_overwrite)?
     else {
         report.skipped_files.push(rel_str);
         return Ok(CopyOutcome::AlreadyExists);
     };
     let copied = std::io::copy(
         &mut std::io::Read::take(&mut src_file, max_bytes.saturating_add(1)),
-        &mut dst_file,
+        staged.file_mut(),
     )
     .map_err(|e| {
         SafetyError::runtime(format!(
@@ -1097,11 +1097,11 @@ fn copy_asset_guarded(
             safe_target.display()
         ))
     })?;
-    drop(dst_file);
     if copied > max_bytes {
-        let _ = fs::remove_file(&safe_target);
+        staged.abort();
         return Ok(CopyOutcome::ByteCapExceeded);
     }
+    staged.commit()?;
     report.written_files.push(rel_str);
     Ok(CopyOutcome::Copied(copied))
 }
@@ -1133,13 +1133,15 @@ fn write_guarded(
     })?;
     let safe_target = canon_parent.join(file_name);
 
-    let Some(mut file) = safety::open_write_nofollow(&safe_target, limits.allow_overwrite)? else {
+    let Some(mut staged) = safety::open_staged_write_nofollow(&safe_target, limits.allow_overwrite)?
+    else {
         report.skipped_files.push(rel_str);
         return Ok(false);
     };
-    std::io::Write::write_all(&mut file, bytes).map_err(|e| {
+    std::io::Write::write_all(staged.file_mut(), bytes).map_err(|e| {
         SafetyError::runtime(format!("cannot write file ({}): {e}", safe_target.display()))
     })?;
+    staged.commit()?;
     report.written_files.push(rel_str);
     Ok(true)
 }
