@@ -33,6 +33,9 @@ pub const BOOL_EXPR_SENTINEL: &str = "\u{2}boolexpr\u{2}";
 /// (``className={`base ${extra}`}``); payload fields are separated by
 /// `\u{3}`: Rust format string followed by mapped argument expressions.
 pub const TEMPLATE_EXPR_SENTINEL: &str = "\u{2}tplexpr\u{2}";
+/// Sentinel prefix marking a dynamic simple identifier/member value attribute
+/// (`value={name}`, `href={item.url}`, `src={avatar}`).
+pub const VALUE_EXPR_SENTINEL: &str = "\u{2}valexpr\u{2}";
 
 /// A single extracted component prop for Rust component signatures.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,17 +186,26 @@ pub fn convert_nodes_with_props_and_prelude(
             }
             if !filtered_props.is_empty() || has_children {
                 let mut fields = String::new();
+                let mut prop_bindings = String::new();
                 for p in &filtered_props {
                     if p.optional {
                         fields.push_str("    #[prop_or_default]\n");
                     }
                     fields.push_str(&format!("    pub {}: {},\n", p.name, p.rust_type));
+                    if matches!(p.rust_type.as_str(), "bool" | "f64") {
+                        prop_bindings.push_str(&format!("    let {} = props.{};\n", p.name, p.name));
+                    } else {
+                        prop_bindings.push_str(&format!(
+                            "    let {} = props.{}.clone();\n",
+                            p.name, p.name
+                        ));
+                    }
                 }
                 if has_children {
                     fields.push_str("    #[prop_or_default]\n    pub children: Html,\n");
                 }
                 format!(
-                    "use yew::prelude::*;\n\n#[derive(Properties, PartialEq)]\npub struct {component_name}Props {{\n{fields}}}\n\n#[function_component({component_name})]\npub fn {fn_name}(props: &{component_name}Props) -> Html {{\n{prelude_text}    html! {{\n{inner}    }}\n}}\n",
+                    "use yew::prelude::*;\n\n#[derive(Properties, PartialEq)]\npub struct {component_name}Props {{\n{fields}}}\n\n#[function_component({component_name})]\npub fn {fn_name}(props: &{component_name}Props) -> Html {{\n{prop_bindings}{prelude_text}    html! {{\n{inner}    }}\n}}\n",
                     fn_name = to_snake_case(&component_name)
                 )
             } else {
@@ -774,6 +786,17 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
                         continue;
                     }
                 }
+                if let Some(mapped) =
+                    v.as_deref().and_then(|val| val.strip_prefix(VALUE_EXPR_SENTINEL))
+                {
+                    let key = dioxus_attr_name(k);
+                    if mapped.contains('.') {
+                        out.push_str(&format!("{pad}    {key}: format!(\"{{}}\", {mapped}),\n"));
+                    } else {
+                        out.push_str(&format!("{pad}    {key}: \"{{{mapped}}}\",\n"));
+                    }
+                    continue;
+                }
                 let key = dioxus_attr_name(k);
                 match v {
                     Some(val) => {
@@ -1109,6 +1132,20 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                         }
                         continue;
                     }
+                }
+                if let Some(mapped) =
+                    v.as_deref().and_then(|val| val.strip_prefix(VALUE_EXPR_SENTINEL))
+                {
+                    let name = xml_attr_name(k, is_component);
+                    match target {
+                        XmlTarget::Leptos => {
+                            attr_str.push_str(&format!(" {name}=move || {mapped}.clone()"));
+                        }
+                        XmlTarget::Yew => {
+                            attr_str.push_str(&format!(" {name}={{{mapped}.clone()}}"));
+                        }
+                    }
+                    continue;
                 }
                 let name = xml_attr_name(k, is_component);
                 match v {

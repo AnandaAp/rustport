@@ -376,7 +376,11 @@ fn fixture_corpus_converted_outputs_have_balanced_syntax() {
                         match fw_id {
                             "dioxus" => assert!(content.contains("checked: done,"), "{label}:\n{content}"),
                             "leptos" => assert!(content.contains("checked=move || done"), "{label}:\n{content}"),
-                            "yew" => assert!(content.contains("checked={done}"), "{label}:\n{content}"),
+                            "yew" => {
+                                assert!(content.contains("checked={done}"), "{label}:\n{content}");
+                                assert!(content.contains("let title = props.title.clone();"), "{label}:\n{content}");
+                                assert!(content.contains("let done = props.done;"), "{label}:\n{content}");
+                            }
                             _ => {}
                         }
                     }
@@ -386,5 +390,48 @@ fn fixture_corpus_converted_outputs_have_balanced_syntax() {
             assert!(checked > 0, "{fw_id}/{}: no converted modules checked", fixture.dir);
             let _ = fs::remove_dir_all(&output);
         }
+    }
+}
+
+
+#[test]
+fn direct_jsx_and_sfc_converters_pass_syntax_guardrail() {
+    use rustport::frameworks::HtmlTarget;
+    use rustport::jsx_convert::convert_jsx;
+    use rustport::sfc_convert::{convert_sfc, SfcFormat};
+
+    let tsx_sample = r#"
+        interface CardProps {
+            title: string;
+            tags: string[];
+            active?: boolean;
+            href: string;
+        }
+        export function Card({ title, tags, active = false, href }: CardProps) {
+            return (
+                <article className={`card ${active}`} data-count={tags}>
+                    <a href={href} title={title}>{title}</a>
+                    <input type="checkbox" checked={active} disabled={!active} />
+                </article>
+            );
+        }
+    "#;
+    let vue_sample = "<script setup>const n = 1;</script><template><div class=\"box\" v-if=\"ok\"><p>{{ title }}</p></div></template>";
+    let svelte_sample = "<script>let count = 0;</script><button on:click={inc}>{count}</button>";
+    let astro_sample = "---\nconst title = 'Hi';\n---\n<main><h1>{title}</h1></main>";
+
+    for target in [
+        HtmlTarget::DioxusRsx,
+        HtmlTarget::LeptosView,
+        HtmlTarget::YewHtml,
+    ] {
+        let jsx_out = convert_jsx(tsx_sample, target, "Card");
+        assert_rust_output_syntax_guardrail(&format!("jsx/{target:?}"), &jsx_out);
+        let vue_out = convert_sfc(vue_sample, SfcFormat::Vue, target, "VueBox");
+        assert_rust_output_syntax_guardrail(&format!("vue/{target:?}"), &vue_out);
+        let svelte_out = convert_sfc(svelte_sample, SfcFormat::Svelte, target, "SvelteBtn");
+        assert_rust_output_syntax_guardrail(&format!("svelte/{target:?}"), &svelte_out);
+        let astro_out = convert_sfc(astro_sample, SfcFormat::Astro, target, "AstroMain");
+        assert_rust_output_syntax_guardrail(&format!("astro/{target:?}"), &astro_out);
     }
 }

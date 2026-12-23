@@ -4,6 +4,14 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-alpha02] - 2026-12-23
+
+### Added
+- **Dynamic value & string attributes (`src/jsx_convert.rs`, `src/html_convert.rs`):** Maps simple identifier/member expressions on standard HTML value/link attributes (`value`, `href`, `src`, `alt`, `title`, `placeholder`, `id`, `name`, `aria-label`, etc.) directly to idiomatic Rust expressions across Dioxus, Leptos, and Yew instead of `"{{rustport: ...}}"` placeholders.
+- **Extended TypeScript prop types (`src/jsx_convert.rs`):** Maps array prop types (`string[]`, `number[]`, `boolean[]`, `Array<T>`) to `Vec<T>` and `React.ReactNode` / `JSX.Element` to target UI node types (`Element`, `Children`, `Html`).
+- **Yew prop local bindings (`src/html_convert.rs`):** Emits automatic `let <prop> = props.<prop>` (or `.clone()`) bindings at the top of generated Yew function components so extracted props resolve directly inside `html!` expressions and conditionals.
+- **Expanded syntax guardrail tests (`tests/fixture_corpus.rs`):** Added direct balanced-syntax guardrail coverage across `convert_jsx` and `convert_sfc` (Vue, Svelte, Astro) for all three HTML targets.
+
 ## [0.2.0-alpha01] - 2026-12-23
 
 ### Added

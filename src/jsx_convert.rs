@@ -794,7 +794,37 @@ fn attr_expr_value_for(raw_name: &str, expr: &str, is_component: bool) -> String
             collapse_expr_cap(trimmed, 160)
         );
     }
+    if !is_component && is_html_value_attr(raw_name) {
+        if let Some(mapped) = html_convert::rust_member_expr(trimmed) {
+            return format!("{}{}", html_convert::VALUE_EXPR_SENTINEL, mapped);
+        }
+    }
     attr_expr_value(expr)
+}
+
+fn is_html_value_attr(raw_name: &str) -> bool {
+    matches!(
+        raw_name,
+        "value"
+            | "defaultValue"
+            | "href"
+            | "src"
+            | "alt"
+            | "title"
+            | "placeholder"
+            | "name"
+            | "id"
+            | "type"
+            | "role"
+            | "aria-label"
+            | "ariaLabel"
+            | "target"
+            | "rel"
+            | "action"
+            | "method"
+            | "htmlFor"
+            | "for"
+    )
 }
 
 fn is_html_boolean_attr(raw_name: &str) -> bool {
@@ -1411,6 +1441,36 @@ fn map_ts_type_to_rust(ts_type: &str, optional: bool, target: HtmlTarget) -> (St
             HtmlTarget::None => "String".to_string(),
         };
         return (cb, is_opt);
+    }
+    if matches!(
+        t.as_str(),
+        "React.ReactNode" | "ReactNode" | "JSX.Element" | "React.JSX.Element"
+    ) {
+        let node_ty = match target {
+            HtmlTarget::DioxusRsx => "Element",
+            HtmlTarget::LeptosView => "Children",
+            HtmlTarget::YewHtml => "Html",
+            HtmlTarget::None => "String",
+        };
+        return (node_ty.to_string(), is_opt);
+    }
+    if let Some(elem) = t.strip_suffix("[]") {
+        let inner = match elem.trim() {
+            "string" => "String",
+            "boolean" => "bool",
+            "number" => "f64",
+            _ => "String",
+        };
+        return (format!("Vec<{inner}>"), is_opt);
+    }
+    if let Some(rest) = t.strip_prefix("Array<").and_then(|s| s.strip_suffix('>')) {
+        let inner = match rest.trim() {
+            "string" => "String",
+            "boolean" => "bool",
+            "number" => "f64",
+            _ => "String",
+        };
+        return (format!("Vec<{inner}>"), is_opt);
     }
     let mapped = match t.as_str() {
         "string" => "String",
@@ -2831,6 +2891,62 @@ mod tests {
         assert!(yew.contains("id={format!(\"row-{}\", item.id)}"), "{yew}");
         assert!(yew.contains("checked={done}"), "{yew}");
         assert!(yew.contains("disabled={!is_ready}"), "{yew}");
+    }
+
+    #[test]
+    fn dynamic_value_attrs_map_per_target() {
+        let src = r#"
+            export function ProfileLink({ name, hint, item }: { name: string; hint: string; item: string }) {
+                return (
+                    <div>
+                        <a href={item.url} title={name}>Open</a>
+                        <input value={name} placeholder={hint} />
+                        <a href={base + path}>Fallback</a>
+                    </div>
+                );
+            }
+        "#;
+        let dioxus = convert_jsx(src, HtmlTarget::DioxusRsx, "ProfileLink");
+        assert!(dioxus.contains("href: format!(\"{}\", item.url),"), "{dioxus}");
+        assert!(dioxus.contains("title: \"{name}\","), "{dioxus}");
+        assert!(dioxus.contains("value: \"{name}\","), "{dioxus}");
+        assert!(dioxus.contains("placeholder: \"{hint}\","), "{dioxus}");
+        assert!(dioxus.contains("rustport: base + path"), "{dioxus}");
+
+        let leptos = convert_jsx(src, HtmlTarget::LeptosView, "ProfileLink");
+        assert!(leptos.contains("href=move || item.url.clone()"), "{leptos}");
+        assert!(leptos.contains("value=move || name.clone()"), "{leptos}");
+
+        let yew = convert_jsx(src, HtmlTarget::YewHtml, "ProfileLink");
+        assert!(yew.contains("href={item.url.clone()}"), "{yew}");
+        assert!(yew.contains("value={name.clone()}"), "{yew}");
+    }
+
+    #[test]
+    fn extracts_array_and_react_node_props_and_yew_bindings() {
+        let src = r#"
+            interface PanelProps {
+                tags: string[];
+                scores: Array<number>;
+                active: boolean;
+                header: React.ReactNode;
+            }
+            export const Panel = ({ tags, scores, active, header }: PanelProps) => (
+                <section>{header}</section>
+            );
+        "#;
+        let dioxus = convert_jsx(src, HtmlTarget::DioxusRsx, "Panel");
+        assert!(
+            dioxus.contains("pub fn Panel(tags: Vec<String>, scores: Vec<f64>, active: bool, header: Element) -> Element"),
+            "{dioxus}"
+        );
+        let yew = convert_jsx(src, HtmlTarget::YewHtml, "Panel");
+        assert!(yew.contains("pub tags: Vec<String>,"), "{yew}");
+        assert!(yew.contains("pub scores: Vec<f64>,"), "{yew}");
+        assert!(yew.contains("pub active: bool,"), "{yew}");
+        assert!(yew.contains("pub header: Html,"), "{yew}");
+        assert!(yew.contains("let tags = props.tags.clone();"), "{yew}");
+        assert!(yew.contains("let active = props.active;"), "{yew}");
     }
 
     #[test]
