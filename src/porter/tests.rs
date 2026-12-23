@@ -341,8 +341,8 @@ fn port_converts_vue_sfc_and_accounts_for_it() {
     assert_eq!(report.converted_sfc_count, 2);
     assert!(report.to_json().contains("\"converted_sfc_count\": 2"), "{}", report.to_json());
     let app = fs::read_to_string(out.join("src/converted/app.rs")).unwrap();
-    assert!(app.contains("v-if"), "{app}");
-    assert!(app.contains("rustport-expr: title"), "{app}");
+    assert!(app.contains("if ok {"), "{app}");
+    assert!(app.contains("\"{title}\""), "{app}");
     // Accounting: SFC files are converted, never in skipped_with_reason.
     assert!(
         !report.skipped_with_reason.iter().any(|(p, _)| p.ends_with(".vue") || p.ends_with(".svelte")),

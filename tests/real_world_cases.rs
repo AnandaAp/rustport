@@ -303,7 +303,7 @@ const richCopy = "<strong>Trusted</strong>";
         let s = convert_sfc(svelte_blog, SfcFormat::Svelte, target, "BlogPost");
         assert_balanced_rust(&format!("svelte/{tname}"), &s);
         assert!(s.contains("SECURITY: raw HTML sink ({@html})"), "{tname}:\n{s}");
-        assert!(s.contains("rustport-expr: post.title"), "{tname}:\n{s}");
+        assert!(s.contains("post.title"), "{tname}:\n{s}");
 
         let a = convert_sfc(astro_landing, SfcFormat::Astro, target, "LandingPage");
         assert_balanced_rust(&format!("astro/{tname}"), &a);
