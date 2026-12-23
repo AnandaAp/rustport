@@ -1,0 +1,104 @@
+# rustport Roadmap (`v0.2.x` -> `v0.3.x`)
+
+Current baseline: **`v0.1.5`** (security hardening release; zero external dependencies, `std`-only CLI + MCP server).
+
+This roadmap defines the planned release sequence for `rustport` so human contributors and AI coding agents share the same scope, priorities, and invariants.
+
+## Standing Invariants (Apply to Every Release)
+
+Every PR and release in `v0.2.x` and `v0.3.x` must preserve these non-negotiable rules:
+
+* **Zero external dependencies:** `Cargo.lock` contains only `rustport` itself (`std`-only).
+* **No `unsafe` and no shell-outs:** Never introduce `unsafe` blocks or `std::process::Command` in `src/`.
+* **Agent-safe by default:** `--source` stays strictly read-only, existing files are never overwritten without `--force`, MCP `port` defaults to `dry_run: true` and requires `confirm: true` to write, symlinks are never followed, and non-TTY stdin never hangs.
+* **Portability & MSRV:** Keep MSRV `1.70`, cross-platform path safety (Windows/macOS/Linux/Android), and `--locked` builds.
+* **Release hygiene:** Every version bump must pass `cargo test --locked`, `cargo build --release --locked`, and `python3 _tools/sync_check.py` (keeping `Cargo.toml`, `Cargo.lock`, `server.json`, `plugin.json`, `gemini-extension.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `.muse-plugin/plugin.json`, `CHANGELOG.md`, and `README.md` in sync).
+
+## Release Cadence Overview
+
+Feature work in `0.2.x` spans **`0.2.0` through `0.2.3`**, followed by **`0.2.4` and `0.2.5`** dedicated to stabilization, edge-case fixes, and final polish before moving to **`0.3.x`**.
+
+| Version | Theme | Primary Deliverables |
+| --- | --- | --- |
+| **`v0.2.0`** | Foundation & JSX Depth | Modularize `src/porter`, English parity in `src/frameworks.rs`, props extraction, dynamic/boolean attrs, output syntax check tests |
+| **`v0.2.1`** | SFC Parity, Styling & Routing | Vue/Svelte parity in `src/sfc_convert.rs`, CSS/Tailwind wiring, file-based page-to-route wiring |
+| **`v0.2.2`** | Human CLI UI/UX & Agent/MCP UX | `status` command/tool, selective `--only`, MCP `prompts`, adaptive ANSI colors, dry-run tree, actionable errors |
+| **`v0.2.3`** | Backend & Hybrid Expansion | `axum` route stub extractor, Electron -> `tauri` IPC stub, enhanced interactive CLI wizard |
+| **`v0.2.4`** | Stabilization & Edge Cases | Real-world parser/converter bugfixes, regression & fuzz tests, cross-OS verification, `TEST_EVIDENCE.md` refresh |
+| **`v0.2.5`** | Final Polish & `0.2.x` Freeze | Small fixes, minor allocation/speed cleanup, full schema/doc/manifest sync, `0.3.0` deprecation notes |
+| **`v0.3.x`** | Next-Gen Porting & Ecosystem | Native GUI (`egui`/`iced`/`slint`) hints, `verify` loop, monorepo workspaces, custom mapping rules, HTML reports |
+
+## `v0.2.x` Detailed Milestones
+
+### `v0.2.0` — Foundation & JSX Converter Depth
+
+Focus: clean internal module boundaries first, then raise JSX/TSX conversion quality so generated components are much closer to compiling out of the box.
+
+* **Internal modularization (`src/porter/`):** Split `src/porter.rs` into focused internal submodules (`mod.rs`, `state.rs`, `assets.rs`, `manifest.rs`, `plan.rs`) without breaking public exports (`PortOptions`, `PortReport`, `run_port`).
+* **Consistency & doc sync:** Standardize `src/frameworks.rs` descriptions, pros, cons, and `best_for` to English so CLI and `frameworks --json` match the rest of the docs; update `docs/SECURITY_AUDIT.md` and `CONTEXT.md` to reflect `v0.1.5` hardening and the new module layout.
+* **Component props extraction (`src/jsx_convert.rs`):** Extract destructured React/TSX props and simple TypeScript types (`string`, `boolean`, `number`) into Rust component signatures (`#[component]` parameters for Dioxus/Leptos, `#[derive(Properties)]` structs for Yew).
+* **Dynamic & boolean attributes (`src/jsx_convert.rs`, `src/html_convert.rs`):** Map `checked={done}`, `disabled={...}`, ternary `className={cond ? "a" : "b"}`, and simple template literals directly to idiomatic Rust expressions instead of `"{{rustport: ...}}"` placeholders.
+* **Output syntax guardrail:** Add corpus tests verifying balanced braces/quotes and structural validity on converted outputs across `tests/fixtures/`.
+
+### `v0.2.1` — SFC Parity, Styling & Page Routing
+
+Focus: bring Vue and Svelte conversion up to par with JSX and wire stylesheets and file-based routes into generated scaffolds.
+
+* **SFC semantic parity (`src/sfc_convert.rs`):** Expand Vue `<script setup>` (`ref`, `computed`, `v-if`, `v-for`, `@click`, `:class`) and Svelte (`$state`, `$derived`, `{#if}`, `{#each}`, `on:click`) mapping to match JSX depth.
+* **CSS & Tailwind wiring (`src/porter/`, `src/templates.rs`):** Automatically connect detected global stylesheets and Tailwind entry files into generated `main.rs` / `index.html` scaffolds.
+* **File-based page-to-route wiring:** Map Next.js (`app/**/page.tsx`), SvelteKit (`src/routes/**`), and Astro (`src/pages/**`) hierarchies into a route table in `PORTING_PLAN.md` and starter router stubs (`dioxus-router`, `leptos_router`, `yew-router`).
+
+### `v0.2.2` — Human CLI UI/UX & Agent/MCP Workflow
+
+Focus: upgrade both interactive terminal ergonomics for humans and iterative, low-token workflows for coding agents.
+
+* **`status` command & MCP tool (`src/main.rs`, `src/mcp.rs`, `src/porter/state.rs`):** Safely read `PORTING_STATE.json` (via `open_file_nofollow` and the shared JSON parser) to summarize progress (`converted`, `pending`, `skipped_with_reason`) and suggest the next batch of files to port.
+* **Selective porting (`--only <glob>` / `--file <path>`):** Support scoped incremental porting in CLI and MCP using the existing DP `glob_match` engine in `src/config.rs` (ReDoS-safe, zero new dependencies).
+* **MCP prompts (`src/mcp.rs`):** Implement `prompts/list` and `prompts/get` with built-in agent workflows (`port-project`, `continue-port`) that reinforce dry-run-first execution.
+* **Adaptive CLI UI/UX (`std`-only):**
+  * ANSI status highlighting (`ok`, `warn`/`skipped`, `safety/error`) that respects `IsTerminal` and `NO_COLOR` and automatically disables on pipes or `--json`.
+  * Grouped tree output for `port --dry-run` and `scan`.
+  * Actionable one-line fix hints on exit code `2` safety/usage errors.
+  * Lightweight non-blocking progress counter on `stderr` for large repos (TTY only).
+
+### `v0.2.3` — Backend & Hybrid Expansion
+
+Focus: deliver real code extraction for backend and hybrid desktop targets beyond the 3 web UI frameworks.
+
+* **`axum` route & endpoint extractor:** Detect common backend route patterns (Express `app.get/post`, FastAPI `@app.get/post`, Flask `@app.route`, Go `HandleFunc`/`r.GET`, Next.js `route.ts`) and scaffold a starter `axum::Router` + handler stubs in `src/routes.rs`.
+* **Electron -> `tauri` IPC stub extractor:** Detect `ipcMain.handle` / `ipcRenderer.invoke` patterns and generate `#[tauri::command]` stubs registered in `invoke_handler!`.
+* **Interactive CLI wizard:** Extend `prompt_interactive()` to confirm `copy_assets` and offer a dry-run preview on interactive terminals while keeping strict fail-fast exit `2` on non-TTY stdin.
+
+### `v0.2.4` — Stabilization & Edge-Case Fixes
+
+Focus: harden everything shipped in `0.2.0`–`0.2.3` without adding new surface area.
+
+* Fix JSX, SFC, route-extractor, and path edge cases surfaced by real-world repositories.
+* Expand `tests/fixtures/` regression coverage and seeded mutation/fuzz tests for `--only`, `status`, and route/IPC extractors.
+* Re-verify cross-OS behavior (Linux, Windows, macOS, Android) and refresh `docs/TEST_EVIDENCE.md`.
+
+### `v0.2.5` — Final Polish & `0.2.x` Freeze
+
+Focus: small fixes, cleanups, and a clean handoff to `0.3.x`.
+
+* Resolve remaining minor bugs, compiler/clippy warnings, and minor memory/allocation hot spots.
+* Lock and synchronize `docs/JSON_SCHEMA.md`, `AGENTS.md`, `README.md`, `llms.txt`, and all plugin manifests (`_tools/sync_check.py`).
+* Document any planned schema or CLI deprecations ahead of `v0.3.0`.
+
+## `v0.3.x` Direction — Next-Gen Porting & Ecosystem
+
+* **`v0.3.0` — Native GUI Intelligence & Verification Loop:**
+  * Layout and widget mapping hints for `egui`, `iced`, and `slint` from HTML/JSX/Qt/Tk sources.
+  * `verify` CLI command and MCP tool to audit an output directory against `PORTING_STATE.json` and `PORTING_MANIFEST.json` (detecting drift, orphaned files, and remaining `{{rustport: ...}}` placeholders).
+* **`v0.3.1` — Monorepo & Multi-Crate Workspaces:**
+  * Detect `pnpm-workspace`, Turborepo, Nx, and Yarn workspaces and scaffold multi-crate Cargo workspaces (`crates/web`, `crates/api`, `crates/shared`).
+* **`v0.3.2` — Custom Mapping Rules (`rustport.toml` v2):**
+  * User-defined component, attribute, and import mappings in `rustport.toml` for internal design systems without forking `rustport`.
+* **`v0.3.3` — Rich Static Migration Reports:**
+  * Single-file, zero-JS HTML migration report generated from `PORTING_MANIFEST.json` for team review.
+
+## Working With This Roadmap (For AI Agents)
+
+1. Implement **one milestone (or one logical slice) per branch/PR** against `main`.
+2. Do not bump `Cargo.toml` or manifest versions on feature PRs; reserve version bumps for dedicated `release: v0.2.x` commits after PRs merge.
+3. Whenever a milestone adds a new `src/` module, CLI command, MCP tool, or JSON field, update `CONTEXT.md`, `AGENTS.md`, `docs/JSON_SCHEMA.md`, and `tests/cli_instrumentation.rs` in the same PR and verify with `python3 _tools/sync_check.py`.

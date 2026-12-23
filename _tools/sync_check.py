@@ -66,10 +66,11 @@ def main() -> int:
                 f"version drift in {rel}: {data['version']} != Cargo.toml {cargo_ver}"
             )
 
-    # 2. Every src/*.rs module is mapped in CONTEXT.md
+    # 2. Every src/**/*.rs module is mapped in CONTEXT.md
     context_md = (ROOT / "CONTEXT.md").read_text(encoding="utf-8")
-    for rs in sorted((ROOT / "src").glob("*.rs")):
-        rel = f"src/{rs.name}"
+    rs_files = sorted((ROOT / "src").rglob("*.rs"))
+    for rs in rs_files:
+        rel = rs.relative_to(ROOT).as_posix()
         if rel not in context_md:
             errors.append(f"unmapped module in CONTEXT.md: {rel}")
 
@@ -96,7 +97,7 @@ def main() -> int:
 
     print(
         f"sync_check OK: version={cargo_ver}, {len(MANIFESTS)} manifests, "
-        f"{len(list((ROOT / 'src').glob('*.rs')))} modules, "
+        f"{len(rs_files)} modules, "
         f"{len(read_framework_ids())} frameworks"
     )
     return 0

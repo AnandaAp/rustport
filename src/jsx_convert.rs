@@ -19,14 +19,27 @@ const MAX_PLACEHOLDER_CHARS: usize = 80;
 /// Convert JSX/TSX source into a Rust component for `target`.
 pub fn convert_jsx(source: &str, target: HtmlTarget, component_name: &str) -> String {
     let roots = extract_jsx_roots(source);
+    let props = extract_component_props(source, target);
     let prelude = extract_hook_prelude(source, target);
     if roots.is_empty() {
         let note = vec![Node::Comment(
             "no JSX found in source; port this component manually".to_string(),
         )];
-        return html_convert::convert_nodes_with_prelude(&note, target, component_name, &prelude);
+        return html_convert::convert_nodes_with_props_and_prelude(
+            &note,
+            target,
+            component_name,
+            &props,
+            &prelude,
+        );
     }
-    html_convert::convert_nodes_with_prelude(&roots, target, component_name, &prelude)
+    html_convert::convert_nodes_with_props_and_prelude(
+        &roots,
+        target,
+        component_name,
+        &props,
+        &prelude,
+    )
 }
 
 /// Extract every top-level JSX root anchored in expression position
@@ -767,7 +780,133 @@ fn attr_expr_value_for(raw_name: &str, expr: &str, is_component: bool) -> String
             collapse_expr_cap(trimmed, 160)
         );
     }
+    if let Some(payload) = template_literal_payload(trimmed) {
+        return format!("{}{}", html_convert::TEMPLATE_EXPR_SENTINEL, payload);
+    }
+    if !is_component
+        && is_html_boolean_attr(raw_name)
+        && string_literal(expr).is_none()
+        && !matches!(trimmed, "true" | "false" | "null" | "undefined")
+    {
+        return format!(
+            "{}{}",
+            html_convert::BOOL_EXPR_SENTINEL,
+            collapse_expr_cap(trimmed, 160)
+        );
+    }
     attr_expr_value(expr)
+}
+
+fn is_html_boolean_attr(raw_name: &str) -> bool {
+    matches!(
+        raw_name,
+        "checked"
+            | "disabled"
+            | "hidden"
+            | "selected"
+            | "readonly"
+            | "readOnly"
+            | "required"
+            | "open"
+            | "multiple"
+            | "autofocus"
+            | "autoFocus"
+            | "autoplay"
+            | "autoPlay"
+            | "controls"
+            | "loop"
+            | "muted"
+            | "novalidate"
+            | "noValidate"
+            | "reversed"
+            | "allowfullscreen"
+            | "allowFullScreen"
+    )
+}
+
+/// Convert a simple template literal (`` `base ${extra}` ``,
+/// `` `item-${item.id}` ``) into a `TEMPLATE_EXPR_SENTINEL` payload when
+/// every `${...}` interpolation is a simple identifier or member path.
+/// Complex interpolations return None so they remain visible placeholders.
+fn template_literal_payload(expr: &str) -> Option<String> {
+    let trimmed = expr.trim();
+    if trimmed.len() < 5 || !trimmed.starts_with('`') || !trimmed.ends_with('`') {
+        return None;
+    }
+    let inner = &trimmed[1..trimmed.len() - 1];
+    if !inner.contains("${") {
+        return None;
+    }
+    let chars: Vec<char> = inner.chars().collect();
+    let mut fmt = String::new();
+    let mut args: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' && i + 1 < chars.len() {
+            let next = chars[i + 1];
+            match next {
+                'n' => fmt.push('\n'),
+                't' => fmt.push('\t'),
+                'r' => fmt.push('\r'),
+                other => {
+                    if other == '{' || other == '}' {
+                        fmt.push(other);
+                    }
+                    fmt.push(other);
+                }
+            }
+            i += 2;
+            continue;
+        }
+        if c == '$' && chars.get(i + 1) == Some(&'{') {
+            let start = i + 2;
+            let mut j = start;
+            let mut depth = 1usize;
+            while j < chars.len() && depth > 0 {
+                match chars[j] {
+                    '\'' | '"' => {
+                        j = skip_quoted(&chars, j, chars[j]);
+                        continue;
+                    }
+                    '`' => {
+                        j = skip_template(&chars, j);
+                        continue;
+                    }
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+                if depth > 0 {
+                    j += 1;
+                }
+            }
+            if depth != 0 {
+                return None;
+            }
+            let expr_str = slice_str(&chars, start, j);
+            let mapped = html_convert::rust_member_expr(&expr_str)?;
+            fmt.push_str("{}");
+            args.push(mapped);
+            i = j + 1;
+            continue;
+        }
+        if c == '`' {
+            return None;
+        }
+        if (c as u32) < 0x20 && c != '\n' && c != '\t' {
+            return None;
+        }
+        if c == '{' || c == '}' {
+            fmt.push(c);
+        }
+        fmt.push(c);
+        i += 1;
+    }
+    if args.is_empty() || args.len() > 16 {
+        return None;
+    }
+    Some(format!("{fmt}\u{3}{}", args.join("\u{3}")))
 }
 
 /// Split `cond ? then : else` at the top level, accounting for nested
@@ -1161,6 +1300,457 @@ fn conditional_expr_node(expr: &str) -> Option<Node> {
 
 /// All converted hook declarations (`useState`, `useEffect`, `useRef`) in
 /// source order, rendered as target prelude lines before the markup macro.
+const MAX_EXTRACTED_PROPS: usize = 32;
+
+/// Extract destructured React/TSX component props and simple TypeScript
+/// types (`string`, `boolean`, `number`, callbacks, optional `?`) into
+/// Rust component signature parameters.
+fn extract_component_props(source: &str, target: HtmlTarget) -> Vec<html_convert::ComponentProp> {
+    let type_defs = collect_ts_prop_types(source);
+    let Some((bindings, inline_type, type_ref)) = find_destructured_component_params(source) else {
+        return Vec::new();
+    };
+    let resolved_fields: Vec<(String, String, bool)> = if let Some(inline) = inline_type {
+        parse_ts_object_fields(&inline)
+    } else if let Some(ref name) = type_ref {
+        type_defs
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, fields)| fields.clone())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let mut props: Vec<html_convert::ComponentProp> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for (raw_name, default_expr) in bindings {
+        if props.len() >= MAX_EXTRACTED_PROPS {
+            break;
+        }
+        if raw_name == "children" || raw_name.is_empty() {
+            continue;
+        }
+        let snake = html_convert::to_snake_case(&raw_name);
+        if snake.is_empty() {
+            continue;
+        }
+        let rust_name = if crate::safety::is_rust_keyword(&snake) {
+            format!("r#{snake}")
+        } else {
+            snake
+        };
+        if seen.contains(&rust_name) {
+            continue;
+        }
+        seen.push(rust_name.clone());
+
+        let field = resolved_fields.iter().find(|(k, _, _)| k == &raw_name);
+        let (base_type, is_opt) = match field {
+            Some((_, ts_type, opt)) => map_ts_type_to_rust(ts_type, *opt, target),
+            None => match default_expr.as_deref() {
+                Some(def) => (infer_rust_type_from_default(def), true),
+                None => ("String".to_string(), false),
+            },
+        };
+        let optional = is_opt || default_expr.is_some();
+        let rust_type = if optional
+            && !base_type.starts_with("Option<")
+            && !base_type.starts_with("EventHandler<")
+            && !base_type.starts_with("Callback<")
+        {
+            format!("Option<{base_type}>")
+        } else {
+            base_type
+        };
+        props.push(html_convert::ComponentProp {
+            name: rust_name,
+            rust_type,
+            optional,
+        });
+    }
+    props
+}
+
+fn infer_rust_type_from_default(default_expr: &str) -> String {
+    let trimmed = default_expr.trim();
+    if trimmed == "true" || trimmed == "false" {
+        return "bool".to_string();
+    }
+    if trimmed.parse::<f64>().is_ok()
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))
+    {
+        return "f64".to_string();
+    }
+    "String".to_string()
+}
+
+fn map_ts_type_to_rust(ts_type: &str, optional: bool, target: HtmlTarget) -> (String, bool) {
+    let mut t = ts_type.trim().to_string();
+    let mut is_opt = optional;
+    if t.contains('|') {
+        let parts: Vec<&str> = t.split('|').map(|p| p.trim()).collect();
+        let mut non_null: Vec<&str> = Vec::new();
+        for p in parts {
+            if matches!(p, "null" | "undefined") {
+                is_opt = true;
+            } else if !p.is_empty() {
+                non_null.push(p);
+            }
+        }
+        if non_null.len() == 1 {
+            t = non_null[0].to_string();
+        }
+    }
+    if t.contains("=>") {
+        let cb = match target {
+            HtmlTarget::DioxusRsx => "EventHandler<()>".to_string(),
+            HtmlTarget::LeptosView | HtmlTarget::YewHtml => "Callback<()>".to_string(),
+            HtmlTarget::None => "String".to_string(),
+        };
+        return (cb, is_opt);
+    }
+    let mapped = match t.as_str() {
+        "string" => "String",
+        "boolean" => "bool",
+        "number" => "f64",
+        _ => "String",
+    };
+    (mapped.to_string(), is_opt)
+}
+
+/// Collect top-level `interface Name { ... }` and `type Name = { ... }` definitions.
+fn collect_ts_prop_types(source: &str) -> Vec<(String, Vec<(String, String, bool)>)> {
+    let chars: Vec<char> = source.chars().collect();
+    let mut pos = 0usize;
+    let mut defs = Vec::new();
+    while pos < chars.len() {
+        let c = chars[pos];
+        if c == '\'' || c == '"' {
+            pos = skip_quoted(&chars, pos, c);
+            continue;
+        }
+        if c == '`' {
+            pos = skip_template(&chars, pos);
+            continue;
+        }
+        if c == '/' && chars.get(pos + 1) == Some(&'/') {
+            while pos < chars.len() && chars[pos] != '\n' {
+                pos += 1;
+            }
+            continue;
+        }
+        if c == '/' && chars.get(pos + 1) == Some(&'*') {
+            pos = skip_block_comment(&chars, pos);
+            continue;
+        }
+        if matches_keyword_at(&chars, pos, "interface") || matches_keyword_at(&chars, pos, "type") {
+            let is_interface = chars[pos] == 'i';
+            let mut p = pos + if is_interface { 9 } else { 4 };
+            p = skip_ws(&chars, p);
+            let (name, next_p) = read_ident(&chars, p);
+            p = skip_ws(&chars, next_p);
+            if !name.is_empty() {
+                if !is_interface {
+                    if chars.get(p) == Some(&'=') {
+                        p = skip_ws(&chars, p + 1);
+                    } else {
+                        pos += 1;
+                        continue;
+                    }
+                }
+                if chars.get(p) == Some(&'{') {
+                    if let Some((body, end_p)) = capture_balanced(&chars, p, '{', '}') {
+                        defs.push((name, parse_ts_object_fields(&body)));
+                        pos = end_p;
+                        continue;
+                    }
+                }
+            }
+        }
+        pos += 1;
+    }
+    defs
+}
+
+fn parse_ts_object_fields(body: &str) -> Vec<(String, String, bool)> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0isize;
+    let mut in_quote: Option<char> = None;
+    for ch in body.chars() {
+        if let Some(q) = in_quote {
+            current.push(ch);
+            if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => {
+                in_quote = Some(ch);
+                current.push(ch);
+            }
+            '(' | '{' | '[' | '<' => {
+                depth += 1;
+                current.push(ch);
+            }
+            ')' | '}' | ']' | '>' => {
+                depth = (depth - 1).max(0);
+                current.push(ch);
+            }
+            ';' | ',' | '\n' if depth == 0 => {
+                if let Some(entry) = parse_ts_field_entry(&current) {
+                    fields.push(entry);
+                }
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    if let Some(entry) = parse_ts_field_entry(&current) {
+        fields.push(entry);
+    }
+    fields
+}
+
+fn parse_ts_field_entry(raw: &str) -> Option<(String, String, bool)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("/*") {
+        return None;
+    }
+    let trimmed = trimmed.strip_prefix("readonly ").unwrap_or(trimmed).trim();
+    let colon = trimmed.find(':')?;
+    let lhs = trimmed[..colon].trim();
+    let rhs = trimmed[colon + 1..].trim();
+    if lhs.is_empty() || rhs.is_empty() {
+        return None;
+    }
+    let (name, optional) = match lhs.strip_suffix('?') {
+        Some(n) => (n.trim(), true),
+        None => (lhs, false),
+    };
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+    {
+        return None;
+    }
+    Some((name.to_string(), rhs.to_string(), optional))
+}
+
+#[allow(clippy::type_complexity)]
+fn find_destructured_component_params(
+    source: &str,
+) -> Option<(Vec<(String, Option<String>)>, Option<String>, Option<String>)> {
+    let chars: Vec<char> = source.chars().collect();
+    let mut pos = 0usize;
+    while pos < chars.len() {
+        let c = chars[pos];
+        if c == '\'' || c == '"' {
+            pos = skip_quoted(&chars, pos, c);
+            continue;
+        }
+        if c == '`' {
+            pos = skip_template(&chars, pos);
+            continue;
+        }
+        if c == '/' && chars.get(pos + 1) == Some(&'/') {
+            while pos < chars.len() && chars[pos] != '\n' {
+                pos += 1;
+            }
+            continue;
+        }
+        if c == '/' && chars.get(pos + 1) == Some(&'*') {
+            pos = skip_block_comment(&chars, pos);
+            continue;
+        }
+        if matches_keyword_at(&chars, pos, "function") {
+            let p = skip_ws(&chars, pos + 8);
+            let (name, mut p) = read_ident(&chars, p);
+            if name.chars().next().is_some_and(|ch| ch.is_ascii_uppercase()) {
+                p = skip_ws(&chars, p);
+                if chars.get(p) == Some(&'<') {
+                    if let Some((_, after_gen)) = capture_balanced(&chars, p, '<', '>') {
+                        p = skip_ws(&chars, after_gen);
+                    }
+                }
+                if chars.get(p) == Some(&'(') {
+                    if let Some((params_inner, _)) = capture_balanced(&chars, p, '(', ')') {
+                        if let Some(parsed) = parse_destructured_param_list(&params_inner, None) {
+                            return Some(parsed);
+                        }
+                    }
+                }
+            }
+        }
+        if matches_keyword_at(&chars, pos, "const") {
+            let p = skip_ws(&chars, pos + 5);
+            let (name, mut p) = read_ident(&chars, p);
+            if name.chars().next().is_some_and(|ch| ch.is_ascii_uppercase()) {
+                p = skip_ws(&chars, p);
+                let mut fc_type_ref: Option<String> = None;
+                if chars.get(p) == Some(&':') {
+                    let ann_start = p + 1;
+                    while p < chars.len() && chars[p] != '=' && chars[p] != '\n' {
+                        p += 1;
+                    }
+                    let ann = slice_str(&chars, ann_start, p);
+                    if let (Some(lt), Some(gt)) = (ann.find('<'), ann.rfind('>')) {
+                        if lt < gt {
+                            let inner = ann[lt + 1..gt].trim();
+                            if !inner.is_empty()
+                                && inner
+                                    .chars()
+                                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                            {
+                                fc_type_ref = Some(inner.to_string());
+                            }
+                        }
+                    }
+                }
+                if chars.get(p) == Some(&'=') {
+                    p = skip_ws(&chars, p + 1);
+                    if matches_keyword_at(&chars, p, "async") {
+                        p = skip_ws(&chars, p + 5);
+                    }
+                    if chars.get(p) == Some(&'(') {
+                        if let Some((params_inner, after_paren)) =
+                            capture_balanced(&chars, p, '(', ')')
+                        {
+                            let mut check = skip_ws(&chars, after_paren);
+                            if chars.get(check) == Some(&':') {
+                                while check + 1 < chars.len()
+                                    && !(chars[check] == '=' && chars[check + 1] == '>')
+                                    && chars[check] != '{'
+                                {
+                                    check += 1;
+                                }
+                            }
+                            if chars.get(check) == Some(&'=') && chars.get(check + 1) == Some(&'>')
+                            {
+                                if let Some(parsed) =
+                                    parse_destructured_param_list(&params_inner, fc_type_ref)
+                                {
+                                    return Some(parsed);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        pos += 1;
+    }
+    None
+}
+
+#[allow(clippy::type_complexity)]
+fn parse_destructured_param_list(
+    params_inner: &str,
+    fallback_type_ref: Option<String>,
+) -> Option<(Vec<(String, Option<String>)>, Option<String>, Option<String>)> {
+    let chars: Vec<char> = params_inner.chars().collect();
+    let p = skip_ws(&chars, 0);
+    if chars.get(p) != Some(&'{') {
+        return None;
+    }
+    let (brace_body, after_brace) = capture_balanced(&chars, p, '{', '}')?;
+    let bindings = parse_destructured_bindings(&brace_body);
+    if bindings.is_empty() {
+        return None;
+    }
+    let rest_pos = skip_ws(&chars, after_brace);
+    let mut inline_type: Option<String> = None;
+    let mut type_ref: Option<String> = fallback_type_ref;
+    if chars.get(rest_pos) == Some(&':') {
+        let t_pos = skip_ws(&chars, rest_pos + 1);
+        if chars.get(t_pos) == Some(&'{') {
+            if let Some((inline_body, _)) = capture_balanced(&chars, t_pos, '{', '}') {
+                inline_type = Some(inline_body);
+                type_ref = None;
+            }
+        } else {
+            let (ident, _) = read_ident(&chars, t_pos);
+            if !ident.is_empty() {
+                type_ref = Some(ident);
+            }
+        }
+    }
+    Some((bindings, inline_type, type_ref))
+}
+
+fn parse_destructured_bindings(body: &str) -> Vec<(String, Option<String>)> {
+    let mut out = Vec::new();
+    for raw_item in split_top_level_commas(body) {
+        let item = raw_item.trim();
+        if item.is_empty() || item.starts_with("...") {
+            continue;
+        }
+        let (lhs, default_expr) = match item.find('=') {
+            Some(eq) => (item[..eq].trim(), Some(item[eq + 1..].trim().to_string())),
+            None => (item, None),
+        };
+        let prop_name = match lhs.find(':') {
+            Some(colon) => lhs[..colon].trim(),
+            None => lhs,
+        };
+        if !prop_name.is_empty()
+            && prop_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+        {
+            out.push((prop_name.to_string(), default_expr));
+        }
+    }
+    out
+}
+
+fn matches_keyword_at(chars: &[char], pos: usize, kw: &str) -> bool {
+    let kw_chars: Vec<char> = kw.chars().collect();
+    if pos + kw_chars.len() > chars.len() {
+        return false;
+    }
+    if pos > 0
+        && (chars[pos - 1].is_ascii_alphanumeric()
+            || chars[pos - 1] == '_'
+            || chars[pos - 1] == '$')
+    {
+        return false;
+    }
+    for (i, ch) in kw_chars.iter().enumerate() {
+        if chars[pos + i] != *ch {
+            return false;
+        }
+    }
+    let after = pos + kw_chars.len();
+    if after < chars.len()
+        && (chars[after].is_ascii_alphanumeric() || chars[after] == '_' || chars[after] == '$')
+    {
+        return false;
+    }
+    true
+}
+
+fn skip_ws(chars: &[char], mut pos: usize) -> usize {
+    while pos < chars.len() && chars[pos].is_whitespace() {
+        pos += 1;
+    }
+    pos
+}
+
+fn read_ident(chars: &[char], pos: usize) -> (String, usize) {
+    let mut end = pos;
+    while end < chars.len()
+        && (chars[end].is_ascii_alphanumeric() || chars[end] == '_' || chars[end] == '$')
+    {
+        end += 1;
+    }
+    (slice_str(chars, pos, end), end)
+}
+
 fn extract_hook_prelude(source: &str, target: HtmlTarget) -> Vec<String> {
     let mut positioned: Vec<(usize, String)> = Vec::new();
     for (pos, line) in extract_use_state_prelude(source, target) {
@@ -2167,10 +2757,80 @@ mod tests {
             assert!(out.contains("TODO port conditional class:"), "{target:?}: {out}");
             assert!(out.contains("items.filter(Boolean).length > 0"), "{target:?}: {out}");
         }
-        // Template-literal class stays a visible placeholder.
+        // Simple template-literal class maps to format!(); complex ones stay placeholders.
         let tpl = "const A = () => <div className={`base ${extra}`}>x</div>;";
         let out = convert_jsx(tpl, HtmlTarget::DioxusRsx, "A");
-        assert!(out.contains("rustport:"), "{out}");
+        assert!(out.contains("class: format!(\"base {}\", extra),"), "{out}");
+        let complex_tpl = "const A = () => <div className={`base ${a + b}`}>x</div>;";
+        let complex_out = convert_jsx(complex_tpl, HtmlTarget::DioxusRsx, "A");
+        assert!(complex_out.contains("rustport:"), "{complex_out}");
+    }
+
+    #[test]
+    fn extracts_destructured_component_props_per_target() {
+        let src = r#"
+            interface Props {
+                title: string;
+                done: boolean;
+                priority?: number;
+                onToggle: () => void;
+            }
+            export function TaskCard({ title, done, priority, onToggle }: Props) {
+                return <li><input type="checkbox" checked={done} /><span>{title}</span></li>;
+            }
+        "#;
+        let dioxus = convert_jsx(src, HtmlTarget::DioxusRsx, "TaskCard");
+        assert!(
+            dioxus.contains("pub fn TaskCard(title: String, done: bool, priority: Option<f64>, on_toggle: EventHandler<()>) -> Element"),
+            "{dioxus}"
+        );
+        let leptos = convert_jsx(src, HtmlTarget::LeptosView, "TaskCard");
+        assert!(
+            leptos.contains("pub fn TaskCard(title: String, done: bool, #[prop(optional)] priority: Option<f64>, on_toggle: Callback<()>) -> impl IntoView"),
+            "{leptos}"
+        );
+        let yew = convert_jsx(src, HtmlTarget::YewHtml, "TaskCard");
+        assert!(yew.contains("#[derive(Properties, PartialEq)]"), "{yew}");
+        assert!(yew.contains("pub struct TaskCardProps"), "{yew}");
+        assert!(yew.contains("pub title: String,"), "{yew}");
+        assert!(yew.contains("pub done: bool,"), "{yew}");
+        assert!(yew.contains("#[prop_or_default]\n    pub priority: Option<f64>,"), "{yew}");
+        assert!(yew.contains("pub on_toggle: Callback<()>,"), "{yew}");
+        assert!(yew.contains("pub fn task_card(props: &TaskCardProps) -> Html"), "{yew}");
+
+        // Arrow component with inline TS type and default value.
+        let arrow = "export const Badge = ({ label = 'new', count }: { label?: string; count: number }) => <span>{label}</span>;";
+        let out = convert_jsx(arrow, HtmlTarget::DioxusRsx, "Badge");
+        assert!(
+            out.contains("pub fn Badge(label: Option<String>, count: f64) -> Element"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn dynamic_boolean_and_template_attrs_map_per_target() {
+        let src = r#"
+            const Row = ({ done, isReady, item }: { done: boolean; isReady: boolean; item: string }) => (
+                <div id={`row-${item.id}`} className={`item ${item.kind}`}>
+                    <input type="checkbox" checked={done} disabled={!isReady} />
+                </div>
+            );
+        "#;
+        let dioxus = convert_jsx(src, HtmlTarget::DioxusRsx, "Row");
+        assert!(dioxus.contains("id: format!(\"row-{}\", item.id),"), "{dioxus}");
+        assert!(dioxus.contains("class: format!(\"item {}\", item.kind),"), "{dioxus}");
+        assert!(dioxus.contains("checked: done,"), "{dioxus}");
+        assert!(dioxus.contains("disabled: !is_ready,"), "{dioxus}");
+
+        let leptos = convert_jsx(src, HtmlTarget::LeptosView, "Row");
+        assert!(leptos.contains("id=move || format!(\"row-{}\", item.id)"), "{leptos}");
+        assert!(leptos.contains("checked=move || done"), "{leptos}");
+        assert!(leptos.contains("disabled=move || !is_ready"), "{leptos}");
+
+        let yew = convert_jsx(src, HtmlTarget::YewHtml, "Row");
+        assert!(yew.contains("id={format!(\"row-{}\", item.id)}"), "{yew}");
+        assert!(yew.contains("checked={done}"), "{yew}");
+        assert!(yew.contains("disabled={!is_ready}"), "{yew}");
     }
 
     #[test]

@@ -26,6 +26,21 @@ pub const COND_CLASS_SENTINEL: &str = "\u{2}condclass\u{2}";
 /// Sentinel prefix marking a non-spread JSX attribute expression container
 /// (`<div {expr} />`), kept visible instead of dropped.
 pub const ATTR_EXPR_SENTINEL: &str = "\u{2}attrexpr\u{2}";
+/// Sentinel prefix marking a dynamic HTML boolean attribute (`checked={done}`,
+/// `disabled={!ready}`).
+pub const BOOL_EXPR_SENTINEL: &str = "\u{2}boolexpr\u{2}";
+/// Sentinel prefix marking a simple template-literal attribute value
+/// (``className={`base ${extra}`}``); payload fields are separated by
+/// `\u{3}`: Rust format string followed by mapped argument expressions.
+pub const TEMPLATE_EXPR_SENTINEL: &str = "\u{2}tplexpr\u{2}";
+
+/// A single extracted component prop for Rust component signatures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComponentProp {
+    pub name: String,
+    pub rust_type: String,
+    pub optional: bool,
+}
 
 pub fn convert_html(html: &str, target: HtmlTarget, component_name: &str) -> String {
     let nodes = parse_nodes(html);
@@ -81,8 +96,24 @@ pub fn convert_nodes_with_prelude(
     component_name: &str,
     prelude: &[String],
 ) -> String {
+    convert_nodes_with_props_and_prelude(nodes, target, component_name, &[], prelude)
+}
+
+/// Like `convert_nodes_with_prelude`, with extracted component props emitted
+/// into the target framework's component signature.
+pub fn convert_nodes_with_props_and_prelude(
+    nodes: &[Node],
+    target: HtmlTarget,
+    component_name: &str,
+    props: &[ComponentProp],
+    prelude: &[String],
+) -> String {
     let component_name = sanitize_component_name(component_name);
     let has_children = nodes.iter().any(node_has_children);
+    let filtered_props: Vec<&ComponentProp> = props
+        .iter()
+        .filter(|p| !(has_children && p.name == "children"))
+        .collect();
     let prelude_text = if prelude.is_empty() {
         String::new()
     } else {
@@ -104,7 +135,14 @@ pub fn convert_nodes_with_prelude(
             if inner.is_empty() {
                 inner.push_str("        // empty HTML input\n");
             }
-            let params = if has_children { "children: Element" } else { "" };
+            let mut param_parts: Vec<String> = filtered_props
+                .iter()
+                .map(|p| format!("{}: {}", p.name, p.rust_type))
+                .collect();
+            if has_children {
+                param_parts.push("children: Element".to_string());
+            }
+            let params = param_parts.join(", ");
             format!(
                 "use dioxus::prelude::*;\n\n#[component]\npub fn {component_name}({params}) -> Element {{\n{prelude_text}    rsx! {{\n{inner}    }}\n}}\n"
             )
@@ -117,7 +155,20 @@ pub fn convert_nodes_with_prelude(
             if inner.is_empty() {
                 inner.push_str("        // empty HTML input\n");
             }
-            let params = if has_children { "children: Children" } else { "" };
+            let mut param_parts: Vec<String> = filtered_props
+                .iter()
+                .map(|p| {
+                    if p.optional {
+                        format!("#[prop(optional)] {}: {}", p.name, p.rust_type)
+                    } else {
+                        format!("{}: {}", p.name, p.rust_type)
+                    }
+                })
+                .collect();
+            if has_children {
+                param_parts.push("children: Children".to_string());
+            }
+            let params = param_parts.join(", ");
             format!(
                 "use leptos::prelude::*;\n\n#[component]\npub fn {component_name}({params}) -> impl IntoView {{\n{prelude_text}    view! {{\n{inner}    }}\n}}\n"
             )
@@ -130,9 +181,19 @@ pub fn convert_nodes_with_prelude(
             if inner.is_empty() {
                 inner.push_str("        // empty HTML input\n");
             }
-            if has_children {
+            if !filtered_props.is_empty() || has_children {
+                let mut fields = String::new();
+                for p in &filtered_props {
+                    if p.optional {
+                        fields.push_str("    #[prop_or_default]\n");
+                    }
+                    fields.push_str(&format!("    pub {}: {},\n", p.name, p.rust_type));
+                }
+                if has_children {
+                    fields.push_str("    #[prop_or_default]\n    pub children: Html,\n");
+                }
                 format!(
-                    "use yew::prelude::*;\n\n#[derive(Properties, PartialEq)]\npub struct {component_name}Props {{\n    #[prop_or_default]\n    pub children: Html,\n}}\n\n#[function_component({component_name})]\npub fn {fn_name}(props: &{component_name}Props) -> Html {{\n{prelude_text}    html! {{\n{inner}    }}\n}}\n",
+                    "use yew::prelude::*;\n\n#[derive(Properties, PartialEq)]\npub struct {component_name}Props {{\n{fields}}}\n\n#[function_component({component_name})]\npub fn {fn_name}(props: &{component_name}Props) -> Html {{\n{prelude_text}    html! {{\n{inner}    }}\n}}\n",
                     fn_name = to_snake_case(&component_name)
                 )
             } else {
@@ -350,6 +411,22 @@ fn cond_class_parts(payload: &str) -> Option<(String, String, String)> {
 
 fn cond_class_original(payload: &str) -> &str {
     payload.split('\u{3}').nth(3).unwrap_or(payload)
+}
+
+/// Build a `format!("...", arg1, arg2)` Rust expression from a
+/// `TEMPLATE_EXPR_SENTINEL` payload (`fmt\u{3}arg1\u{3}arg2...`).
+fn template_format_expr(payload: &str) -> Option<String> {
+    let mut parts = payload.split('\u{3}');
+    let fmt = parts.next()?;
+    let args: Vec<&str> = parts.collect();
+    if args.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "format!(\"{}\", {})",
+        escape_rust_string(fmt),
+        args.join(", ")
+    ))
 }
 
 /// JS literal (string/number/bool) in Rust form.
@@ -669,6 +746,34 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
                         continue;
                     }
                 }
+                if let Some(payload) =
+                    v.as_deref().and_then(|val| val.strip_prefix(BOOL_EXPR_SENTINEL))
+                {
+                    let key = dioxus_attr_name(k);
+                    let (rust_cond, todo) = rust_condition(payload);
+                    if let Some(original) = todo {
+                        out.push_str(&format!(
+                            "{pad}    // TODO port boolean attribute {key}: {}\n",
+                            sanitize_comment(&original)
+                        ));
+                        out.push_str(&format!(
+                            "{pad}    {key}: \"{{{{rustport: {}}}}}\",\n",
+                            escape_dioxus_string(&sanitize_comment(&original))
+                        ));
+                    } else {
+                        out.push_str(&format!("{pad}    {key}: {rust_cond},\n"));
+                    }
+                    continue;
+                }
+                if let Some(payload) =
+                    v.as_deref().and_then(|val| val.strip_prefix(TEMPLATE_EXPR_SENTINEL))
+                {
+                    let key = dioxus_attr_name(k);
+                    if let Some(fmt_expr) = template_format_expr(payload) {
+                        out.push_str(&format!("{pad}    {key}: {fmt_expr},\n"));
+                        continue;
+                    }
+                }
                 let key = dioxus_attr_name(k);
                 match v {
                     Some(val) => {
@@ -962,6 +1067,45 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                                 " key=\"{{rustport: {}}}\"",
                                 escape_rust_string(&sanitize_comment(key_expr))
                             )),
+                        }
+                        continue;
+                    }
+                }
+                if let Some(payload) =
+                    v.as_deref().and_then(|val| val.strip_prefix(BOOL_EXPR_SENTINEL))
+                {
+                    let name = xml_attr_name(k, is_component);
+                    let (rust_cond, todo) = rust_condition(payload);
+                    if let Some(original) = todo {
+                        pre_comments.push(format!("TODO port boolean attribute {name}: {original}"));
+                        attr_str.push_str(&format!(
+                            " {name}=\"{{rustport: {}}}\"",
+                            escape_rust_string(&sanitize_comment(&original))
+                        ));
+                    } else {
+                        match target {
+                            XmlTarget::Leptos => {
+                                attr_str.push_str(&format!(" {name}=move || {rust_cond}"));
+                            }
+                            XmlTarget::Yew => {
+                                attr_str.push_str(&format!(" {name}={{{rust_cond}}}"));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if let Some(payload) =
+                    v.as_deref().and_then(|val| val.strip_prefix(TEMPLATE_EXPR_SENTINEL))
+                {
+                    let name = xml_attr_name(k, is_component);
+                    if let Some(fmt_expr) = template_format_expr(payload) {
+                        match target {
+                            XmlTarget::Leptos => {
+                                attr_str.push_str(&format!(" {name}=move || {fmt_expr}"));
+                            }
+                            XmlTarget::Yew => {
+                                attr_str.push_str(&format!(" {name}={{{fmt_expr}}}"));
+                            }
                         }
                         continue;
                     }

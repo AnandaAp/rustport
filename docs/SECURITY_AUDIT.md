@@ -183,3 +183,33 @@ fixes were prioritized.
   are SHA-pinned.
 - `cargo audit` was unavailable in the audit environment (see
   Scope); the zero-dependency lockfile is the control.
+
+## Follow-up Hardening -> v0.1.5
+
+A second security pass before the `v0.2.x` roadmap closed five
+additional supply-chain, parser, and filesystem edge cases:
+
+1. **Release pipeline supply-chain & token scoping (`.github/workflows/release.yml`):**
+   Pinned `mcp-publisher` to `v1.8.41` with SHA-256 verification
+   (`19c312e8ca959461cdcd66dd64439a0cbfba0ba0ad546faf9ab2b69d66955821`),
+   split `publish-crate` and `publish-mcp` into separate jobs (with
+   `publish-mcp` depending on `publish-crate` and scoped `id-token: write`
+   without exposing `CARGO_REGISTRY_TOKEN`), and hardened the `ziglink/cc`
+   wrapper to use bash arrays rather than unquoted `$@` word splitting.
+2. **Zero-`Vec<char>` streaming JSON parser (`src/json.rs`):**
+   Replaced `Vec<char>` allocation (4x memory amplification on ASCII
+   inputs) with a `&[u8]` byte-slice cursor (`parse_json`), preserving
+   strict duplicate-key, number-grammar, depth (`64`), and node (`100,000`)
+   limits.
+3. **Atomic `--force` overwrites (`src/safety.rs`, `src/porter/`):**
+   Replaced in-place truncation during `--force` overwrites and asset
+   copies with `StagedFile` (exclusive temp file in the target directory +
+   atomic `rename`), preventing partial/corrupted files on crash or cap
+   breach and avoiding overwriting through existing hardlinks.
+4. **Strict `--component` identifier validation (`src/safety.rs`, `src/main.rs`, `src/mcp.rs`):**
+   Added `validate_component_name` (valid Rust identifier, non-keyword,
+   `<= 128` chars) to block code/syntax injection via `--component` in CLI
+   and MCP `convert_*` tools (exit `2` on invalid input).
+5. **Expanded symlink & traversal tests:**
+   Added unit and CLI instrumentation tests covering `validate_component_name`,
+   `StagedFile` atomic replacement, and byte-slice JSON edge cases.

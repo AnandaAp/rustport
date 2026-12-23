@@ -223,3 +223,168 @@ fn fixture_corpus_real_port_writes_nonempty_modules() {
     assert!(state.contains("src/converted/app.rs"), "state: {state}");
     let _ = fs::remove_dir_all(&output);
 }
+
+
+/// Verify balanced Rust delimiters (`{}`, `()`, `[]`), closed strings,
+/// closed block comments, and zero leaked internal sentinels (`\u{1}`..`\u{3}`).
+fn assert_rust_output_syntax_guardrail(label: &str, code: &str) {
+    assert!(!code.trim().is_empty(), "{label}: empty output");
+    for sentinel in ['\u{1}', '\u{2}', '\u{3}'] {
+        assert!(
+            !code.contains(sentinel),
+            "{label}: leaked internal sentinel {sentinel:?} in:\n{code}"
+        );
+    }
+
+    let chars: Vec<char> = code.chars().collect();
+    let mut i = 0usize;
+    let mut stack: Vec<char> = Vec::new();
+    while i < chars.len() {
+        let c = chars[i];
+        // Line comment
+        if c == '/' && chars.get(i + 1) == Some(&'/') {
+            i += 2;
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Block comment (Rust supports nesting)
+        if c == '/' && chars.get(i + 1) == Some(&'*') {
+            let mut depth = 1usize;
+            i += 2;
+            while i < chars.len() && depth > 0 {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            assert_eq!(depth, 0, "{label}: unclosed block comment in:\n{code}");
+            continue;
+        }
+        // Double-quoted Rust string literal
+        if c == '"' {
+            i += 1;
+            let mut closed = false;
+            while i < chars.len() {
+                if chars[i] == '\\' {
+                    i += 2;
+                    continue;
+                }
+                if chars[i] == '"' {
+                    closed = true;
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            assert!(closed, "{label}: unclosed string literal in:\n{code}");
+            continue;
+        }
+        match c {
+            '{' | '(' | '[' => stack.push(c),
+            '}' => {
+                assert_eq!(
+                    stack.pop(),
+                    Some('{'),
+                    "{label}: unmatched `}}` in:\n{code}"
+                );
+            }
+            ')' => {
+                assert_eq!(
+                    stack.pop(),
+                    Some('('),
+                    "{label}: unmatched `)` in:\n{code}"
+                );
+            }
+            ']' => {
+                assert_eq!(
+                    stack.pop(),
+                    Some('['),
+                    "{label}: unmatched `]` in:\n{code}"
+                );
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    assert!(
+        stack.is_empty(),
+        "{label}: unclosed delimiters {stack:?} in:\n{code}"
+    );
+}
+
+#[test]
+fn fixture_corpus_converted_outputs_have_balanced_syntax() {
+    let targets = [
+        ("dioxus", "rsx!", "#[component]"),
+        ("leptos", "view!", "#[component]"),
+        ("yew", "html!", "#[function_component("),
+    ];
+    for (fw_id, macro_marker, attr_marker) in targets {
+        let fw = frameworks::find(fw_id).expect("known target");
+        for fixture in FIXTURES {
+            let output = temp_output(&format!("syntax_{fw_id}_{}", fixture.dir));
+            let report = run_port(
+                &PortOptions {
+                    source: fixture_root(fixture.dir),
+                    output: output.clone(),
+                    copy_assets: true,
+                    files_only: false,
+                    resume: false,
+                    exclude: Vec::new(),
+                    warnings: Vec::new(),
+                    limits: SafetyLimits::default(),
+                },
+                fw,
+            )
+            .unwrap_or_else(|e| panic!("port {fw_id}/{} failed: {e}", fixture.dir));
+
+            let mut checked = 0usize;
+            for rel in &report.written_files {
+                if let Some(name) = rel.strip_prefix("src/converted/") {
+                    if name == "mod.rs" {
+                        continue;
+                    }
+                    let full = output.join(rel);
+                    let content = fs::read_to_string(&full)
+                        .unwrap_or_else(|e| panic!("read {rel} failed: {e}"));
+                    let label = format!("{fw_id}/{}/{rel}", fixture.dir);
+                    assert_rust_output_syntax_guardrail(&label, &content);
+                    assert!(
+                        content.contains(macro_marker),
+                        "{label}: missing {macro_marker}"
+                    );
+                    assert!(
+                        content.contains(attr_marker),
+                        "{label}: missing {attr_marker}"
+                    );
+                    if fixture.dir == "vite-react-ts" && name == "task_card.rs" {
+                        assert!(
+                            content.contains("title: String"),
+                            "{label}: missing extracted title prop:\n{content}"
+                        );
+                        assert!(
+                            content.contains("done: bool"),
+                            "{label}: missing extracted done prop:\n{content}"
+                        );
+                        match fw_id {
+                            "dioxus" => assert!(content.contains("checked: done,"), "{label}:\n{content}"),
+                            "leptos" => assert!(content.contains("checked=move || done"), "{label}:\n{content}"),
+                            "yew" => assert!(content.contains("checked={done}"), "{label}:\n{content}"),
+                            _ => {}
+                        }
+                    }
+                    checked += 1;
+                }
+            }
+            assert!(checked > 0, "{fw_id}/{}: no converted modules checked", fixture.dir);
+            let _ = fs::remove_dir_all(&output);
+        }
+    }
+}

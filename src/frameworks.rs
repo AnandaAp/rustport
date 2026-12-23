@@ -72,19 +72,19 @@ pub const FRAMEWORKS: &[FrameworkInfo] = &[
         name: "Dioxus",
         category: "Cross-platform (Web WASM + Desktop + Mobile)",
         targets: &["web-wasm", "desktop", "mobile", "ssr"],
-        description: "Framework pure Rust bergaya React (RSX + hooks) untuk membangun satu codebase yang berjalan di Web (WASM), Desktop, dan Mobile.",
+        description: "React-inspired pure Rust framework (RSX + hooks) for building a single codebase targeting Web (WASM), Desktop, and Mobile.",
         pros: &[
-            "Satu codebase untuk Web (WASM), Desktop, dan Mobile",
-            "Sintaks RSX & hooks familiar bagi developer React/JS",
-            "Mendukung auto-convert HTML -> RSX dari rustport",
-            "Fullstack SSR + server functions tersedia",
+            "Single codebase for Web (WASM), Desktop, and Mobile",
+            "RSX syntax and hooks feel familiar to React/JS developers",
+            "Supports automatic HTML/JSX/SFC -> RSX conversion in rustport",
+            "Fullstack SSR and server functions available out of the box",
         ],
         cons: &[
-            "Ekosistem komponen UI siap pakai belum selengkap React/npm",
-            "Waktu kompilasi lebih berat dibanding JS/Vite",
-            "Ukuran bundle WASM lebih besar dari frontend vanilla JS",
+            "Ready-made UI component ecosystem is smaller than React/npm",
+            "Compile times are heavier than JS/Vite toolchains",
+            "WASM bundle size is larger than vanilla JS frontends",
         ],
-        best_for: "Aplikasi web & desktop yang ingin 100% pure Rust dari satu codebase.",
+        best_for: "Web and desktop apps aiming for a 100% pure Rust single codebase.",
         html_target: HtmlTarget::DioxusRsx,
         maturity: "High (active)",
     },
@@ -93,19 +93,19 @@ pub const FRAMEWORKS: &[FrameworkInfo] = &[
         name: "Leptos",
         category: "Web Fullstack (WASM)",
         targets: &["web-wasm", "ssr", "hydration"],
-        description: "Framework web pure Rust dengan fine-grained reactive signals (mirip SolidJS), mendukung CSR, SSR, dan hydration.",
+        description: "Pure Rust web framework with fine-grained reactive signals (similar to SolidJS), supporting CSR, SSR, and hydration.",
         pros: &[
-            "Performa web sangat tinggi tanpa virtual DOM",
-            "SSR + hydration + server functions terintegrasi",
-            "Mendukung auto-convert HTML -> view! dari rustport",
-            "Ergonomi state management (signals) sangat rapi",
+            "High web runtime performance without a virtual DOM",
+            "Integrated SSR, hydration, and server functions",
+            "Supports automatic HTML/JSX/SFC -> view! conversion in rustport",
+            "Clean, ergonomic signal-based state management",
         ],
         cons: &[
-            "Fokus ke Web, bukan GUI desktop native",
-            "Kurva belajar macro & lifetime/signals cukup tinggi",
-            "Compile time cukup lama untuk project besar",
+            "Web-focused rather than native desktop GUI",
+            "Steeper learning curve for macros, lifetimes, and signals",
+            "Longer compile times on large projects",
         ],
-        best_for: "Aplikasi web modern / SaaS fullstack 100% Rust + WASM.",
+        best_for: "Modern fullstack web apps and SaaS built 100% in Rust + WASM.",
         html_target: HtmlTarget::LeptosView,
         maturity: "High (active)",
     },
@@ -114,18 +114,18 @@ pub const FRAMEWORKS: &[FrameworkInfo] = &[
         name: "Yew",
         category: "Web (WASM)",
         targets: &["web-wasm", "ssr"],
-        description: "Framework web WASM pure Rust yang matang dengan pola komponen mirip React/Elm dan macro html!.",
+        description: "Mature pure Rust WASM web framework with React/Elm-inspired component patterns and the html! macro.",
         pros: &[
-            "Dokumentasi dan contoh komunitas sangat banyak",
-            "Pola komponen stabil & mudah dipahami",
-            "Mendukung auto-convert HTML -> html! dari rustport",
+            "Extensive community documentation and real-world examples",
+            "Stable, straightforward component architecture",
+            "Supports automatic HTML/JSX/SFC -> html! conversion in rustport",
         ],
         cons: &[
-            "Perkembangan fitur baru lebih lambat dari Dioxus/Leptos",
-            "Virtual DOM cenderung lebih berat daripada signals Leptos",
-            "Tidak menarget desktop native secara langsung",
+            "Feature cadence is slower than Dioxus and Leptos",
+            "Virtual DOM overhead is heavier than fine-grained signals",
+            "Does not target native desktop directly",
         ],
-        best_for: "SPA web pure Rust yang mengutamakan stabilitas dan referensi komunitas.",
+        best_for: "Pure Rust web SPAs prioritizing stability and community references.",
         html_target: HtmlTarget::YewHtml,
         maturity: "Mature",
     },
@@ -134,18 +134,18 @@ pub const FRAMEWORKS: &[FrameworkInfo] = &[
         name: "egui (eframe)",
         category: "Desktop + Web WASM (Immediate Mode)",
         targets: &["desktop", "web-wasm"],
-        description: "Immediate-mode GUI pure Rust yang super cepat dan bisa dikompilasi ke Desktop native maupun Web (WASM via WebGL/WebGPU).",
+        description: "Fast pure Rust immediate-mode GUI that compiles cleanly to native Desktop and Web (WASM via WebGL/WebGPU).",
         pros: &[
-            "Sangat mudah membuat tool, dashboard, inspector, dan editor",
-            "Satu codebase jalan di Desktop & Web WASM",
-            "Setup minimal dan build cepat untuk kategori GUI Rust",
+            "Fast to build internal tools, dashboards, inspectors, and editors",
+            "Runs on both native Desktop and Web WASM from one codebase",
+            "Minimal setup and fast iteration for a Rust GUI framework",
         ],
         cons: &[
-            "Bukan untuk UI HTML/CSS pixel-perfect atau website SEO",
-            "Styling kompleks lebih terbatas dibanding web CSS",
-            "Kurang cocok untuk aplikasi mobile konsumen",
+            "Not suited for pixel-perfect HTML/CSS layouts or SEO websites",
+            "Complex visual styling is more limited than web CSS",
+            "Less suited for consumer mobile apps",
         ],
-        best_for: "Internal tools, debug dashboard, audio/video/3D editor, dev utilities.",
+        best_for: "Internal tools, debug dashboards, audio/video/3D editors, and dev utilities.",
         html_target: HtmlTarget::None,
         maturity: "High (active)",
     },
@@ -154,18 +154,18 @@ pub const FRAMEWORKS: &[FrameworkInfo] = &[
         name: "iced",
         category: "Desktop + Web WASM (Retained / Elm-like)",
         targets: &["desktop", "web-wasm"],
-        description: "GUI cross-platform pure Rust berarsitektur Elm (State -> Update -> View) dengan renderer GPU native.",
+        description: "Cross-platform pure Rust GUI using an Elm-inspired architecture (State -> Update -> View) with a native GPU renderer.",
         pros: &[
-            "Arsitektur sangat bersih dan predictable (ala Elm)",
-            "Rendering native GPU mulus dan hemat RAM",
-            "Dipakai oleh proyek besar (mis. COSMIC Desktop)",
+            "Clean, predictable Elm-style unidirectional state architecture",
+            "Smooth native GPU rendering with low memory usage",
+            "Battle-tested in large projects (e.g. COSMIC Desktop)",
         ],
         cons: &[
-            "Ekosistem widget lebih kecil dari web/Qt",
-            "Perlu desain ulang jika UI asal berbasis HTML/CSS",
-            "API masih sering mengalami breaking change antar rilis",
+            "Smaller widget ecosystem than web or Qt",
+            "Requires UI redesign when porting from HTML/CSS",
+            "API still sees breaking changes across releases",
         ],
-        best_for: "Aplikasi desktop native modern dengan arsitektur state ketat.",
+        best_for: "Modern native desktop apps with strict, predictable state management.",
         html_target: HtmlTarget::None,
         maturity: "Medium-High (active)",
     },
@@ -174,18 +174,18 @@ pub const FRAMEWORKS: &[FrameworkInfo] = &[
         name: "Slint",
         category: "Desktop + Embedded + Web WASM",
         targets: &["desktop", "embedded", "web-wasm"],
-        description: "Toolkit GUI deklaratif dengan bahasa markup .slint yang terkompilasi ke kode Rust native yang sangat ringan.",
+        description: "Declarative GUI toolkit using the .slint markup language compiled to lightweight native Rust code.",
         pros: &[
-            "Sangat ringan untuk desktop dan perangkat embedded",
-            "Pemisahan tegas antara tampilan (.slint) dan logic (Rust)",
-            "Mendukung live preview & toolchain profesional",
+            "Very lightweight footprint for desktop and embedded devices",
+            "Clear separation between UI markup (.slint) and Rust logic",
+            "Live preview and strong tooling support",
         ],
         cons: &[
-            "Perlu belajar sintaks DSL .slint tersendiri",
-            "Tidak mengonversi HTML/CSS secara langsung",
-            "Lisensi komersial perlu diperhatikan untuk kasus tertentu (GPL/Royalty-free)",
+            "Requires learning the .slint DSL",
+            "Does not convert HTML/CSS directly",
+            "Commercial licensing terms should be reviewed (GPL / Royalty-free)",
         ],
-        best_for: "Aplikasi desktop native ringan, kiosk, IoT, dan embedded UI.",
+        best_for: "Lightweight native desktop apps, kiosks, IoT, and embedded UIs.",
         html_target: HtmlTarget::None,
         maturity: "High (active)",
     },
@@ -194,18 +194,18 @@ pub const FRAMEWORKS: &[FrameworkInfo] = &[
         name: "Tauri v2",
         category: "Hybrid Desktop (Rust backend + Web UI)",
         targets: &["desktop", "mobile"],
-        description: "Pengganti Electron super ringan: core/backend di Rust, tampilan tetap memakai Web UI (HTML/CSS/JS/React/Vue) yang sudah ada.",
+        description: "Lightweight Electron alternative: Rust core/backend paired with your existing Web UI (HTML/CSS/JS/React/Vue).",
         pros: &[
-            "Paling cepat untuk memporting Electron/Web app dengan UI 100% identik",
-            "Ukuran installer & konsumsi RAM jauh lebih kecil dari Electron",
-            "Memanfaatkan WebView bawaan OS",
+            "Fastest migration path for Electron/Web apps while keeping the UI identical",
+            "Much smaller installer size and RAM footprint than Electron",
+            "Uses the operating system's native WebView",
         ],
         cons: &[
-            "Bukan 100% pure Rust di lapisan UI (UI tetap HTML/CSS/JS)",
-            "Perbedaan minor antar WebView OS (WebKitGTK vs WebView2)",
-            "Perlu Node/frontend build jika UI asalnya pakai framework JS",
+            "UI layer remains HTML/CSS/JS rather than 100% pure Rust",
+            "Minor rendering differences across OS WebViews (WebKitGTK vs WebView2)",
+            "Still requires a frontend build step if the UI uses a JS framework",
         ],
-        best_for: "Migrasi Electron / web app ke desktop ringan tanpa menulis ulang UI.",
+        best_for: "Migrating Electron or web apps to lightweight desktop without rewriting the UI.",
         html_target: HtmlTarget::None,
         maturity: "High (production)",
     },
@@ -214,17 +214,17 @@ pub const FRAMEWORKS: &[FrameworkInfo] = &[
         name: "Axum",
         category: "Web Backend / API (serve static UI)",
         targets: &["server", "api", "ssr"],
-        description: "Framework HTTP/API async pure Rust di atas Tokio & Tower. Ideal untuk porting backend dulu sambil mempertahankan frontend lama.",
+        description: "Pure Rust async HTTP/API framework built on Tokio and Tower. Ideal for porting the backend first while keeping the existing frontend.",
         pros: &[
-            "Sangat cepat, hemat RAM, dan aman untuk produksi",
-            "Cocok untuk migrasi bertahap (strangler pattern)",
-            "Ekosistem middleware Tower sangat matang",
+            "Fast, memory-efficient, and production-hardened",
+            "Great fit for incremental migration (strangler pattern)",
+            "Mature Tower middleware ecosystem",
         ],
         cons: &[
-            "Hanya lapisan server/API, tidak menyediakan GUI client",
-            "Konsep async Tokio/lifetime bisa menantang bagi pemula Rust",
+            "Server/API layer only; does not provide a client GUI",
+            "Async Tokio and lifetime concepts have an initial learning curve",
         ],
-        best_for: "Porting backend Node/Python/Go/PHP ke Rust dengan UI web tetap.",
+        best_for: "Porting Node/Python/Go/PHP backends to Rust while preserving the web UI.",
         html_target: HtmlTarget::None,
         maturity: "High (production)",
     },
@@ -245,17 +245,17 @@ pub fn format_table_human() -> String {
             id = fw.id,
             cat = fw.category
         ));
-        out.push_str(&format!("    Targets   : {}\n", fw.targets.join(", ")));
-        out.push_str(&format!("    Deskripsi : {}\n", fw.description));
-        out.push_str("    Plus      :\n");
+        out.push_str(&format!("    Targets     : {}\n", fw.targets.join(", ")));
+        out.push_str(&format!("    Description : {}\n", fw.description));
+        out.push_str("    Pros        :\n");
         for p in fw.pros {
             out.push_str(&format!("      + {p}\n"));
         }
-        out.push_str("    Minus     :\n");
+        out.push_str("    Cons        :\n");
         for c in fw.cons {
             out.push_str(&format!("      - {c}\n"));
         }
-        out.push_str(&format!("    Cocok untuk: {}\n\n", fw.best_for));
+        out.push_str(&format!("    Best for    : {}\n\n", fw.best_for));
     }
     out
 }
@@ -269,7 +269,7 @@ pub fn render_json() -> String {
 }
 
 /// Interactive framework picker for human terminal sessions.
-/// Returns `None` if stdin is not a TTY (agent-safety: never hang waiting for input).
+/// Returns `Err` if stdin is not a TTY (agent-safety: never hang waiting for input).
 pub fn prompt_interactive() -> Result<&'static FrameworkInfo, String> {
     if !io::stdin().is_terminal() {
         return Err(
@@ -280,7 +280,7 @@ pub fn prompt_interactive() -> Result<&'static FrameworkInfo, String> {
 
     let mut stdout = io::stdout().lock();
     let _ = stdout.write_all(format_table_human().as_bytes());
-    let _ = write!(stdout, "Pilih framework (1-{} atau ID): ", FRAMEWORKS.len());
+    let _ = write!(stdout, "Select framework (1-{} or ID): ", FRAMEWORKS.len());
     stdout.flush().map_err(|e| e.to_string())?;
     drop(stdout);
 

@@ -4,6 +4,19 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-alpha01] - 2026-12-23
+
+### Added
+- **Roadmap documentation (`docs/ROADMAP.md`):** Published the `v0.2.x` -> `v0.3.x` release plan and standing invariants, linked from `AGENTS.md`, `README.md`, and `llms.txt`.
+- **Component props extraction (`src/jsx_convert.rs`, `src/html_convert.rs`):** Extracts destructured React/TSX component props and simple TypeScript types (`string`, `boolean`, `number`, callbacks, optional `?` / defaults) into Rust signatures (`#[component]` parameters for Dioxus/Leptos, `#[derive(Properties, PartialEq)]` structs for Yew).
+- **Dynamic boolean & template-literal attributes (`src/jsx_convert.rs`, `src/html_convert.rs`):** Maps dynamic HTML boolean attributes (`checked={done}`, `disabled={!isReady}`) and simple template literals (``className={`base ${extra}`}``) to idiomatic Rust expressions (`format!`) across Dioxus, Leptos, and Yew instead of `"{{rustport: ...}}"` placeholders.
+- **Output syntax guardrail test (`tests/fixture_corpus.rs`):** Verifies balanced delimiters (`{}`, `()`, `[]`), closed string literals and comments, and zero leaked internal sentinels across all 6 fixture projects and all 3 HTML targets (`dioxus`, `leptos`, `yew`).
+
+### Changed
+- **Modularized `src/porter/`:** Split `src/porter.rs` into focused internal submodules (`mod.rs`, `assets.rs`, `state.rs`, `manifest.rs`, `plan.rs`, `tests.rs`) while preserving the public `PortOptions`, `PortReport`, `AssetMapping`, and `run_port` API; updated `CONTEXT.md` and `_tools/sync_check.py` to track nested `src/**/*.rs` modules.
+- **English parity in `src/frameworks.rs`:** Standardized all 8 framework descriptions, pros, cons, `best_for` summaries, and human-table labels to English for consistency across CLI output and `frameworks --json`.
+- **Security audit addendum (`docs/SECURITY_AUDIT.md`):** Documented the `v0.1.5` hardening pass (pinned `mcp-publisher` SHA-256 + job split, byte-slice JSON parser, `StagedFile` atomic overwrites, and `validate_component_name`).
+
 ## [0.1.5] - 2026-12-23
 
 Security hardening release:
