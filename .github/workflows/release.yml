@@ -296,6 +296,28 @@ jobs:
             IS_PRERELEASE="true"
           fi
           echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+          VERSION="${TAG#v}"
+          awk -v ver="$VERSION" '
+            $0 ~ "^## \\[" ver "\\]" {found=1}
+            found && /^## \[/ && $0 !~ "^## \\[" ver "\\]" {exit}
+            found {print}
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "## [$VERSION]" > release-notes.md
+            echo "" >> release-notes.md
+            echo "See CHANGELOG.md for details." >> release-notes.md
+          fi
+          {
+            echo ""
+            echo "#### Included platforms:"
+            echo "- **Linux:** \`x86_64\`, \`aarch64\` (\`.tar.gz\`)"
+            echo "- **Windows:** \`x86_64\`, \`aarch64\` (\`.zip\`)"
+            echo "- **macOS:** \`x86_64\`, \`aarch64\` (\`.tar.gz\`)"
+            echo "- **Android:** \`aarch64\` (\`.tar.gz\`, NDK API 24)"
+            echo "- **iOS:** \`aarch64\` (\`.tar.gz\`, unsigned Mach-O CLI binary, when the Apple runner is available)"
+            echo "- **Checksums:** \`SHA256SUMS.txt\` plus per-archive \`.sha256\` sidecars"
+          } >> release-notes.md
+          cat release-notes.md
           cd release-assets
           sha256sum rustport-*.tar.gz rustport-*.zip > SHA256SUMS.txt
           ls -lh
@@ -309,18 +331,7 @@ jobs:
           name: rustport ${{ steps.meta.outputs.tag }}
           draft: ${{ github.event.inputs.release_draft == true }}
           prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
-          body: |
-            ### rustport ${{ steps.meta.outputs.tag }}
-
-            Agent-safe, 100% pure Rust CLI (zero external dependencies) for scanning and scaffolding Web & Desktop apps into Rust frameworks.
-
-            #### Included platforms:
-            - **Linux:** `x86_64`, `aarch64` (`.tar.gz`)
-            - **Windows:** `x86_64`, `aarch64` (`.zip`)
-            - **macOS:** `x86_64`, `aarch64` (`.tar.gz`)
-            - **Android:** `aarch64` (`.tar.gz`, NDK API 24)
-            - **iOS:** `aarch64` (`.tar.gz`, unsigned Mach-O CLI binary)
-            - **Checksums:** `SHA256SUMS.txt` plus per-archive `.sha256` sidecars
+          body_path: release-notes.md
           files: |
             release-assets/rustport-*
             release-assets/SHA256SUMS.txt
