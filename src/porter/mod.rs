@@ -3,6 +3,7 @@
 mod assets;
 mod manifest;
 mod plan;
+mod routes;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -680,38 +681,6 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
         }
     }
 
-    let main_mod_list = if converted_mods.is_empty()
-        && preexisting_mods.is_empty()
-        && planned_modules.is_empty()
-    {
-        vec![]
-    } else {
-        vec!["converted".to_string()]
-    };
-    let wired_styles = select_wired_stylesheets(&styles);
-    write_guarded(
-        &out_root,
-        Path::new("src/main.rs"),
-        crate::templates::main_rs_with_styles(
-            fw.id,
-            &scan.project_name,
-            &main_mod_list,
-            &wired_styles,
-        )
-        .as_bytes(),
-        &opts.limits,
-        &mut report,
-    )?;
-    if let Some(html) = crate::templates::index_html(fw.id, &scan.project_name, &wired_styles) {
-        write_guarded(
-            &out_root,
-            Path::new("index.html"),
-            html.as_bytes(),
-            &opts.limits,
-            &mut report,
-        )?;
-    }
-
     // 4. Write converted modules (headers name copied stylesheets), then
     // resolve which modules use each stylesheet.
     write_planned_modules(
@@ -757,6 +726,49 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
             .collect();
     }
 
+    let page_routes = routes::extract_page_routes(&scan, &module_sources);
+    let router_stub = routes::render_router_stub(fw.id, &page_routes);
+    if let Some(ref stub) = router_stub {
+        write_guarded(
+            &out_root,
+            Path::new("src/routes.rs"),
+            stub.as_bytes(),
+            &opts.limits,
+            &mut report,
+        )?;
+    }
+
+    let mut main_mod_list = Vec::new();
+    if !all_mods.is_empty() {
+        main_mod_list.push("converted".to_string());
+    }
+    if router_stub.is_some() {
+        main_mod_list.push("routes".to_string());
+    }
+    let wired_styles = select_wired_stylesheets(&styles);
+    write_guarded(
+        &out_root,
+        Path::new("src/main.rs"),
+        crate::templates::main_rs_with_styles(
+            fw.id,
+            &scan.project_name,
+            &main_mod_list,
+            &wired_styles,
+        )
+        .as_bytes(),
+        &opts.limits,
+        &mut report,
+    )?;
+    if let Some(html) = crate::templates::index_html(fw.id, &scan.project_name, &wired_styles) {
+        write_guarded(
+            &out_root,
+            Path::new("index.html"),
+            html.as_bytes(),
+            &opts.limits,
+            &mut report,
+        )?;
+    }
+
     // 5. Write agent-friendly manifest and human migration guide.
     let manifest_json = build_porting_manifest(&scan, fw, &report);
     write_guarded(
@@ -790,6 +802,7 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
         &converted_mods,
         &preexisting_mods,
         &styles,
+        &page_routes,
         &report,
     );
     write_guarded(

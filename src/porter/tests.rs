@@ -899,3 +899,40 @@ fn css_and_tailwind_wiring_in_main_rs_and_index_html() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn file_based_page_to_route_wiring_generates_plan_table_and_router_stubs() {
+    let base = test_dir("page-to-route-wiring");
+    let cases = [
+        ("tests/fixtures/nextjs-app", "dioxus", "/about", "pub enum Route", "Next.js App Router"),
+        ("tests/fixtures/sveltekit", "leptos", "/about", "pub fn AppRouter()", "SvelteKit"),
+        ("tests/fixtures/astro-site", "yew", "/", "pub fn switch(routes: Route)", "Astro"),
+    ];
+
+    for (fixture, fw_id, expected_route, expected_stub, expected_kind) in cases {
+        let out = base.join(format!("out_{fw_id}"));
+        let fw = frameworks::find(fw_id).unwrap();
+        let opts = PortOptions {
+            source: PathBuf::from(fixture),
+            output: out.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
+            limits: SafetyLimits::default(),
+        };
+        let report = run_port(&opts, fw).unwrap();
+        assert!(report.written_files.iter().any(|f| f == "src/routes.rs"), "{fw_id}: {:?}", report.written_files);
+        let plan = fs::read_to_string(out.join("PORTING_PLAN.md")).unwrap();
+        assert!(plan.contains("## Routes"), "{fw_id}:\n{plan}");
+        assert!(plan.contains(&format!("| `{expected_route}` |")), "{fw_id}:\n{plan}");
+        assert!(plan.contains(expected_kind), "{fw_id}:\n{plan}");
+        let routes_rs = fs::read_to_string(out.join("src/routes.rs")).unwrap();
+        assert!(routes_rs.contains(expected_stub), "{fw_id}:\n{routes_rs}");
+        let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
+        assert!(main_rs.contains("pub mod routes;"), "{fw_id}:\n{main_rs}");
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}

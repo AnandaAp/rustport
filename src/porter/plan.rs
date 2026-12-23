@@ -3,6 +3,7 @@
 use crate::frameworks::FrameworkInfo;
 use crate::scanner::ProjectScan;
 
+use super::routes::PageRoute;
 use super::{PortReport, StyleMapping};
 
 pub(super) fn build_porting_plan(
@@ -11,6 +12,7 @@ pub(super) fn build_porting_plan(
     converted_mods: &[String],
     preexisting_mods: &[String],
     styles: &[StyleMapping],
+    routes: &[PageRoute],
     report: &PortReport,
 ) -> String {
     let mut md = String::new();
@@ -51,6 +53,24 @@ pub(super) fn build_porting_plan(
         md.push_str("\n## Skipped With Reason\n");
         for (path, reason) in &report.skipped_with_reason {
             md.push_str(&format!("- `{path}` ({reason})\n"));
+        }
+    }
+
+    if !routes.is_empty() {
+        md.push_str("\n## Routes\n");
+        md.push_str("Detected file-based page routes (starter router stub generated at `src/routes.rs` for Dioxus, Leptos, and Yew):\n\n");
+        md.push_str("| Route | Source Page | Converted Module | Source Framework |\n");
+        md.push_str("| --- | --- | --- | --- |\n");
+        for route in routes {
+            let converted = route
+                .converted_module
+                .as_deref()
+                .map(|m| format!("`{m}`"))
+                .unwrap_or_else(|| "_(manual)_".to_string());
+            md.push_str(&format!(
+                "| `{}` | `{}` | {} | {} |\n",
+                route.route_path, route.source_file, converted, route.source_kind
+            ));
         }
     }
 
