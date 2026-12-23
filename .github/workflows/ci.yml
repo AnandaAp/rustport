@@ -89,7 +89,7 @@ jobs:
 
   test-macos:
     name: Test & Verify (macOS)
-    runs-on: xcode-27
+    runs-on: macos-15
     continue-on-error: ${{ inputs.macos_optional == true }}
     timeout-minutes: 10
 
