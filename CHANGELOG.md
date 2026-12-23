@@ -4,6 +4,15 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-beta01] - 2026-12-23
+
+### Security & SFC Parity
+- **Unified raw HTML sink guardrails across SFCs (`src/sfc_convert.rs`)**: Extended `SECURITY: raw HTML sink (...)` warnings to Svelte `{@html ...}`, Vue `v-html`, and Astro `set:html` across Dioxus, Leptos, and Yew, matching React `dangerouslySetInnerHTML` and HTML parity.
+
+### Quality, MSRV & Verification
+- **MSRV 1.70 & Clippy zero-warning polish (`src/jsx_convert.rs`, `src/completions.rs`, `src/porter/mod.rs`, `src/safety.rs`)**: Replaced Rust 1.82+ `Option::is_none_or` calls with MSRV 1.70-compatible `map_or(true, ...)`, fixed a char-boundary truncation loop in the JSX fuzz test, and resolved all `cargo clippy --all-targets --locked` warnings.
+- **End-to-end CLI & MCP integration tests (`tests/cli_instrumentation.rs`)**: Added `v020_cli_and_mcp_security_and_props_end_to_end` covering `convert-jsx`, `convert-sfc` (Svelte), and MCP `convert_html` for TS props, dynamic attributes, dangerous URL neutralization, raw HTML sinks, and sentinel spoofing.
+
 ## [0.2.0-alpha03] - 2026-12-23
 
 ### Security

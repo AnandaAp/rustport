@@ -306,7 +306,16 @@ fn rewrite_markup(markup: &str, format: SfcFormat) -> String {
         // Svelte / Astro {expr} and block tags {#if} {:else} {/if} {@html}.
         if format != SfcFormat::Vue && chars[pos] == '{' {
             let (expr, next) = capture_braces(&chars, pos);
-            out.push_str(&comment_placeholder("expr", &expr));
+            let trimmed = expr.trim_start();
+            let is_svelte_raw_html = format == SfcFormat::Svelte
+                && trimmed.strip_prefix("@html").is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with(char::is_whitespace)
+                });
+            if is_svelte_raw_html {
+                out.push_str("<!-- SECURITY: raw HTML sink ({@html}) requires sanitization before porting -->");
+            } else {
+                out.push_str(&comment_placeholder("expr", &expr));
+            }
             pos = next;
             continue;
         }
@@ -501,7 +510,14 @@ fn rewrite_tag(chars: &[char], start: usize, format: SfcFormat) -> Option<(Strin
                 }
             }
         }
-        if is_directive_attr(&name, format) {
+        let is_raw_html_directive = (format == SfcFormat::Vue && name.eq_ignore_ascii_case("v-html"))
+            || (format == SfcFormat::Astro && name.eq_ignore_ascii_case("set:html"));
+        if is_raw_html_directive {
+            // Preserve the attribute so html_convert emits the unified
+            // SECURITY: raw HTML sink guardrail across all targets.
+            let clean_name = sanitize_attr_name(&name);
+            kept_attrs.push(format!("{clean_name}=\"\""));
+        } else if is_directive_attr(&name, format) {
             match &value {
                 Some(v) => directives.push(format!("{name}=\"{}\"", placeholder_text(v))),
                 None => directives.push(name.clone()),
@@ -781,6 +797,37 @@ mod tests {
             }
             let out = convert_sfc(&input, format, targets[case % targets.len()], "Fuzz");
             assert!(!out.is_empty(), "empty output for case {case}: {input:?}");
+        }
+    }
+
+    #[test]
+    fn sfc_flags_raw_html_sinks_and_blocks_dangerous_urls() {
+        let vue = r#"<template><div v-html="raw"><a href="javascript:alert(1)">x</a></div></template>"#;
+        let svelte = r#"<div>{@html raw}<a href="javascript:alert(1)">x</a></div>"#;
+        let astro = r#"---
+const raw = "<b>hi</b>";
+---
+<div set:html={raw}><a href="javascript:alert(1)">x</a></div>"#;
+
+        for target in [
+            HtmlTarget::DioxusRsx,
+            HtmlTarget::LeptosView,
+            HtmlTarget::YewHtml,
+        ] {
+            let v_out = convert_sfc(vue, SfcFormat::Vue, target, "VueSec");
+            assert!(v_out.contains("SECURITY: raw HTML sink (v-html)"), "{v_out}");
+            assert!(v_out.contains("SECURITY: blocked dangerous URL scheme (javascript:)"), "{v_out}");
+            assert!(!v_out.contains("alert(1)"), "{v_out}");
+
+            let s_out = convert_sfc(svelte, SfcFormat::Svelte, target, "SvelteSec");
+            assert!(s_out.contains("SECURITY: raw HTML sink ({@html})"), "{s_out}");
+            assert!(s_out.contains("SECURITY: blocked dangerous URL scheme (javascript:)"), "{s_out}");
+            assert!(!s_out.contains("alert(1)"), "{s_out}");
+
+            let a_out = convert_sfc(astro, SfcFormat::Astro, target, "AstroSec");
+            assert!(a_out.contains("SECURITY: raw HTML sink (set:html)"), "{a_out}");
+            assert!(a_out.contains("SECURITY: blocked dangerous URL scheme (javascript:)"), "{a_out}");
+            assert!(!a_out.contains("alert(1)"), "{a_out}");
         }
     }
 }

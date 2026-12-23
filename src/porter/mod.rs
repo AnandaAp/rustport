@@ -678,7 +678,7 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
                 }
             }
         }
-        asset_rewrites.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        asset_rewrites.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
     }
 
     if !opts.copy_assets {

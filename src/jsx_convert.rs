@@ -1479,7 +1479,10 @@ fn map_ts_type_to_rust(ts_type: &str, optional: bool, target: HtmlTarget) -> (St
 }
 
 /// Collect top-level `interface Name { ... }` and `type Name = { ... }` definitions.
-fn collect_ts_prop_types(source: &str) -> Vec<(String, Vec<(String, String, bool)>)> {
+type TsField = (String, String, bool);
+type TsTypeDef = (String, Vec<TsField>);
+
+fn collect_ts_prop_types(source: &str) -> Vec<TsTypeDef> {
     let chars: Vec<char> = source.chars().collect();
     let mut pos = 0usize;
     let mut defs = Vec::new();
@@ -1783,12 +1786,8 @@ fn matches_keyword_at(chars: &[char], pos: usize, kw: &str) -> bool {
         }
     }
     let after = pos + kw_chars.len();
-    if after < chars.len()
-        && (chars[after].is_ascii_alphanumeric() || chars[after] == '_' || chars[after] == '$')
-    {
-        return false;
-    }
-    true
+    !(after < chars.len()
+        && (chars[after].is_ascii_alphanumeric() || chars[after] == '_' || chars[after] == '$'))
 }
 
 fn skip_ws(chars: &[char], mut pos: usize) -> usize {
@@ -1865,7 +1864,7 @@ fn scan_hook_calls(source: &str, name: &str) -> Vec<HookCall> {
         let after = pos + name_chars.len();
         let after_ok = chars
             .get(after)
-            .is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == '_'));
+            .map_or(true, |c| !(c.is_ascii_alphanumeric() || *c == '_'));
         if !before_ok || !after_ok {
             pos += 1;
             continue;
@@ -2227,7 +2226,7 @@ fn extract_use_state_prelude(source: &str, target: HtmlTarget) -> Vec<(usize, St
         let after = pos + "useState".len();
         let after_ok = chars
             .get(after)
-            .is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == '_'));
+            .map_or(true, |c| !(c.is_ascii_alphanumeric() || *c == '_'));
         if !before_ok || !after_ok {
             pos += 1;
             continue;
@@ -2982,12 +2981,11 @@ mod tests {
             match next() % 3 {
                 0 => {
                     // Truncate at a char boundary.
-                    let cut = next() % (input.len() + 1);
-                    while !input.is_char_boundary(cut) && cut > 0 {
-                        input.truncate(cut - 1);
-                        break;
+                    let mut cut = next() % (input.len() + 1);
+                    while cut > 0 && !input.is_char_boundary(cut) {
+                        cut -= 1;
                     }
-                    input.truncate(cut.min(input.len()));
+                    input.truncate(cut);
                 }
                 1 => {
                     // Insert fragments at char boundaries.

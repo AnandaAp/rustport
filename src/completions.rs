@@ -81,7 +81,7 @@ _rustport() {{
 complete -F _rustport rustport
 "#,
         commands = COMMANDS.join(" "),
-        flags = format!("{} {}", FLAGS.join(" "), SHORT_FLAGS.join(" "))
+        flags = format_args!("{} {}", FLAGS.join(" "), SHORT_FLAGS.join(" "))
     )
 }
 

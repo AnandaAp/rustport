@@ -236,8 +236,8 @@ browser XSS patterns:
    neutralizing the emitted attribute value (`"#"` or `""`) and emitting a
    visible `// SECURITY: blocked dangerous URL scheme (...)` comment while
    preserving benign URLs (such as `https://` and `data:image/...`).
-3. **Raw HTML sink guardrails (`src/html_convert.rs`):**
-   Flags `dangerouslySetInnerHTML`, `v-html`, and `set:html` with an
+3. **Raw HTML sink guardrails (`src/html_convert.rs`, `src/sfc_convert.rs`):**
+   Flags `dangerouslySetInnerHTML`, `v-html`, `set:html`, and Svelte `{@html ...}` (beta01 SFC parity) with an
    explicit `// SECURITY: raw HTML sink (...) requires sanitization before porting`
    comment instead of forwarding raw HTML attributes into generated Rust UI.
 4. **Identifier sanitization for `$`-prefixed TS props (`src/jsx_convert.rs`, `src/html_convert.rs`):**
