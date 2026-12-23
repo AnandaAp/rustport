@@ -4,6 +4,25 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-23
+
+Security hardening release:
+
+- Release workflow supply chain: split `publish` into least-privilege
+  `publish-crate` and `publish-mcp` (ordered after `publish-crate`),
+  pin `mcp-publisher` to `v1.8.41` with SHA-256 verification and
+  `--no-same-owner` extraction, and replace `eval exec` in the Zig
+  cross-linker wrapper with bash array forwarding.
+- JSON parser (`src/json.rs`): stream directly over UTF-8 byte slices
+  instead of allocating `Vec<char>`, avoiding ~4x memory amplification
+  on large MCP request lines.
+- Atomic staged overwrites (`src/safety.rs`, `src/porter.rs`): `--force`
+  writes to an exclusive sibling temp file and renames into place,
+  preserving existing hardlinks and keeping original files intact on
+  write errors or `byte_cap_exceeded`.
+- Consistent `--component` validation across CLI and MCP (128-byte cap
+  and control-character rejection).
+
 ## [0.1.4] - 2026-12-23
 
 Plugin MCP auto-registration patch, no code changes since 0.1.3:
