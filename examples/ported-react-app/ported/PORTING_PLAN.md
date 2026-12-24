@@ -6,15 +6,15 @@
 - **Targets:** web-wasm, desktop, mobile, ssr
 
 ## Plus
-- Satu codebase untuk Web (WASM), Desktop, dan Mobile
-- Sintaks RSX & hooks familiar bagi developer React/JS
-- Mendukung auto-convert HTML -> RSX dari rustport
-- Fullstack SSR + server functions tersedia
+- Single codebase for Web (WASM), Desktop, and Mobile
+- RSX syntax and hooks feel familiar to React/JS developers
+- Supports automatic HTML/JSX/SFC -> RSX conversion in rustport
+- Fullstack SSR and server functions available out of the box
 
 ## Minus
-- Ekosistem komponen UI siap pakai belum selengkap React/npm
-- Waktu kompilasi lebih berat dibanding JS/Vite
-- Ukuran bundle WASM lebih besar dari frontend vanilla JS
+- Ready-made UI component ecosystem is smaller than React/npm
+- Compile times are heavier than JS/Vite toolchains
+- WASM bundle size is larger than vanilla JS frontends
 
 ## Converted HTML/JSX/SFC Modules
 - `src/converted/index.rs`

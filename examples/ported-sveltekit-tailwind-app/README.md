@@ -19,9 +19,11 @@ rustport port --source examples/ported-sveltekit-tailwind-app/source \
 ```
 
 Highlights of what `rustport` generated:
-- **SFC semantic parity**: Svelte 5 `$state`, `$derived`, `{#if}`/`{:else}`,
+- **SFC semantic lowering**: Svelte 5 `$state`, `{#if}`/`{:else}`,
   `{#each}`, `on:click`, and `class:active` lowered into Leptos `view!`
-  signals and memos in `ported/src/converted/`.
+  signals and control-flow components in `ported/src/converted/`, with
+  explicit `// TODO` markers for `$derived` memos, complex initializers,
+  and `.get()` signal reads that require manual completion.
 - **CSS & Tailwind v4 wiring**: `src/app.css` is wired into
   `ported/index.html` (`<link data-trunk rel="css" href="assets/src/app.css" />`)
   and flagged `[Tailwind entry]` in `PORTING_PLAN.md`, while

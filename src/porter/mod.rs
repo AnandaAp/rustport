@@ -631,14 +631,7 @@ pub fn run_port_with_only(
         return Ok(report);
     }
 
-    // 2. Write Cargo.toml (src/main.rs and index.html are written after asset copying so stylesheets can be wired).
-    write_guarded(
-        &out_root,
-        Path::new("Cargo.toml"),
-        fw.cargo_toml(&pkg_name).as_bytes(),
-        &opts.limits,
-        &mut report,
-    )?;
+    // Cargo.toml, src/main.rs, and index.html are written after asset/route extraction so router deps and stylesheets stay in sync.
 
     // 3. Asset pipeline: copy CSS + static assets (referenced ones and
     // unreferenced public assets alike) under assets/ with relative
@@ -879,6 +872,14 @@ pub fn run_port_with_only(
     if tauri_ipc_stub.is_some() {
         main_mod_list.push("commands".to_string());
     }
+    write_guarded(
+        &out_root,
+        Path::new("Cargo.toml"),
+        crate::templates::cargo_toml_with_routes(fw.id, &pkg_name, router_stub.is_some())
+            .as_bytes(),
+        &opts.limits,
+        &mut report,
+    )?;
     let wired_styles = select_wired_stylesheets(&styles);
     write_guarded(
         &out_root,

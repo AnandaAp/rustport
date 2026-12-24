@@ -9,7 +9,7 @@ pub fn Page2() -> impl IntoView {
     // TODO port Svelte $state initializer for items: ["ORD-101", "ORD-102", "ORD-103"]
     let (items, set_items) = signal(());
     view! {
-        // rustport-sfc: <script> skipped (139 chars) - port manually
+        // rustport-sfc: <script> skipped (143 chars) - port manually
         <main class=move || if active_orders > 0 { "dashboard-shell active" } else { "dashboard-shell" }>
             <header>
                 <img src="assets/public/badge.svg" alt="Ops Dashboard" />

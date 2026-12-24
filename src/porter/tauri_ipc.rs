@@ -2,6 +2,7 @@
 //! and starter `#[tauri::command]` + `invoke_handler` scaffold generation (`src/commands.rs`).
 
 use std::fs;
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
 
@@ -55,7 +56,7 @@ struct IpcAcc {
     saw_renderer_invoke: bool,
     saw_renderer_send: bool,
     source_files: Vec<String>,
-    extra_sources: usize,
+    extra_source_files: HashSet<String>,
 }
 
 /// Extract Electron IPC channels (`ipcMain.handle/handleOnce/on`,
@@ -148,7 +149,7 @@ where
                     if entry.source_files.len() < MAX_SOURCES_PER_CMD {
                         entry.source_files.push(clean_rel.clone());
                     } else {
-                        entry.extra_sources += 1;
+                        entry.extra_source_files.insert(clean_rel.clone());
                     }
                 }
             } else if acc.len() < MAX_IPC_COMMANDS {
@@ -159,7 +160,7 @@ where
                     saw_renderer_invoke: kind == IpcKind::RendererInvoke,
                     saw_renderer_send: kind == IpcKind::RendererSend,
                     source_files: vec![clean_rel.clone()],
-                    extra_sources: 0,
+                    extra_source_files: HashSet::new(),
                 });
             }
         }
@@ -199,12 +200,16 @@ where
             entry.saw_main_event,
             entry.saw_renderer_send,
         ) {
-            (true, true, _, _) => "handle + invoke",
-            (_, _, true, true) if !saw_rpc => "on + send (event)",
-            (true, false, _, _) => "ipcMain.handle",
-            (false, true, _, _) => "ipcRenderer.invoke",
+            (true, true, false, false) => "handle + invoke",
+            (true, true, _, _) => "handle + invoke (rpc + event)",
+            (true, false, false, false) => "ipcMain.handle",
+            (true, false, _, _) => "ipcMain.handle + event",
+            (false, true, false, false) => "ipcRenderer.invoke",
+            (false, true, _, _) => "ipcRenderer.invoke + event",
+            (false, false, true, true) => "on + send (event)",
             (false, false, true, false) => "ipcMain.on (event)",
             (false, false, false, true) => "ipcRenderer.send (event)",
+            _ if saw_rpc && saw_event => "ipc (rpc + event)",
             _ if saw_event => "ipc (event)",
             _ => "ipc",
         };
@@ -213,7 +218,7 @@ where
             command_name: cmd_name,
             direction,
             source_files: entry.source_files,
-            extra_sources: entry.extra_sources,
+            extra_sources: entry.extra_source_files.len(),
         });
     }
 
@@ -245,7 +250,7 @@ fn strip_js_comments_line(line: &str, in_block_comment: &mut bool) -> String {
             out.push(ch);
             if escaped {
                 escaped = false;
-            } else if ch == '\\' && q != b'`' {
+            } else if ch == '\\' {
                 escaped = true;
             } else if ch as u32 == q as u32 {
                 in_quote = None;
@@ -284,14 +289,23 @@ fn skip_optional_ts_generic(s: &str) -> &str {
     let limit = bytes.len().min(MAX_GENERIC_SKIP_BYTES);
     let mut depth: i32 = 0;
     let mut in_quote: Option<u8> = None;
+    let mut escaped = false;
     let mut i = 0;
     while i < limit {
         let b = bytes[i];
         if let Some(q) = in_quote {
-            if b == q {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
                 in_quote = None;
             }
             i += 1;
+            continue;
+        }
+        if b == b'=' && i + 1 < limit && bytes[i + 1] == b'>' {
+            i += 2;
             continue;
         }
         match b {
@@ -330,7 +344,7 @@ fn extract_ipc_from_source(source: &str) -> Vec<(String, IpcKind)> {
             if let Some(q) = in_quote {
                 if escaped {
                     escaped = false;
-                } else if b == b'\\' && q != b'`' {
+                } else if b == b'\\' {
                     escaped = true;
                 } else if b == q {
                     in_quote = None;
@@ -534,6 +548,32 @@ mod tests {
         let stub = render_tauri_ipc_stub(&cmds).unwrap();
         assert!(stub.contains("pub async fn invoke_handler_2("), "{stub}");
         assert!(!stub.contains("pub async fn __cmd__foo("), "{stub}");
+
+        // Arrow generic, escaped quote in generic, template literal backslash escape,
+        // mixed RPC+event direction, and deduped overflow file count.
+        let edge_src = r#"const s = `foo \` // not a comment`; ipcRenderer.invoke<() => void>('arrow:cb');
+ipcRenderer.invoke<"a\"b">('quoted:gen');
+ipcMain.handle('mixed:ch', () => {});
+ipcRenderer.send('mixed:ch');
+"#;
+        let edge_pairs = extract_ipc_from_source(edge_src);
+        assert!(edge_pairs.iter().any(|(c, _)| c == "arrow:cb"), "{edge_pairs:?}");
+        assert!(edge_pairs.iter().any(|(c, _)| c == "quoted:gen"), "{edge_pairs:?}");
+
+        // Calling shared:ping 5 times from caller_11.js must NOT inflate extra_sources beyond 4.
+        fs::write(
+            dir.join("caller_11.js"),
+            "ipcRenderer.invoke('shared:ping');
+ipcRenderer.invoke('shared:ping');
+ipcRenderer.invoke('shared:ping');
+",
+        )
+        .unwrap();
+        let scan2 = scan_project(&dir, &SafetyLimits::default()).unwrap();
+        let (cmds2, _) = extract_tauri_ipc_commands(&scan2, 1024 * 1024, |_| true);
+        let ping2 = cmds2.iter().find(|c| c.channel == "shared:ping").unwrap();
+        assert_eq!(ping2.extra_sources, 4);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

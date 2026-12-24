@@ -457,9 +457,10 @@ fn cmd_port(args: &[String]) -> ExitCode {
             }
             let offer_assets = copy_assets_cli.is_none() && !files_only;
             let offer_preview = !limits.dry_run;
+            let default_preview = offer_preview || limits.dry_run;
             match frameworks::prompt_interactive_wizard(
                 copy_assets,
-                limits.dry_run,
+                default_preview,
                 offer_assets,
                 offer_preview,
             ) {

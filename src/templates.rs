@@ -3,37 +3,68 @@
 use crate::safety;
 
 pub fn cargo_toml(framework_id: &str, package_name: &str) -> String {
+    cargo_toml_with_routes(framework_id, package_name, false)
+}
+
+pub fn cargo_toml_with_routes(
+    framework_id: &str,
+    package_name: &str,
+    has_routes: bool,
+) -> String {
     match framework_id {
-        "dioxus" => format!(
-            r#"[package]
+        "dioxus" => {
+            let features = if has_routes {
+                r#"["web", "router"]"#
+            } else {
+                r#"["web"]"#
+            };
+            format!(
+                r#"[package]
 name = "{package_name}"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-dioxus = {{ version = "0.6", features = ["web"] }}
+dioxus = {{ version = "0.6", features = {features} }}
 "#
-        ),
-        "leptos" => format!(
-            r#"[package]
+            )
+        }
+        "leptos" => {
+            let router = if has_routes {
+                r#"leptos_router = "0.7"
+"#
+            } else {
+                ""
+            };
+            format!(
+                r#"[package]
 name = "{package_name}"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
 leptos = {{ version = "0.7", features = ["csr"] }}
+{router}"#
+            )
+        }
+        "yew" => {
+            let router = if has_routes {
+                r#"yew-router = "0.18"
 "#
-        ),
-        "yew" => format!(
-            r#"[package]
+            } else {
+                ""
+            };
+            format!(
+                r#"[package]
 name = "{package_name}"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
 yew = {{ version = "0.21", features = ["csr"] }}
-"#
-        ),
+{router}"#
+            )
+        }
         "egui" => format!(
             r#"[package]
 name = "{package_name}"

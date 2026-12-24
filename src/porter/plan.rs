@@ -70,13 +70,13 @@ pub(super) fn build_porting_plan(
             let converted = route
                 .converted_module
                 .as_deref()
-                .map(|m| format!("`{m}`"))
+                .map(|m| format!("`{}`", escape_md_cell(m)))
                 .unwrap_or_else(|| "_(manual)_".to_string());
             md.push_str(&format!(
                 "| `{}` | `{}` | {} | {} |\n",
                 escape_md_cell(&route.route_path),
                 escape_md_cell(&route.source_file),
-                escape_md_cell(&converted),
+                converted,
                 route.source_kind
             ));
         }

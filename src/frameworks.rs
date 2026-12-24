@@ -299,11 +299,21 @@ fn parse_yes_no(raw: &str, default: bool) -> Result<bool, String> {
     }
 }
 
+const MAX_PROMPT_LINE_BYTES: usize = 1024;
+
 fn read_bounded_line<R: BufRead>(reader: &mut R) -> Result<String, String> {
     let mut buf = Vec::new();
-    std::io::Read::take(reader, 1024)
+    let n = std::io::Read::take(reader, MAX_PROMPT_LINE_BYTES as u64)
         .read_until(b'\n', &mut buf)
         .map_err(|e| format!("failed to read selection: {e}"))?;
+    if n == 0 {
+        return Err("unexpected EOF on stdin".to_string());
+    }
+    if buf.len() == MAX_PROMPT_LINE_BYTES && !buf.ends_with(b"\n") {
+        return Err(format!(
+            "input line exceeds {MAX_PROMPT_LINE_BYTES}-byte limit"
+        ));
+    }
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
@@ -336,10 +346,15 @@ fn run_interactive_wizard_io<R: BufRead, W: Write>(
     };
 
     let dry_run_preview = if offer_dry_run {
-        let _ = writer.write_all(b"Run dry-run preview before writing files? [Y/n]: ");
+        let prompt = if default_dry_run {
+            "Run dry-run preview before writing files? [Y/n]: "
+        } else {
+            "Run dry-run preview before writing files? [y/N]: "
+        };
+        let _ = writer.write_all(prompt.as_bytes());
         writer.flush().map_err(|e| e.to_string())?;
         let line = read_bounded_line(reader)?;
-        parse_yes_no(&line, true)?
+        parse_yes_no(&line, default_dry_run)?
     } else {
         default_dry_run
     };
@@ -351,6 +366,16 @@ fn run_interactive_wizard_io<R: BufRead, W: Write>(
     })
 }
 
+fn run_confirm_write_io<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+) -> Result<bool, String> {
+    let _ = writer.write_all(b"Proceed to write files now? [y/N]: ");
+    writer.flush().map_err(|e| e.to_string())?;
+    let line = read_bounded_line(reader)?;
+    parse_yes_no(&line, false)
+}
+
 /// Interactive framework picker for human terminal sessions.
 /// Returns `Err` if stdin is not a TTY (agent-safety: never hang waiting for input).
 pub fn prompt_interactive() -> Result<&'static FrameworkInfo, String> {
@@ -360,6 +385,7 @@ pub fn prompt_interactive() -> Result<&'static FrameworkInfo, String> {
 
 /// Enhanced interactive CLI wizard for human terminal sessions: selects target
 /// framework, optionally confirms `copy_assets`, and offers a dry-run preview.
+/// Prompts are written to stderr so redirected stdout never hides interactive prompts.
 /// Strictly fails fast with `Err` on non-TTY stdin (agent-safety: never hangs).
 pub fn prompt_interactive_wizard(
     default_copy_assets: bool,
@@ -375,10 +401,10 @@ pub fn prompt_interactive_wizard(
     }
     let stdin = io::stdin();
     let mut reader = stdin.lock();
-    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
     run_interactive_wizard_io(
         &mut reader,
-        &mut stdout,
+        &mut stderr,
         default_copy_assets,
         default_dry_run,
         offer_copy_assets,
@@ -387,18 +413,15 @@ pub fn prompt_interactive_wizard(
 }
 
 /// Prompt the user on a TTY to confirm writing files after an interactive dry-run preview.
-/// Returns `Ok(false)` by default on empty input; returns `Err` on non-TTY stdin.
+/// Returns `Ok(false)` by default on empty input; returns `Err` on non-TTY stdin or EOF.
 pub fn prompt_confirm_write() -> Result<bool, String> {
     if !io::stdin().is_terminal() {
         return Err("non-interactive stdin detected: cannot confirm write".to_string());
     }
     let stdin = io::stdin();
     let mut reader = stdin.lock();
-    let mut stdout = io::stdout().lock();
-    let _ = stdout.write_all(b"Proceed to write files now? [y/N]: ");
-    stdout.flush().map_err(|e| e.to_string())?;
-    let line = read_bounded_line(&mut reader)?;
-    parse_yes_no(&line, false)
+    let mut stderr = io::stderr().lock();
+    run_confirm_write_io(&mut reader, &mut stderr)
 }
 
 #[cfg(test)]
@@ -427,7 +450,7 @@ mod tests {
         let input = b"axum\ny\n\n";
         let mut reader = io::Cursor::new(&input[..]);
         let mut out = Vec::new();
-        let choice = run_interactive_wizard_io(&mut reader, &mut out, false, false, true, true)
+        let choice = run_interactive_wizard_io(&mut reader, &mut out, false, true, true, true)
             .expect("wizard should succeed");
         assert_eq!(choice.framework.id, "axum");
         assert!(choice.copy_assets);
@@ -436,7 +459,7 @@ mod tests {
         let input2 = b"1\nn\nn\n";
         let mut reader2 = io::Cursor::new(&input2[..]);
         let mut out2 = Vec::new();
-        let choice2 = run_interactive_wizard_io(&mut reader2, &mut out2, true, false, true, true)
+        let choice2 = run_interactive_wizard_io(&mut reader2, &mut out2, true, true, true, true)
             .expect("wizard should succeed");
         assert_eq!(choice2.framework.id, FRAMEWORKS[0].id);
         assert!(!choice2.copy_assets);
@@ -445,6 +468,32 @@ mod tests {
         let bad_yes_no = b"axum\nmaybe\n";
         let mut reader3 = io::Cursor::new(&bad_yes_no[..]);
         let mut out3 = Vec::new();
-        assert!(run_interactive_wizard_io(&mut reader3, &mut out3, false, false, true, true).is_err());
+        assert!(run_interactive_wizard_io(&mut reader3, &mut out3, false, true, true, true).is_err());
+    }
+
+    #[test]
+    fn interactive_wizard_rejects_eof_oversize_and_handles_confirm_write() {
+        // EOF on second prompt must error rather than silently accepting default=true.
+        let eof_after_fw = b"axum\n";
+        let mut r_eof = io::Cursor::new(&eof_after_fw[..]);
+        let mut out = Vec::new();
+        let err = run_interactive_wizard_io(&mut r_eof, &mut out, true, true, true, true)
+            .expect_err("EOF must abort wizard");
+        assert!(err.contains("EOF"), "{err}");
+
+        // Oversized line (>1024 bytes without newline) must error instead of leaking tail.
+        let mut big = vec![b'1'; MAX_PROMPT_LINE_BYTES];
+        big.extend_from_slice(b"y\n");
+        let mut r_big = io::Cursor::new(big);
+        let err_big = read_bounded_line(&mut r_big).expect_err("oversize line must fail");
+        assert!(err_big.contains("1024-byte"), "{err_big}");
+
+        // Confirm-write defaults to false on empty Enter, true on 'y', and errors on EOF.
+        let mut r_enter = io::Cursor::new(&b"\n"[..]);
+        assert!(!run_confirm_write_io(&mut r_enter, &mut out).unwrap());
+        let mut r_yes = io::Cursor::new(&b"y\n"[..]);
+        assert!(run_confirm_write_io(&mut r_yes, &mut out).unwrap());
+        let mut r_empty = io::Cursor::new(&b""[..]);
+        assert!(run_confirm_write_io(&mut r_empty, &mut out).is_err());
     }
 }

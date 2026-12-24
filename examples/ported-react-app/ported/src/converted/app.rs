@@ -18,7 +18,7 @@ pub fn App() -> Element {
             label {
                 input {
                     r#type: "checkbox",
-                    checked: "{{rustport: done}}",
+                    checked: done,
                     onchange: move |_| { /* TODO port handler: () => setDone(!done) */ },
                 }
                 "Ship the port"

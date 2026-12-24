@@ -5,3 +5,4 @@ edition = "2021"
 
 [dependencies]
 leptos = { version = "0.7", features = ["csr"] }
+leptos_router = "0.7"
