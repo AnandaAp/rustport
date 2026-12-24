@@ -512,13 +512,14 @@ pub(crate) fn strip_line_comment(line: &str) -> &str {
     line
 }
 
+/// Nesting cap for template-literal `${...}` tracking in best-effort route extraction.
+const MAX_TPL_DEPTH: usize = 256;
+
 /// Strip `//` line comments and multi-line/inline `/* ... */` block comments
 /// while preserving single-line string/template literals and tracking multi-line
 /// backtick strings (`in_backtick`) across lines. Set `backtick_escapes = true`
 /// for JS/TS template literals (where `` \` `` is escaped and `${...}` interpolations
 /// resume code scanning via `tpl_expr_stack`) and `false` for Go raw strings.
-const MAX_TPL_DEPTH: usize = 256;
-
 pub(crate) fn strip_c_comments_line(
     line: &str,
     in_block_comment: &mut bool,
@@ -551,6 +552,8 @@ pub(crate) fn strip_c_comments_line(
             } else if ch == '\\' && backtick_escapes {
                 escaped = true;
             } else if backtick_escapes && ch == '$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                // Intentional best-effort cap: beyond MAX_TPL_DEPTH we stop pushing
+                // frames to prevent unbounded stack growth on adversarial input.
                 if tpl_expr_stack.len() < MAX_TPL_DEPTH {
                     tpl_expr_stack.push(0);
                 }
@@ -1627,13 +1630,18 @@ more`; app.get('/real-after-tail', h);
         assert_eq!(tail_routes.len(), 1, "{tail_routes:?}");
         assert_eq!(tail_routes[0].raw_path, "/real-after-tail");
 
-        // Deeply nested `${` must respect MAX_TPL_DEPTH without unbounded stack growth.
+        // Deeply nested `${` must respect MAX_TPL_DEPTH on both inline and continuation paths.
         let deep = format!("const s = {}", "`${".repeat(MAX_TPL_DEPTH + 40));
         let mut bc_d = false;
         let mut bt_d = false;
         let mut stack_d = Vec::new();
         let _ = strip_c_comments_line(&deep, &mut bc_d, &mut bt_d, &mut stack_d, true);
-        assert!(stack_d.len() <= MAX_TPL_DEPTH, "stack len {}", stack_d.len());
+        assert_eq!(stack_d.len(), MAX_TPL_DEPTH);
+
+        let mut bt_cont = true;
+        let _ = strip_c_comments_line("${", &mut bc_d, &mut bt_cont, &mut stack_d, true);
+        assert_eq!(stack_d.len(), MAX_TPL_DEPTH);
+        assert!(!bt_cont);
 
         // Multi-line Go raw string: opening-line fake route ignored, and `\`` closes raw string (Go has no escapes in backticks).
         let ml_go = "const sql = `r.GET(\"/fake-go-open\", h)\n/* comment\nr.GET(\"/fake-raw\", h)\n\\`\nr.GET(\"/real-after-raw\", h)\n";
