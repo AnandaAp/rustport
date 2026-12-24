@@ -21,9 +21,13 @@
 //! ```
 //!
 //! Or drive it from a coding agent over MCP: `rustport mcp` exposes `scan`,
-//! `frameworks`, `doctor`, `convert_html`, `convert_jsx`, `convert_sfc`, and
-//! `port` as native JSON-RPC 2.0 tools, with real writes gated behind
-//! `dry_run: false` and `confirm: true`.
+//! `frameworks`, `doctor`, `convert_html`, `convert_jsx`, `convert_sfc`,
+//! `port` (with selective `--only`/`--file` globs), `status`, and `update` as
+//! native JSON-RPC 2.0 tools, plus `prompts/list` & `prompts/get` workflows
+//! (`port-project`, `continue-port`), with real writes gated behind
+//! `dry_run: false` and `confirm: true`. Human terminal output adapts to
+//! `IsTerminal`, `NO_COLOR`, and `TERM=dumb` (grouped trees, exit-2 hints,
+//! TTY-only progress; zero ANSI codes on pipes or `--json`).
 //!
 //! ## Why `rustport`?
 //!

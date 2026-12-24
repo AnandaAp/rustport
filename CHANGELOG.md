@@ -4,6 +4,11 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2-rc.3] - 2026-12-24 (Pre-release)
+
+### Changed
+- **Documentation & example parity (`README.md`, `src/lib.rs`, `examples/ported-sveltekit-tailwind-app/`)**: Synced `README.md` and crate-root rustdoc with all `v0.2.2` features (`status`, `update`/`/update`, selective `--only`/`--file`, MCP `prompts`, adaptive CLI UI `NO_COLOR`/tree/hints) and updated the committed SvelteKit example `page_2.rs` with merged static + conditional `class`.
+
 ## [0.2.2-rc.2] - 2026-12-24 (Pre-release)
 
 ### Fixed

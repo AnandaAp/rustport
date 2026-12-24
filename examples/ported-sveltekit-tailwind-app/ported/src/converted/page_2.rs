@@ -10,7 +10,7 @@ pub fn Page2() -> impl IntoView {
     let (items, set_items) = signal(());
     view! {
         // rustport-sfc: <script> skipped (139 chars) - port manually
-        <main class="dashboard-shell" class=move || if active_orders > 0 { "active" } else { "" }>
+        <main class=move || if active_orders > 0 { "dashboard-shell active" } else { "dashboard-shell" }>
             <header>
                 <img src="assets/public/badge.svg" alt="Ops Dashboard" />
                 <h1>

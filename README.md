@@ -119,7 +119,7 @@ Commands enforce the following filesystem and CLI guardrails (see [AGENTS.md](./
 - **Bounded limits:** `--max-files` (default `5000`) and `--max-bytes` (default `256 MiB`, cumulative across converted HTML/JSX/SFC sources and copied assets). `convert-html`/`convert-jsx`/`convert-sfc` input is capped at 8 MiB.
 - **Portable generated names:** asset/module filenames are sanitized for every OS (Windows reserved names like `CON.png`, invalid characters, trailing dots/spaces, length caps) and case-insensitive collisions (`Logo.png` vs `logo.PNG` on NTFS/APFS) are deduped deterministically. Windows drive/UNC/backslash traversal and case-insensitive source/output overlap are refused on any host OS.
 - **Deterministic exit codes:** `0` = success, `1` = runtime error, `2` = usage or safety violation.
-- **Machine-readable output:** `--json` supported on `frameworks`, `scan`, `port`, and `doctor`. Port JSON reports `truncated` and `skipped_with_reason`; no scanned file is dropped silently.
+- **Machine-readable output & adaptive human UI:** `--json` supported on `frameworks`, `scan`, `port`, `status`, `update`, and `doctor`. Human terminal output adapts to `IsTerminal`, `NO_COLOR`, and `TERM=dumb` (grouped ASCII tree for `scan` & `port --dry-run`, actionable `hint:` lines on exit code `2`, TTY-only `stderr` progress; zero ANSI codes on pipes or `--json`). Port JSON reports `truncated` and `skipped_with_reason`; no scanned file is dropped silently.
 
 ---
 
@@ -237,6 +237,13 @@ rustport port --source ./my-app --output ./my-app-rust \
 rustport port --source ./my-app --output ./my-app-rs \
   --framework dioxus --files-only --json
 
+# Selective porting in small batches (non-matching UI files recorded as filtered_by_only)
+rustport port --source ./my-app --output ./my-app-rust \
+  --framework dioxus --only "src/pages/**/*.tsx" --dry-run
+
+# Inspect read-only progress and next batch suggestions from PORTING_STATE.json
+rustport status --output ./my-app-rust --limit 10 --json
+
 # Resume a previous port: leave converted modules untouched, retry skipped
 # files under current limits, pick up new sources
 rustport port --source ./my-app --output ./my-app-rust \
@@ -256,20 +263,24 @@ Unknown keys warn in scan/port output, malformed config exits `2`, and excluded 
 
 > Note: `--files-only` cannot be combined with `--copy-assets` or `--resume`. For HTML-convertible frameworks (`dioxus`, `leptos`, `yew`) with `.html`/`.jsx`/`.tsx`/`.vue`/`.svelte`/`.astro` files, it writes each converted `<page>.rs` directly into `--output`. For non-HTML frameworks (or when no convertible files exist), it writes `<pkg_name>.rs` from the framework template.
 
-### 5. Self-check and shell completions
+### 5. Self-check, update checks, and shell completions
 
 ```bash
 rustport doctor            # version, framework catalog, live guardrail checks
 rustport doctor --json
+rustport update --json     # offline-safe SemVer check (--latest / --release-json - / /update)
 rustport completions bash  # also: zsh, fish, powershell
 ```
 
 ### 6. MCP server mode (for coding agents)
 
 `rustport mcp` runs a Model Context Protocol server over stdio (JSON-RPC 2.0,
-zero dependencies), exposing `scan`, `frameworks`, `doctor`, `convert_html`,
-`convert_jsx`, `convert_sfc`, and `port` as native tools. `port` is dry-run by
-default; a real write requires `dry_run: false` together with `confirm: true`.
+zero dependencies), exposing 9 native tools (`scan`, `frameworks`, `doctor`,
+`convert_html`, `convert_jsx`, `convert_sfc`, `port` with `only`/`file`,
+`status`, and `update`) plus built-in MCP `prompts` (`prompts/list`,
+`prompts/get` with `port-project` and `continue-port` workflows). `port` is
+dry-run by default; a real write requires `dry_run: false` together with
+`confirm: true`.
 
 MCP registry name: mcp-name: io.github.AnandaAp/rustport
 
