@@ -3,9 +3,11 @@
 use crate::frameworks::FrameworkInfo;
 use crate::scanner::ProjectScan;
 
+use super::backend_routes::BackendRoute;
 use super::routes::PageRoute;
 use super::{PortReport, StyleMapping};
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_porting_plan(
     scan: &ProjectScan,
     fw: &FrameworkInfo,
@@ -13,6 +15,7 @@ pub(super) fn build_porting_plan(
     preexisting_mods: &[String],
     styles: &[StyleMapping],
     routes: &[PageRoute],
+    backend_routes: &[BackendRoute],
     report: &PortReport,
 ) -> String {
     let mut md = String::new();
@@ -72,6 +75,23 @@ pub(super) fn build_porting_plan(
                 escape_md_cell(&route.route_path),
                 escape_md_cell(&route.source_file),
                 escape_md_cell(&converted),
+                route.source_kind
+            ));
+        }
+    }
+
+    if !backend_routes.is_empty() {
+        md.push_str("\n## Backend Routes\n");
+        md.push_str("Detected backend HTTP endpoints (starter Axum router stub generated at `src/routes.rs`):\n\n");
+        md.push_str("| Method | Axum Path | Handler | Source File | Source Framework |\n");
+        md.push_str("| --- | --- | --- | --- | --- |\n");
+        for route in backend_routes {
+            md.push_str(&format!(
+                "| `{}` | `{}` | `{}` | `{}` | {} |\n",
+                route.method,
+                escape_md_cell(&route.axum_path),
+                escape_md_cell(&route.handler_name),
+                escape_md_cell(&route.source_file),
                 route.source_kind
             ));
         }

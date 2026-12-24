@@ -1,6 +1,7 @@
 //! Agent-safe project scaffolder and porting orchestrator.
 
 mod assets;
+mod backend_routes;
 mod manifest;
 mod plan;
 mod routes;
@@ -817,7 +818,16 @@ pub fn run_port_with_only(
     }
 
     let page_routes = routes::extract_page_routes(&scan, &module_sources);
-    let router_stub = routes::render_router_stub(fw.id, &page_routes);
+    let backend_routes = if fw.id == "axum" {
+        backend_routes::extract_backend_routes(&scan, opts.limits.max_bytes)
+    } else {
+        Vec::new()
+    };
+    let router_stub = if fw.id == "axum" {
+        backend_routes::render_axum_router_stub(&backend_routes)
+    } else {
+        routes::render_router_stub(fw.id, &page_routes)
+    };
     if let Some(ref stub) = router_stub {
         write_guarded(
             &out_root,
@@ -893,6 +903,7 @@ pub fn run_port_with_only(
         &preexisting_mods,
         &styles,
         &page_routes,
+        &backend_routes,
         &report,
     );
     write_guarded(

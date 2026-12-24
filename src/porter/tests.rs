@@ -1073,3 +1073,113 @@ fn selective_port_with_only_filters_accounts_resumes_and_blocks_hostile_patterns
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn axum_port_extracts_backend_routes_into_router_and_plan() {
+    let base = test_dir("axum_backend_routes");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(src.join("app/api/orders/[orderId]")).unwrap();
+    fs::write(
+        src.join("server.js"),
+        "const app = express();\napp.get('/health', health);\napp.post('/users/:id', updateUser);\napp.get('/users/:id', getUser);\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("api.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.delete('/items/{item_id}')\nasync def del_item(item_id: int):\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("flask_app.py"),
+        "from flask import Flask\napp = Flask(__name__)\n@app.route('/legacy/<int:num>', methods=['GET', 'PUT'])\ndef legacy(num):\n    return str(num)\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("main.go"),
+        "package main\nfunc main() {\n    r.PATCH(\"/go/widgets/:slug\", patchWidget)\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("app/api/orders/[orderId]/route.ts"),
+        "export async function GET() { return Response.json({}); }\nexport async function POST() { return Response.json({}); }\n",
+    )
+    .unwrap();
+
+    let fw = frameworks::find("axum").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert!(
+        report.written_files.iter().any(|f| f == "src/routes.rs"),
+        "{:?}",
+        report.written_files
+    );
+
+    let routes_rs = fs::read_to_string(out.join("src/routes.rs")).unwrap();
+    assert!(routes_rs.contains("pub fn api_router() -> Router"), "{routes_rs}");
+    assert!(routes_rs.contains(".route(\"/health\", get("), "{routes_rs}");
+    // Same path `/users/{id}` must chain `.post(...)` on a single `.route(...)` call.
+    assert!(
+        routes_rs.contains(".route(\"/users/{id}\", get(get_users_id).post(post_users_id))"),
+        "{routes_rs}"
+    );
+    assert!(routes_rs.contains(".route(\"/items/{item_id}\", delete("), "{routes_rs}");
+    assert!(routes_rs.contains(".route(\"/legacy/{num}\", get("), "{routes_rs}");
+    assert!(routes_rs.contains(".route(\"/go/widgets/{slug}\", patch("), "{routes_rs}");
+    assert!(
+        routes_rs.contains(".route(\"/api/orders/{order_id}\", get("),
+        "{routes_rs}"
+    );
+
+    let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
+    assert!(main_rs.contains("pub mod routes;"), "{main_rs}");
+    assert!(main_rs.contains("let app = routes::api_router();"), "{main_rs}");
+
+    let plan_md = fs::read_to_string(out.join("PORTING_PLAN.md")).unwrap();
+    assert!(plan_md.contains("## Backend Routes"), "{plan_md}");
+    assert!(plan_md.contains("`/users/{id}`"), "{plan_md}");
+    assert!(plan_md.contains("Express"), "{plan_md}");
+    assert!(plan_md.contains("FastAPI"), "{plan_md}");
+    assert!(plan_md.contains("Flask"), "{plan_md}");
+    assert!(plan_md.contains("Go"), "{plan_md}");
+    assert!(plan_md.contains("Next.js API"), "{plan_md}");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn axum_port_without_routes_keeps_default_root_main_rs() {
+    let base = test_dir("axum_no_routes");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("helper.js"), "export function add(a, b) { return a + b; }\n").unwrap();
+
+    let fw = frameworks::find("axum").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert!(!report.written_files.iter().any(|f| f == "src/routes.rs"));
+    let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
+    assert!(!main_rs.contains("pub mod routes;"), "{main_rs}");
+    assert!(main_rs.contains("Router::new().route(\"/\", get(root))"), "{main_rs}");
+    let _ = fs::remove_dir_all(&base);
+}
