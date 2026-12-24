@@ -2,7 +2,7 @@
 
 Every JSON object `rustport` emits carries `"schema_version": 1` as its
 first key: `scan --json`, `port --json`, `doctor --json`,
-`frameworks --json`, `PORTING_MANIFEST.json`, `PORTING_STATE.json`, and MCP
+`frameworks --json`, `setup --json`, `PORTING_MANIFEST.json`, `PORTING_STATE.json`, and MCP
 `structuredContent` (the parsed form of the same JSON text). Agents can
 pin to this version: within `schema_version: 1`, fields are only added,
 never removed, renamed, or retyped; a breaking change bumps the version.
@@ -157,6 +157,20 @@ Std-only, offline-safe version check and SemVer 2.0.0 comparator (`rustport upda
   ]
 }
 ```
+
+## `setup --json`
+
+Non-destructive standalone MCP config snippet generator (`rustport setup [--agent <claude|gemini|codex|opencode|generic|all>] [--dry-run] [--force] [--no-prompt] [--json]`). Never modifies existing user agent configuration files directly.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | number | Always `1`. |
+| `tool` | string | Always `"rustport"`. |
+| `command` | string | Always `"setup"`. |
+| `config_dir` | string | Target per-user `rustport` config directory (`/` separators). |
+| `marker_path` | string | Path to the one-time `onboarding_seen` marker file. |
+| `dry_run` | boolean | True when no directories or snippet files were written. |
+| `items` | object[] | `{agent, label, snippet_path, target_hint, action, snippet}` per selected target (`action` is `"would_write"`, `"written"`, or `"skip_exists"`). |
 
 ## MCP structuredContent
 

@@ -121,7 +121,7 @@ Commands enforce the following filesystem and CLI guardrails (see [AGENTS.md](./
 - **Bounded limits:** `--max-files` (default `5000`) and `--max-bytes` (default `256 MiB`, cumulative across converted HTML/JSX/SFC sources and copied assets). `convert-html`/`convert-jsx`/`convert-sfc` input is capped at 8 MiB.
 - **Portable generated names:** asset/module filenames are sanitized for every OS (Windows reserved names like `CON.png`, invalid characters, trailing dots/spaces, length caps) and case-insensitive collisions (`Logo.png` vs `logo.PNG` on NTFS/APFS) are deduped deterministically. Windows drive/UNC/backslash traversal and case-insensitive source/output overlap are refused on any host OS.
 - **Deterministic exit codes:** `0` = success, `1` = runtime error, `2` = usage or safety violation.
-- **Machine-readable output & adaptive human UI:** `--json` supported on `frameworks`, `scan`, `port`, `status`, `update`, and `doctor`. Human terminal output adapts to `IsTerminal`, `NO_COLOR`, and `TERM=dumb` (grouped ASCII tree for `scan` & `port --dry-run`, actionable `hint:` lines on exit code `2`, TTY-only `stderr` progress; zero ANSI codes on pipes or `--json`). Port JSON reports `truncated` and `skipped_with_reason`; no scanned file is dropped silently.
+- **Machine-readable output & adaptive human UI:** `--json` supported on `frameworks`, `scan`, `port`, `status`, `update`, `setup`, and `doctor`. Human terminal output adapts to `IsTerminal`, `NO_COLOR`, and `TERM=dumb` (grouped ASCII tree for `scan` & `port --dry-run`, actionable `hint:` lines on exit code `2`, TTY-only `stderr` progress; zero ANSI codes on pipes or `--json`). Port JSON reports `truncated` and `skipped_with_reason`; no scanned file is dropped silently.
 
 ---
 
@@ -265,14 +265,18 @@ Unknown keys warn in scan/port output, malformed config exits `2`, and excluded 
 
 > Note: `--files-only` cannot be combined with `--copy-assets` or `--resume`. For HTML-convertible frameworks (`dioxus`, `leptos`, `yew`) with `.html`/`.jsx`/`.tsx`/`.vue`/`.svelte`/`.astro` files, it writes each converted `<page>.rs` directly into `--output`. For non-HTML frameworks (or when no convertible files exist), it writes `<pkg_name>.rs` from the framework template.
 
-### 5. Self-check, update checks, and shell completions
+### 5. Self-check, update checks, agent setup, and shell completions
 
 ```bash
 rustport doctor            # version, framework catalog, live guardrail checks
 rustport doctor --json
 rustport update --json     # offline-safe SemVer check (--latest / --release-json - / --no-prompt / /update)
+rustport setup --dry-run   # generate standalone MCP snippets (never edits existing agent configs)
+rustport setup --agent all --json
 rustport completions bash  # also: zsh, fish, powershell
 ```
+
+Because `cargo install` does not execute interactive post-install hooks, `rustport` offers to generate standalone AI agent plugin/MCP snippets **once** on the first interactive TTY run (persisted via `onboarding_seen` in the user config dir). Non-TTY streams, `--json`, `--no-prompt`, and `RUSTPORT_NO_ONBOARD=1` suppress the prompt automatically.
 
 ### 6. MCP server mode (for coding agents)
 

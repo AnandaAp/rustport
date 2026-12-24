@@ -4,6 +4,21 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **First-run plugin/MCP onboarding & `rustport setup` command (`src/setup.rs`, `src/main.rs`, `src/completions.rs`)**: Because `cargo install` intentionally blocks interactive post-install hooks, `rustport` now prompts once on the first interactive TTY run to generate standalone MCP configuration snippets (non-destructive; never edits existing user agent configs), persisted via `onboarding_seen` and suppressible with `--json`, `--no-prompt`, or `RUSTPORT_NO_ONBOARD=1`. Added `rustport setup [--agent <claude|gemini|codex|opencode|generic|all>] [--dry-run] [--force] [--no-prompt] [--json]` with `schema_version: 1` JSON output.
+
+### Fixed
+- **Shared terminal echo sanitizer & casing preservation (`src/update.rs`, `src/setup.rs`)**: Deduplicated `sanitize_terminal_echo` as a `pub(crate)` helper reused by both `src/setup.rs` and `src/update.rs`, and fixed lowercase-before-sanitize ordering in `AgentTarget::parse` and `run_confirm_update_io`.
+- **Onboarding CLI integration (`src/main.rs`)**: Routed side-effect onboarding reports to `stderr` (keeping `stdout` clean for `--json` commands), logged warnings to `stderr` on fallible onboarding calls, moved `mark_onboarding_seen` after `prompt_onboarding()` returns, encapsulated marker checks via `setup::has_onboarding_seen`, and documented `--no-prompt` as a compatibility flag.
+
+### Security
+- **Symlink-safe config dir creation & base dir validation (`src/setup.rs`)**: Replaced `fs::create_dir_all(parent)` with `ensure_config_dir_no_symlink` (ancestor `symlink_metadata` walk + `safety::create_dir_all_no_symlink`), removed racy `marker.exists()` in favor of atomic `open_staged_write_nofollow`, explicitly differentiated `ErrorKind::NotFound` in `run_setup`, rejected mixed UNC prefixes (`\/`, `/\`), gated `APPDATA`/`USERPROFILE` with `cfg!(windows)`, and documented the pure-`std` path-based TOCTOU trade-off.
+
+### Documentation
+- **Setup & onboarding parity (`README.md`, `AGENTS.md`, `docs/JSON_SCHEMA.md`, `CONTEXT.md`, `CHANGELOG.md`)**: Documented `rustport setup`, first-run interactive onboarding, `RUSTPORT_NO_ONBOARD=1`, `--no-prompt`, and the `setup --json` (`schema_version: 1`) schema.
+
 ## [0.2.4] - 2026-12-24
 
 ### Added

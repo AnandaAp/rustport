@@ -74,6 +74,7 @@ $BIN convert-jsx --input /path/to/App.tsx --target dioxus --component App
 $BIN convert-sfc --input /path/to/App.vue --target dioxus --component App
 $BIN status --output /path/to/output --json   # read-only progress summary & next_batch from PORTING_STATE.json
 $BIN update --json   # offline-safe version metadata & SemVer check (also supports --latest, --release-json -, /update)
+$BIN setup --agent all --dry-run --json   # preview standalone MCP snippets without modifying user agent configs (suppress first-run TTY prompt via --no-prompt or RUSTPORT_NO_ONBOARD=1)
 $BIN doctor --json
 $BIN completions bash
 $BIN mcp   # MCP server over stdio (tools: scan, frameworks, doctor, convert_*, port dry-run by default, status, update; prompts: port-project, continue-port)
