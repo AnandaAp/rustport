@@ -153,6 +153,7 @@ pub mod paths;
 pub mod porter;
 pub mod safety;
 pub mod scanner;
+pub mod setup;
 pub mod sfc_convert;
 pub mod templates;
 pub mod ui;

@@ -1379,3 +1379,45 @@ fn v024_alpha01_update_confirm_and_no_prompt_e2e() {
     assert!(np_stdout.contains("\"schema_version\": 1"), "{np_stdout}");
     assert!(np_stdout.contains("\"update_available\": true"), "{np_stdout}");
 }
+
+#[test]
+fn v025_alpha01_setup_dry_run_json_and_non_tty_no_hang() {
+    let dir = temp_root("v025_alpha01_setup");
+    let out = Command::new(bin())
+        .env("XDG_CONFIG_HOME", &dir)
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .args(["setup", "--agent", "all", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("\"schema_version\": 1"), "{stdout}");
+    assert!(stdout.contains("\"command\": \"setup\""), "{stdout}");
+    assert!(stdout.contains("\"dry_run\": true"), "{stdout}");
+    assert!(stdout.contains("would_write"), "{stdout}");
+    assert!(!dir.join("rustport").exists(), "dry-run must not create config dir");
+
+    // Non-TTY onboarding must never hang even when RUSTPORT_NO_ONBOARD is unset.
+    let fw = Command::new(bin())
+        .env("XDG_CONFIG_HOME", &dir)
+        .env_remove("RUSTPORT_NO_ONBOARD")
+        .args(["frameworks"])
+        .output()
+        .unwrap();
+    assert_eq!(fw.status.code(), Some(0));
+    assert!(!dir.join("rustport/onboarding_seen").exists());
+
+    // Invalid --agent exits 2.
+    let bad = Command::new(bin())
+        .args(["setup", "--agent", "nope"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&dir);
+}

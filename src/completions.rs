@@ -12,6 +12,7 @@ pub const COMMANDS: &[&str] = &[
     "port",
     "status",
     "update",
+    "setup",
     "completions",
     "doctor",
     "mcp",
@@ -42,6 +43,7 @@ pub const FLAGS: &[&str] = &[
     "--latest",
     "--release-json",
     "--no-prompt",
+    "--agent",
     "--only",
     "--file",
 ];

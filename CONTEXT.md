@@ -1,10 +1,10 @@
 # rustport → System Map & Context
 
-Single-file map of `rustport` (sized intentionally for a 27-module crate; no `objects/`/`processes/`/`effects/` split needed). Source of truth is always the code in `src/`.
+Single-file map of `rustport` (sized intentionally for a 28-module crate; no `objects/`/`processes/`/`effects/` split needed). Source of truth is always the code in `src/`.
 
 ## CLI Flow
 
-Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 11 commands; exit codes `0` ok / `1` runtime error / `2` usage or safety block):
+Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 12 commands; exit codes `0` ok / `1` runtime error / `2` usage or safety block):
 
 - `frameworks [--json]` → `cmd_frameworks` → `frameworks::render_json` / `format_table_human`
 - `scan --source <DIR> [--no-config] ...` → `cmd_scan` → `config::load_config` (source root, then cwd; CLI overrides) → `scanner::scan_project_with_config` → `safety::validate_source_dir`
@@ -15,6 +15,7 @@ Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 11 commands; exit co
 - `completions <bash|zsh|fish|powershell>` → `cmd_completions` → `completions::completion_script`
 - `doctor [--json]` → `cmd_doctor` → `doctor::run_doctor` (exit `1` if any check fails)
 - `status --output <DIR> [--limit <N>] [--json]` → `cmd_status` → `porter::state::summarize_status` (reads `PORTING_STATE.json` safely via `open_file_nofollow`)
+- `setup [--agent <claude|gemini|codex|opencode|generic|all>] [--dry-run] [--force] [--no-prompt] [--json]` → `cmd_setup` → `setup::run_setup` (first-run interactive TTY onboarding + non-destructive standalone MCP snippets)
 - `update [--latest <VER> | --release-json <FILE|->] [--json]` → `cmd_update` → `update::build_update_report` (std-only SemVer 2.0.0 comparator & release JSON parser)
 - `mcp` → `cmd_mcp` → `mcp::run_mcp_stdio` (stdio JSON-RPC 2.0 MCP server; tools `scan`/`frameworks`/`doctor`/`convert_html`/`convert_jsx`/`convert_sfc`/`port`/`status`/`update` + `prompts/list`/`prompts/get`, port dry-run by default, writes need `dry_run:false` + `confirm:true`)
 
@@ -29,6 +30,7 @@ Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 11 commands; exit co
 | [src/completions.rs](src/completions.rs) | 255 | Static shell completion scripts (bash/zsh/fish/PowerShell) | *(leaf)* | yes |
 | [src/doctor.rs](src/doctor.rs) | 265 | `doctor` self-check: catalog + live guardrail checks in a temp dir | `frameworks`, `json`, `porter`, `safety` | yes |
 | [src/frameworks.rs](src/frameworks.rs) | 585 | `HtmlTarget`, `FrameworkInfo`, `FRAMEWORKS`, human/JSON render, interactive TTY wizard (`prompt_interactive_wizard`, `prompt_confirm_write`) | `json`, `templates` | yes |
+| [src/setup.rs](src/setup.rs) | 638 | First-run interactive TTY onboarding marker & `rustport setup` non-destructive MCP/plugin snippet writer (`std`-only, symlink-safe staged writes) | `json`, `safety` | yes |
 | [src/templates.rs](src/templates.rs) | 564 | `cargo_toml_with_routes()`, `index_html()`, and `main_rs_with_styles()` scaffold templates | `safety` | yes |
 | [src/update.rs](src/update.rs) | 857 | Std-only SemVer 2.0.0 comparator, GitHub/crates.io release JSON parser, interactive TTY confirmation (`--no-prompt`), and `rustport update` / MCP `update` report builder | `json`, `safety` | yes |
 | [src/ui.rs](src/ui.rs) | 314 | Adaptive `std`-only CLI UI/UX helpers (`NO_COLOR`/`IsTerminal` ANSI styling, grouped ASCII tree renderer, actionable exit-2 hints, TTY progress counter) | *(leaf)* | yes |

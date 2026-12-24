@@ -20,6 +20,7 @@ use rustport::mcp;
 use rustport::porter::{self, PortOptions};
 use rustport::safety::{ErrorKind, SafetyError, SafetyLimits};
 use rustport::scanner;
+use rustport::setup;
 use rustport::sfc_convert::{self, SfcFormat};
 use rustport::ui;
 use rustport::update;
@@ -47,6 +48,7 @@ USAGE:
                 [--no-config] [--json]
   rustport status --output <DIR> [--limit N] [--json]
   rustport update [--latest <VERSION>] [--release-json <FILE|->] [--no-prompt] [--json]
+  rustport setup [--agent <claude|gemini|codex|opencode|generic|all>] [--dry-run] [--force] [--no-prompt] [--json]
   rustport completions <bash|zsh|fish|powershell>
   rustport doctor [--json]
   rustport mcp   (MCP server over stdio for coding agents)
@@ -78,6 +80,8 @@ fn main() -> ExitCode {
     let cmd = args[0].as_str();
     let rest = &args[1..];
 
+    maybe_run_first_run_onboarding(cmd, rest);
+
     match cmd {
         "frameworks" => cmd_frameworks(rest),
         "scan" => cmd_scan(rest),
@@ -87,6 +91,7 @@ fn main() -> ExitCode {
         "port" => cmd_port(rest),
         "status" => cmd_status(rest),
         "update" | "/update" => cmd_update(rest),
+        "setup" => cmd_setup(rest),
         "completions" => cmd_completions(rest),
         "doctor" => cmd_doctor(rest),
         "mcp" => cmd_mcp(rest),
@@ -755,6 +760,67 @@ fn cmd_doctor(args: &[String]) -> ExitCode {
         code
     } else {
         ExitCode::from(1)
+    }
+}
+
+fn maybe_run_first_run_onboarding(cmd: &str, args: &[String]) {
+    let Some(config_dir) = setup::resolve_config_dir() else {
+        return;
+    };
+    let marker_exists = config_dir.join("onboarding_seen").exists();
+    let disabled = setup::onboarding_disabled_by_env();
+    let should = setup::should_prompt_onboarding(cmd, args, marker_exists, disabled, || {
+        io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal()
+    });
+    if !should {
+        return;
+    }
+    let _ = setup::mark_onboarding_seen(&config_dir);
+    if let Ok(true) = setup::prompt_onboarding() {
+        if let Ok(targets) = setup::AgentTarget::parse("all") {
+            if let Ok(report) = setup::run_setup(&targets, false, false, Some(&config_dir)) {
+                let _ = write_stdout(&report.to_human());
+            }
+        }
+    }
+}
+
+fn cmd_setup(args: &[String]) -> ExitCode {
+    let mut agent_raw = "all".to_string();
+    let mut dry_run = false;
+    let mut force = false;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => return print_help(),
+            "--agent" => match next_val(args, &mut i, "--agent") {
+                Ok(v) => agent_raw = v.to_string(),
+                Err(code) => return code,
+            },
+            "--dry-run" => dry_run = true,
+            "--force" => force = true,
+            "--no-prompt" => {}
+            "--json" => as_json = true,
+            flag => return usage_err(&format!("unknown flag '{flag}' for setup")),
+        }
+        i += 1;
+    }
+
+    let targets = match setup::AgentTarget::parse(&agent_raw) {
+        Ok(t) => t,
+        Err(e) => return handle_err(&e),
+    };
+    match setup::run_setup(&targets, dry_run, force, None) {
+        Ok(report) => {
+            if as_json {
+                write_stdout(&report.to_json())
+            } else {
+                write_stdout(&report.to_human())
+            }
+        }
+        Err(e) => handle_err(&e),
     }
 }
 
