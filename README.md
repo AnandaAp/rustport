@@ -154,10 +154,10 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 - **Android / iOS:** `aarch64` (`.tar.gz`)
 
 ```bash
-# Example (Linux x86_64, current release v0.2.2)
-curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.2.2/rustport-v0.2.2-linux-x86_64.tar.gz \
+# Example (Linux x86_64, current release v0.2.3)
+curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.2.3/rustport-v0.2.3-linux-x86_64.tar.gz \
   | tar -xz
-sudo mv rustport-v0.2.2-linux-x86_64/rustport /usr/local/bin/
+sudo mv rustport-v0.2.3-linux-x86_64/rustport /usr/local/bin/
 rustport --help
 ```
 

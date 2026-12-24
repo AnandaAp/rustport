@@ -241,3 +241,21 @@ Android NDK r30 / API 37 release workflow, security & MCP hardening, crate rustd
 - **Security & hygiene invariants:** 0 UTF-8 BOMs in `src/`, 0 `unsafe` blocks, 0 `std::process::Command` in `src/`, 0 external crates in `Cargo.lock`, and 0 `${{ ... }}` interpolations inside workflow `run:` blocks.
 - **Rustdoc & crate packaging:** `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked` -> **0 warnings**; `cargo publish --dry-run --locked` -> **passed** (89 packaged files, 188.7 KiB compressed).
 - **Cross-platform CI & 7-platform release matrix (verified on `v0.2.1-rc.3`):** CI Gate (4/4), Linux (`x86_64`, `aarch64`), Windows (`x86_64`, `aarch64`), macOS (`x86_64`, `aarch64`), and Android (`aarch64`, NDK r30 `30.0.16248370` / API 37) all built cleanly with 15/15 release assets uploaded.
+
+## v0.2.3 Release Verification (v0.2.3)
+
+Full verification of all `v0.2.3` milestones (Axum 0.8 backend route extractor,
+Electron -> Tauri v2 IPC command stub extractor, interactive CLI wizard with
+asset confirmation & dry-run preview, automatic router dependency sync, all 8
+framework examples with visual previews, and `beta02` adversarial hardening):
+
+- **Test totals (`cargo test --locked`):** **203 passed, 0 failed**
+  - `src/lib.rs` unit tests: **162 passed** (includes Axum 0.8 route extraction/normalization & trie canonicalization, Tauri v2 IPC extraction & collision guards, interactive wizard & ANSI echo sanitization, seeded-LCG mutation fuzz tests for HTML, JSX, SFC, backend routes, and Tauri IPC)
+  - `tests/cli_instrumentation.rs`: **22 passed** (includes `v023_beta01_axum_tauri_wizard_and_router_deps_e2e`)
+  - `tests/fixture_corpus.rs`: **4 passed**
+  - `tests/porting_matrix.rs`: **4 passed**
+  - `tests/real_world_cases.rs`: **11 passed** (includes `v023_beta02_security_and_regression_suite`)
+- **Lint & MSRV (`1.70`):** `cargo clippy --all-targets --locked -- -D warnings` -> **0 warnings, 0 errors**.
+- **Rustdoc:** `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked` -> **0 warnings**.
+- **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (`version=0.2.3, 11 manifests, 27 modules, 8 frameworks`).
+- **Security & hygiene invariants:** 0 UTF-8 BOMs in `src/`, 0 `unsafe` blocks, 0 `std::process::Command` in `src/`, and 0 external crates in `Cargo.lock`.

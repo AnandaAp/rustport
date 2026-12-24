@@ -50,7 +50,10 @@
 //! 4. **Non-destructive project scaffolding (`port`)**: generates `Cargo.toml`,
 //!    `src/main.rs`, `index.html` (Leptos/Yew with copied CSS/Tailwind),
 //!    `src/routes.rs` (starter router stubs from Next.js/SvelteKit/Astro file
-//!    routes), converted UI modules, copied static assets (optional),
+//!    routes or Express/FastAPI/Flask/Go/Next.js API backends for Axum 0.8),
+//!    `src/commands.rs` (starter `#[tauri::command]` IPC stubs from Electron
+//!    `ipcMain`/`ipcRenderer` channels for Tauri v2), converted UI modules,
+//!    copied static assets (optional),
 //!    `PORTING_MANIFEST.json`, `PORTING_STATE.json` (agent resume state), and
 //!    `PORTING_PLAN.md` into an isolated `--output` directory.
 //!

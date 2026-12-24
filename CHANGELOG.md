@@ -4,6 +4,22 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-12-24
+
+### Added
+- **Axum 0.8 backend route & handler extractor (`src/porter/backend_routes.rs`, `src/porter/mod.rs`, `src/porter/plan.rs`, `src/templates.rs`)**: Detects backend HTTP routes across Express (`app`/`router`), FastAPI/Flask decorators (including chained, multiline, raw strings, and kwargs), Go (`net/http`, Gin, Echo, Chi, Fiber), and Next.js App Router API routes (`route.{ts,js}`), normalizing paths to Axum 0.8 `{param}` / `{*wildcard}` syntax and generating starter `src/routes.rs`, `src/main.rs`, and `## Backend Routes` tables in `PORTING_PLAN.md`.
+- **Electron -> Tauri v2 IPC stub extractor (`src/porter/tauri_ipc.rs`, `src/porter/mod.rs`, `src/porter/plan.rs`, `src/templates.rs`)**: Detects `ipcMain.handle` / `ipcMain.on` / `ipcRenderer.invoke` / `ipcRenderer.send` channels (including TypeScript generics and multiline calls) and scaffolds `src/commands.rs` (`#[tauri::command]` stubs) wired into `tauri::generate_handler![...]` in `src/main.rs` plus a `## Tauri IPC Commands` table in `PORTING_PLAN.md`.
+- **Enhanced interactive CLI wizard & router dependency sync (`src/frameworks.rs`, `src/main.rs`, `src/templates.rs`)**: Extends interactive `port` mode to prompt for `--copy-assets` and an optional `--dry-run` preview before writing (strictly fail-fast exit `2` on non-TTY stdin), and automatically adds `dioxus-router`, `leptos_router`, or `yew-router` to generated `Cargo.toml` when file-based routes are detected.
+- **Complete 8-framework examples & E2E suites (`examples/`, `tests/cli_instrumentation.rs`, `tests/real_world_cases.rs`)**: Added committed before/after examples with PNG/SVG visual previews for all 8 targets (`dioxus`, `leptos`, `yew`, `egui`, `iced`, `slint`, `tauri`, `axum`) indexed in `examples/README.md`, plus `v023_beta01_axum_tauri_wizard_and_router_deps_e2e` and `v023_beta02_security_and_regression_suite`.
+
+### Security
+- **`v0.2.3` adversarial hardening (`src/porter/backend_routes.rs`, `src/porter/tauri_ipc.rs`, `src/frameworks.rs`, `src/porter/mod.rs`, `docs/SECURITY_AUDIT.md`)**:
+  - Atomic two-phase `RouteTrieNode` canonicalizer preventing Axum 0.8 / `matchit` startup panics from conflicting parameter names, mixed param/catch-all siblings, or partial-mutation poisoning.
+  - Strict bounds (`MAX_ROUTE_PATH_LEN = 512`, `MAX_ROUTE_PARAMS = 32`, `MAX_HANDLER_NAME_LEN = 96`, `HashSet` O(1) deduplication) and keyword-safe handler truncation.
+  - Shared comment/string scanner (`strip_c_comments_line`) handling multi-line block comments, backtick escaping, and Go rune literals (`'...'`).
+  - Full ANSI CSI/OSC escape stripping in interactive wizard error echoes (`sanitize_prompt_echo`).
+  - Unified byte-budget accounting for `tauri_ipc`, `--resume` without `--force` split-brain warnings for `src/routes.rs` and `src/commands.rs`, and seeded-LCG mutation fuzz tests for both extractors.
+
 ## [0.2.2] - 2026-12-24
 
 ### Added
