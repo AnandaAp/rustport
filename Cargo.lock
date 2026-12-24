@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "rustport"
-version = "0.2.2-rc.1"
+version = "0.2.2-rc.2"

@@ -202,7 +202,14 @@ pub fn dedupe_case_insensitive(paths: &[String]) -> Vec<String> {
 /// separator. Generated paths never contain backslashes after
 /// [`sanitize_rel_path`].)
 pub fn normalize_display(path: &str) -> String {
-    path.replace('\\', "/")
+    let norm = path.replace('\\', "/");
+    if let Some(unc) = norm.strip_prefix("//?/UNC/") {
+        format!("//{unc}")
+    } else if let Some(rest) = norm.strip_prefix("//?/") {
+        rest.to_string()
+    } else {
+        norm
+    }
 }
 
 #[cfg(test)]
@@ -280,5 +287,7 @@ mod tests {
     #[test]
     fn display_normalizes_separators() {
         assert_eq!(normalize_display(r"C:\Users\app\out"), "C:/Users/app/out");
+        assert_eq!(normalize_display(r"\\?\C:\work\out"), "C:/work/out");
+        assert_eq!(normalize_display(r"\\?\UNC\srv\share\out"), "//srv/share/out");
     }
 }

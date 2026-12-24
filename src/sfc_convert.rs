@@ -1546,6 +1546,45 @@ fn lower_element_attrs(attrs: Vec<(String, Option<String>)>) -> Vec<(String, Opt
             out.push((name, val));
         }
     }
+    // If an element has both a static `class="..."` and a conditional class
+    // (`class:active={cond}` or `:class`), merge the static classes into both
+    // branches so Dioxus/Leptos/Yew never receive duplicate `class` attributes.
+    let static_class_idx = out.iter().position(|(k, v)| {
+        k.eq_ignore_ascii_case("class")
+            && v.as_deref().is_some_and(|s| !s.starts_with(COND_CLASS_SENTINEL))
+    });
+    let cond_class_idx = out.iter().position(|(k, v)| {
+        k.eq_ignore_ascii_case("class")
+            && v.as_deref().is_some_and(|s| s.starts_with(COND_CLASS_SENTINEL))
+    });
+    if let (Some(s_idx), Some(c_idx)) = (static_class_idx, cond_class_idx) {
+        let base = out[s_idx].1.clone().unwrap_or_default();
+        let base = base.trim();
+        if !base.is_empty() {
+            if let Some(raw_cond) = out[c_idx].1.as_deref() {
+                if let Some(payload) = raw_cond.strip_prefix(COND_CLASS_SENTINEL) {
+                    let parts: Vec<&str> = payload.splitn(4, '\u{3}').collect();
+                    if parts.len() == 4 {
+                        let then_merged = if parts[1].is_empty() {
+                            base.to_string()
+                        } else {
+                            format!("{base} {}", parts[1])
+                        };
+                        let else_merged = if parts[2].is_empty() {
+                            base.to_string()
+                        } else {
+                            format!("{base} {}", parts[2])
+                        };
+                        out[c_idx].1 = Some(format!(
+                            "{COND_CLASS_SENTINEL}{}\u{3}{then_merged}\u{3}{else_merged}\u{3}{}",
+                            parts[0], parts[3]
+                        ));
+                        out.remove(s_idx);
+                    }
+                }
+            }
+        }
+    }
     out
 }
 
@@ -1951,6 +1990,21 @@ const doubled = computed(() => count.value * 2);
         assert!(out.contains("\"two\""), "{out}");
         assert!(out.contains("<Show when=move || ok>"), "{out}");
         assert!(!out.contains("<template"), "{out}");
+    }
+
+    #[test]
+    fn svelte_static_and_conditional_class_merge_without_duplicate() {
+        let src = r#"<script>let activeOrders = $state(4);</script>
+<main class="dashboard-shell" class:active={activeOrders > 0}><p>Ok</p></main>"#;
+        for (target, needle) in [
+            (HtmlTarget::LeptosView, r#"class=move || if active_orders > 0 { "dashboard-shell active" } else { "dashboard-shell" }"#),
+            (HtmlTarget::DioxusRsx, r#"class: if active_orders > 0 { "dashboard-shell active" } else { "dashboard-shell" }"#),
+            (HtmlTarget::YewHtml, r#"class={if active_orders > 0 { "dashboard-shell active" } else { "dashboard-shell" }}"#),
+        ] {
+            let out = convert_sfc(src, SfcFormat::Svelte, target, "Dash");
+            assert!(out.contains(needle), "missing merged class for {target:?}:\n{out}");
+            assert_eq!(out.matches("class=").count() + out.matches("class:").count(), 1, "must not emit duplicate class attr:\n{out}");
+        }
     }
 
     #[test]

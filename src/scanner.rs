@@ -146,7 +146,9 @@ impl ProjectScan {
             tree_items.push((f.as_str(), "A", Some("asset")));
         }
         for f in &self.code_files {
-            tree_items.push((f.as_str(), "*", Some("code")));
+            if !self.jsx_files.contains(f) && !self.sfc_files.contains(f) {
+                tree_items.push((f.as_str(), "*", Some("code")));
+            }
         }
         if !tree_items.is_empty() {
             out.push_str("Tree preview:\n");
