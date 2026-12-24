@@ -160,17 +160,22 @@ Std-only, offline-safe version check and SemVer 2.0.0 comparator (`rustport upda
 
 ## `setup --json`
 
-Non-destructive standalone MCP config snippet generator (`rustport setup [--agent <claude|gemini|codex|opencode|generic|all>] [--dry-run] [--force] [--no-prompt] [--json]`). Never modifies existing user agent configuration files directly.
+Non-destructive standalone MCP config snippet and optional `SKILL.md` installer (`rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]`). Defaults to **project-level** scope (global with `-g`/`--global`). Never modifies existing user agent configuration files directly.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `schema_version` | number | Always `1`. |
 | `tool` | string | Always `"rustport"`. |
 | `command` | string | Always `"setup"`. |
-| `config_dir` | string | Target per-user `rustport` config directory (`/` separators). |
+| `scope` | string | `"project"` (default) or `"global"` (`-g`/`--global`). |
+| `config_dir` | string | Target snippet directory (`<cwd>/.rustport` or global `<config>/rustport`, `/` separators). |
 | `marker_path` | string | Path to the one-time `onboarding_seen` marker file. |
-| `dry_run` | boolean | True when no directories or snippet files were written. |
-| `items` | object[] | `{agent, label, snippet_path, target_hint, action, snippet}` per selected target (`action` is `"would_write"`, `"written"`, or `"skip_exists"`). |
+| `dry_run` | boolean | True when no directories or files were written. |
+| `mcp` | boolean | Whether standalone MCP snippets were selected. |
+| `plugin` | boolean | Whether optional `SKILL.md` plugin files were selected. |
+| `items` | object[] | `{agent, label, kind, detected, snippet_path, target_hint, action, snippet}` per selected target/component (`kind` is `"mcp"` or `"plugin"`, `action` is `"would_write"`, `"written"`, or `"skip_exists"`). |
+
+Passing `-l`/`--list` with `--json` returns `{schema_version, tool, command, scope, agents}` where each entry holds `{agent, label, detected, mcp_snippet, skill_dir, target_hint}`.
 
 ## MCP structuredContent
 

@@ -189,25 +189,34 @@ fn json_schema_key_sets_are_stable() {
         panic!("frameworks array missing");
     }
 
-    let setup = parse_stdout_json(&run(&["setup", "--agent", "all", "--dry-run", "--json"]));
+    let setup = parse_stdout_json(&run(&["setup", "--agent", "all", "--mcp", "--dry-run", "--json"]));
     assert_eq!(
         json_keys(&setup),
         [
-            "schema_version", "tool", "command", "config_dir", "marker_path",
-            "dry_run", "items",
+            "schema_version", "tool", "command", "scope", "config_dir", "marker_path",
+            "dry_run", "mcp", "plugin", "items",
         ]
     );
     assert_eq!(setup.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+    assert_eq!(setup.get("scope"), Some(&rustport::json::Value::String("project".into())));
     assert_eq!(setup.get("dry_run"), Some(&rustport::json::Value::Bool(true)));
+    assert_eq!(setup.get("mcp"), Some(&rustport::json::Value::Bool(true)));
+    assert_eq!(setup.get("plugin"), Some(&rustport::json::Value::Bool(false)));
     if let Some(rustport::json::Value::Array(items)) = setup.get("items") {
-        assert_eq!(items.len(), 5);
+        assert_eq!(items.len(), 7);
         assert_eq!(
             json_keys(&items[0]),
-            ["agent", "label", "snippet_path", "target_hint", "action", "snippet"]
+            ["agent", "label", "kind", "detected", "snippet_path", "target_hint", "action", "snippet"]
         );
     } else {
         panic!("setup items array missing");
     }
+
+    let setup_list = parse_stdout_json(&run(&["setup", "--list", "--json"]));
+    assert_eq!(
+        json_keys(&setup_list),
+        ["schema_version", "tool", "command", "scope", "agents"]
+    );
 }
 
 #[test]

@@ -44,11 +44,19 @@ pub const FLAGS: &[&str] = &[
     "--release-json",
     "--no-prompt",
     "--agent",
+    "--global",
+    "--mcp",
+    "--plugin",
+    "--skip-mcp",
+    "--skip-plugin",
+    "--all",
+    "--list",
+    "--yes",
     "--only",
     "--file",
 ];
 
-pub const SHORT_FLAGS: &[&str] = &["-h", "-V", "-s", "-o", "-f", "-i", "-t", "-c"];
+pub const SHORT_FLAGS: &[&str] = &["-h", "-V", "-s", "-o", "-f", "-i", "-t", "-c", "-a", "-g", "-l", "-y"];
 
 pub const SHELLS: &[&str] = &["bash", "zsh", "fish", "powershell"];
 

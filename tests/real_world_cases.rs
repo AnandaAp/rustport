@@ -1387,7 +1387,7 @@ fn v025_beta01_setup_onboarding_and_env_guard_e2e() {
 
     // 1. Dry-run with isolated XDG_CONFIG_HOME leaves disk untouched and emits valid schema_version 1 JSON.
     let dry = Command::new(bin())
-        .args(["setup", "--agent", "claude", "--dry-run", "--json"])
+        .args(["setup", "-g", "--agent", "claude", "--mcp", "--dry-run", "--json"])
         .env("XDG_CONFIG_HOME", &xdg)
         .env("RUSTPORT_NO_ONBOARD", "1")
         .output()
@@ -1400,33 +1400,35 @@ fn v025_beta01_setup_onboarding_and_env_guard_e2e() {
 
     // 2. Real setup writes all 5 snippets, re-run skips existing, --force overwrites.
     let write1 = Command::new(bin())
-        .args(["setup", "--agent", "all", "--json"])
+        .args(["setup", "-g", "--agent", "all", "--mcp", "--json"])
         .env("XDG_CONFIG_HOME", &xdg)
         .output()
         .unwrap();
     assert_eq!(write1.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&write1.stderr));
     let w1_str = String::from_utf8_lossy(&write1.stdout);
-    assert!(w1_str.matches("\"written\"").count() == 5, "{w1_str}");
+    assert!(w1_str.matches("\"written\"").count() == 7, "{w1_str}");
     assert!(xdg.join("rustport").join("mcp.claude.json").is_file());
     assert!(xdg.join("rustport").join("mcp.codex.toml").is_file());
+    assert!(xdg.join("rustport").join("mcp.cursor.json").is_file());
+    assert!(xdg.join("rustport").join("mcp.antigravity.json").is_file());
 
     let write2 = Command::new(bin())
-        .args(["setup", "--agent", "all", "--no-prompt", "--json"])
+        .args(["setup", "-g", "--agent", "all", "--mcp", "--no-prompt", "--json"])
         .env("XDG_CONFIG_HOME", &xdg)
         .output()
         .unwrap();
     assert_eq!(write2.status.code(), Some(0));
     let w2_str = String::from_utf8_lossy(&write2.stdout);
-    assert!(w2_str.matches("\"skip_exists\"").count() == 5, "{w2_str}");
+    assert!(w2_str.matches("\"skip_exists\"").count() == 7, "{w2_str}");
 
     let write3 = Command::new(bin())
-        .args(["setup", "--agent", "all", "--force", "--json"])
+        .args(["setup", "-g", "--agent", "all", "--mcp", "--force", "--json"])
         .env("XDG_CONFIG_HOME", &xdg)
         .output()
         .unwrap();
     assert_eq!(write3.status.code(), Some(0));
     let w3_str = String::from_utf8_lossy(&write3.stdout);
-    assert!(w3_str.matches("\"written\"").count() == 5, "{w3_str}");
+    assert!(w3_str.matches("\"written\"").count() == 7, "{w3_str}");
 
     // 3. Unknown mixed-case agent target exits 2 and preserves original casing in stderr.
     let bad = Command::new(bin())

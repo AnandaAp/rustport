@@ -1,9 +1,15 @@
 //! Std-only interactive first-run onboarding and `rustport setup` helper.
 //!
 //! Because `cargo install` intentionally does not execute interactive
-//! post-install hooks, `rustport` offers plugin and MCP server integration
-//! setup on the first interactive TTY run (once per user, persisted via a
-//! lightweight marker file) and on demand via `rustport setup`.
+//! post-install hooks, `rustport` offers optional plugin/skill and MCP server
+//! integration setup:
+//! - Automatically on bare `rustport` (no subcommand) in an interactive TTY
+//!   when the global onboarding marker does not yet exist.
+//! - Once via a `[y/N]` prompt on `stderr` for human interactive subcommands
+//!   when the global onboarding marker does not yet exist.
+//! - Anytime on demand via `rustport setup` (default **project-level** scope,
+//!   global with `-g` / `--global`, mirroring `npx skills add` & `npx add-mcp`
+//!   conventions inside a pure `cargo install rustport` binary).
 //!
 //! Preserves every `rustport` standing invariant: zero external dependencies,
 //! zero `unsafe`, zero subprocesses, symlink-safe atomic writes, non-TTY
@@ -26,6 +32,8 @@ use crate::update::sanitize_terminal_echo;
 const MAX_SETUP_PROMPT_BYTES: usize = 1024;
 const ONBOARDING_MARKER_NAME: &str = "onboarding_seen";
 const APP_DIR_NAME: &str = "rustport";
+const PROJECT_CONFIG_DIR_NAME: &str = ".rustport";
+const SKILL_MD_CONTENT: &str = include_str!("../skills/rustport/SKILL.md");
 
 pub const MCP_SNIPPET_JSON: &str = concat!(
     "{\n",
@@ -45,20 +53,70 @@ pub const CODEX_SNIPPET_TOML: &str = concat!(
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupScope {
+    Project,
+    Global,
+}
+
+impl SetupScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SetupScope::Project => "project",
+            SetupScope::Global => "global",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetupComponents {
+    pub mcp: bool,
+    pub plugin: bool,
+}
+
+impl Default for SetupComponents {
+    fn default() -> Self {
+        Self {
+            mcp: true,
+            plugin: true,
+        }
+    }
+}
+
+impl SetupComponents {
+    pub fn is_empty(self) -> bool {
+        !self.mcp && !self.plugin
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentTarget {
     Claude,
     Gemini,
     Codex,
+    Cursor,
+    Antigravity,
     OpenCode,
     Generic,
 }
 
 impl AgentTarget {
+    pub const ALL: &'static [AgentTarget] = &[
+        AgentTarget::Claude,
+        AgentTarget::Gemini,
+        AgentTarget::Codex,
+        AgentTarget::Cursor,
+        AgentTarget::Antigravity,
+        AgentTarget::OpenCode,
+        AgentTarget::Generic,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             AgentTarget::Claude => "claude",
             AgentTarget::Gemini => "gemini",
             AgentTarget::Codex => "codex",
+            AgentTarget::Cursor => "cursor",
+            AgentTarget::Antigravity => "antigravity",
             AgentTarget::OpenCode => "opencode",
             AgentTarget::Generic => "generic",
         }
@@ -69,6 +127,8 @@ impl AgentTarget {
             AgentTarget::Claude => "Claude Code",
             AgentTarget::Gemini => "Gemini CLI",
             AgentTarget::Codex => "OpenAI Codex",
+            AgentTarget::Cursor => "Cursor",
+            AgentTarget::Antigravity => "Antigravity",
             AgentTarget::OpenCode => "OpenCode",
             AgentTarget::Generic => "Generic MCP client",
         }
@@ -79,6 +139,8 @@ impl AgentTarget {
             AgentTarget::Claude => "mcp.claude.json",
             AgentTarget::Gemini => "mcp.gemini.json",
             AgentTarget::Codex => "mcp.codex.toml",
+            AgentTarget::Cursor => "mcp.cursor.json",
+            AgentTarget::Antigravity => "mcp.antigravity.json",
             AgentTarget::OpenCode => "mcp.opencode.json",
             AgentTarget::Generic => "mcp.json",
         }
@@ -88,9 +150,39 @@ impl AgentTarget {
         match self {
             AgentTarget::Claude => "~/.claude/settings.json (or project .mcp.json)",
             AgentTarget::Gemini => "~/.gemini/settings.json (or gemini-extension.json)",
-            AgentTarget::Codex => "~/.codex/config.toml",
-            AgentTarget::OpenCode => "~/.config/opencode/opencode.json",
+            AgentTarget::Codex => "~/.codex/config.toml (or project .codex/config.toml)",
+            AgentTarget::Cursor => "~/.cursor/mcp.json (or project .cursor/mcp.json)",
+            AgentTarget::Antigravity => "~/.gemini/antigravity/mcp_config.json (or project .agent/mcp.json)",
+            AgentTarget::OpenCode => "~/.config/opencode/opencode.json (or project .opencode/opencode.json)",
             AgentTarget::Generic => "Your MCP client configuration file",
+        }
+    }
+
+    pub fn skill_rel_dir(self, scope: SetupScope) -> &'static str {
+        match (self, scope) {
+            (AgentTarget::Claude, _) => ".claude/skills/rustport",
+            (AgentTarget::Gemini, _) => ".gemini/skills/rustport",
+            (AgentTarget::Codex, _) => ".codex/skills/rustport",
+            (AgentTarget::Cursor, _) => ".cursor/skills/rustport",
+            (AgentTarget::Antigravity, SetupScope::Project) => ".agent/skills/rustport",
+            (AgentTarget::Antigravity, SetupScope::Global) => ".gemini/antigravity/global_skills/rustport",
+            (AgentTarget::OpenCode, SetupScope::Project) => ".opencode/skills/rustport",
+            (AgentTarget::OpenCode, SetupScope::Global) => ".config/opencode/skills/rustport",
+            (AgentTarget::Generic, _) => ".agents/skills/rustport",
+        }
+    }
+
+    pub fn detect_markers(self, scope: SetupScope) -> &'static [&'static str] {
+        match (self, scope) {
+            (AgentTarget::Claude, _) => &[".claude", ".mcp.json"],
+            (AgentTarget::Gemini, _) => &[".gemini", "gemini-extension.json"],
+            (AgentTarget::Codex, _) => &[".codex"],
+            (AgentTarget::Cursor, _) => &[".cursor"],
+            (AgentTarget::Antigravity, SetupScope::Project) => &[".agent"],
+            (AgentTarget::Antigravity, SetupScope::Global) => &[".gemini/antigravity"],
+            (AgentTarget::OpenCode, SetupScope::Project) => &[".opencode"],
+            (AgentTarget::OpenCode, SetupScope::Global) => &[".config/opencode"],
+            (AgentTarget::Generic, _) => &[".agents"],
         }
     }
 
@@ -99,32 +191,56 @@ impl AgentTarget {
             AgentTarget::Codex => CODEX_SNIPPET_TOML,
             AgentTarget::Claude
             | AgentTarget::Gemini
+            | AgentTarget::Cursor
+            | AgentTarget::Antigravity
             | AgentTarget::OpenCode
             | AgentTarget::Generic => MCP_SNIPPET_JSON,
         }
     }
 
     pub fn parse(raw: &str) -> Result<Vec<Self>, SafetyError> {
-        let trimmed = raw.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        match lower.as_str() {
-            "all" => Ok(vec![
-                AgentTarget::Claude,
-                AgentTarget::Gemini,
-                AgentTarget::Codex,
-                AgentTarget::OpenCode,
-                AgentTarget::Generic,
-            ]),
-            "claude" => Ok(vec![AgentTarget::Claude]),
-            "gemini" => Ok(vec![AgentTarget::Gemini]),
-            "codex" => Ok(vec![AgentTarget::Codex]),
-            "opencode" => Ok(vec![AgentTarget::OpenCode]),
-            "generic" => Ok(vec![AgentTarget::Generic]),
-            _ => Err(SafetyError::new(format!(
-                "unknown --agent value '{}' (expected claude, gemini, codex, opencode, generic, or all)",
-                sanitize_terminal_echo(trimmed)
-            ))),
+        let mut out = Vec::new();
+        for part in raw.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            match lower.as_str() {
+                "all" => {
+                    for t in Self::ALL {
+                        if !out.contains(t) {
+                            out.push(*t);
+                        }
+                    }
+                }
+                "claude" | "claude-code" => push_unique(&mut out, AgentTarget::Claude),
+                "gemini" | "gemini-cli" => push_unique(&mut out, AgentTarget::Gemini),
+                "codex" => push_unique(&mut out, AgentTarget::Codex),
+                "cursor" => push_unique(&mut out, AgentTarget::Cursor),
+                "antigravity" => push_unique(&mut out, AgentTarget::Antigravity),
+                "opencode" => push_unique(&mut out, AgentTarget::OpenCode),
+                "generic" => push_unique(&mut out, AgentTarget::Generic),
+                _ => {
+                    return Err(SafetyError::new(format!(
+                        "unknown --agent value '{}' (expected claude, gemini, codex, cursor, antigravity, opencode, generic, or all)",
+                        sanitize_terminal_echo(trimmed)
+                    )));
+                }
+            }
         }
+        if out.is_empty() {
+            return Err(SafetyError::new(
+                "missing --agent value (expected claude, gemini, codex, cursor, antigravity, opencode, generic, or all)",
+            ));
+        }
+        Ok(out)
+    }
+}
+
+fn push_unique(vec: &mut Vec<AgentTarget>, target: AgentTarget) {
+    if !vec.contains(&target) {
+        vec.push(target);
     }
 }
 
@@ -132,6 +248,8 @@ impl AgentTarget {
 pub struct SetupPlanItem {
     pub agent: &'static str,
     pub label: &'static str,
+    pub kind: &'static str,
+    pub detected: bool,
     pub snippet_path: String,
     pub target_hint: &'static str,
     pub action: &'static str,
@@ -140,9 +258,12 @@ pub struct SetupPlanItem {
 
 #[derive(Debug, Clone)]
 pub struct SetupReport {
+    pub scope: &'static str,
     pub config_dir: String,
     pub marker_path: String,
     pub dry_run: bool,
+    pub mcp: bool,
+    pub plugin: bool,
     pub items: Vec<SetupPlanItem>,
 }
 
@@ -154,9 +275,11 @@ impl SetupReport {
                 items_json.push(',');
             }
             items_json.push_str(&format!(
-                "\n    {{\"agent\": {}, \"label\": {}, \"snippet_path\": {}, \"target_hint\": {}, \"action\": {}, \"snippet\": {}}}",
+                "\n    {{\"agent\": {}, \"label\": {}, \"kind\": {}, \"detected\": {}, \"snippet_path\": {}, \"target_hint\": {}, \"action\": {}, \"snippet\": {}}}",
                 json::escape(item.agent),
                 json::escape(item.label),
+                json::escape(item.kind),
+                item.detected,
                 json::escape(&item.snippet_path),
                 json::escape(item.target_hint),
                 json::escape(item.action),
@@ -174,15 +297,21 @@ impl SetupReport {
                 "  \"schema_version\": 1,\n",
                 "  \"tool\": \"rustport\",\n",
                 "  \"command\": \"setup\",\n",
+                "  \"scope\": {},\n",
                 "  \"config_dir\": {},\n",
                 "  \"marker_path\": {},\n",
                 "  \"dry_run\": {},\n",
+                "  \"mcp\": {},\n",
+                "  \"plugin\": {},\n",
                 "  \"items\": {}\n",
                 "}}\n"
             ),
+            json::escape(self.scope),
             json::escape(&self.config_dir),
             json::escape(&self.marker_path),
             self.dry_run,
+            self.mcp,
+            self.plugin,
             items_json,
         )
     }
@@ -190,19 +319,30 @@ impl SetupReport {
     pub fn to_human(&self) -> String {
         let mut out = String::new();
         let mode = if self.dry_run { "dry-run" } else { "applied" };
-        out.push_str(&format!("rustport setup ({mode})\n"));
+        out.push_str(&format!("rustport setup ({}, {mode})\n", self.scope));
         out.push_str(&format!("  config dir: {}\n", self.config_dir));
+        out.push_str(&format!(
+            "  components: mcp={}, plugin={}\n",
+            self.mcp, self.plugin
+        ));
         out.push_str("  note: existing agent settings files are never modified automatically.\n");
+        if self.items.is_empty() {
+            out.push_str("  integrations: (none selected)\n");
+            return out;
+        }
         out.push_str("  integrations:\n");
         for item in &self.items {
+            let det = if item.detected { " (detected)" } else { "" };
             out.push_str(&format!(
-                "    - {} [{}]: {} -> merge into {}\n",
-                item.label, item.action, item.snippet_path, item.target_hint
+                "    - {} [{}:{}]{det}: {} -> {}\n",
+                item.label, item.kind, item.action, item.snippet_path, item.target_hint
             ));
         }
-        out.push_str("  mcp snippet (JSON):\n");
-        for line in MCP_SNIPPET_JSON.lines() {
-            out.push_str(&format!("    {line}\n"));
+        if self.mcp {
+            out.push_str("  mcp snippet (JSON):\n");
+            for line in MCP_SNIPPET_JSON.lines() {
+                out.push_str(&format!("    {line}\n"));
+            }
         }
         out
     }
@@ -229,8 +369,27 @@ fn is_safe_base_dir(path: &Path) -> bool {
     true
 }
 
-/// Resolve the per-user configuration directory (`<config>/rustport`) safely
-/// using only `std::env`, returning `None` if no valid absolute directory is set.
+/// Resolve the per-user global home directory safely using only `std::env`.
+pub fn resolve_home_dir() -> Option<PathBuf> {
+    if let Some(home) = env::var_os("HOME") {
+        let p = PathBuf::from(home);
+        if is_safe_base_dir(&p) {
+            return Some(p);
+        }
+    }
+    if cfg!(windows) {
+        if let Some(profile) = env::var_os("USERPROFILE") {
+            let p = PathBuf::from(profile);
+            if is_safe_base_dir(&p) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Resolve the per-user global configuration directory (`<config>/rustport`)
+/// safely using only `std::env`, returning `None` if no valid absolute dir is set.
 pub fn resolve_config_dir() -> Option<PathBuf> {
     if let Some(xdg) = env::var_os("XDG_CONFIG_HOME") {
         let p = PathBuf::from(xdg);
@@ -246,21 +405,107 @@ pub fn resolve_config_dir() -> Option<PathBuf> {
             }
         }
     }
-    if let Some(home) = env::var_os("HOME") {
-        let p = PathBuf::from(home);
-        if is_safe_base_dir(&p) {
-            return Some(p.join(".config").join(APP_DIR_NAME));
+    resolve_home_dir().map(|h| h.join(".config").join(APP_DIR_NAME))
+}
+
+/// Resolve the target base directory for `scope`:
+/// - `Project`: current working directory
+/// - `Global`: user home directory
+pub fn resolve_scope_root(scope: SetupScope) -> Option<PathBuf> {
+    match scope {
+        SetupScope::Project => env::current_dir().ok().filter(|p| is_safe_base_dir(p)),
+        SetupScope::Global => resolve_home_dir(),
+    }
+}
+
+/// Resolve the snippet config directory for `scope`:
+/// - `Project`: `<cwd>/.rustport`
+/// - `Global`: `<XDG_CONFIG_HOME|APPDATA|HOME/.config>/rustport`
+pub fn resolve_snippet_dir(scope: SetupScope) -> Option<PathBuf> {
+    match scope {
+        SetupScope::Project => env::current_dir()
+            .ok()
+            .filter(|p| is_safe_base_dir(p))
+            .map(|p| p.join(PROJECT_CONFIG_DIR_NAME)),
+        SetupScope::Global => resolve_config_dir(),
+    }
+}
+
+/// Detect which agent harnesses appear present under `base_dir` for `scope`.
+/// Uses `symlink_metadata` so symlinks are never followed.
+pub fn detect_installed_agents(scope: SetupScope, base_dir: &Path) -> Vec<AgentTarget> {
+    let mut found = Vec::new();
+    for target in AgentTarget::ALL {
+        let detected = target.detect_markers(scope).iter().any(|marker| {
+            let candidate = base_dir.join(marker);
+            fs::symlink_metadata(&candidate).is_ok()
+        });
+        if detected {
+            found.push(*target);
         }
     }
-    if cfg!(windows) {
-        if let Some(profile) = env::var_os("USERPROFILE") {
-            let p = PathBuf::from(profile);
-            if is_safe_base_dir(&p) {
-                return Some(p.join(".config").join(APP_DIR_NAME));
+    found
+}
+
+/// Render supported harnesses and detection status for `rustport setup --list`.
+pub fn format_agent_list(scope: SetupScope, base_dir: &Path, as_json: bool) -> String {
+    let detected = detect_installed_agents(scope, base_dir);
+    if as_json {
+        let mut items = String::from("[");
+        for (idx, target) in AgentTarget::ALL.iter().enumerate() {
+            if idx > 0 {
+                items.push(',');
             }
+            let is_det = detected.contains(target);
+            items.push_str(&format!(
+                "\n    {{\"agent\": {}, \"label\": {}, \"detected\": {}, \"mcp_snippet\": {}, \"skill_dir\": {}, \"target_hint\": {}}}",
+                json::escape(target.as_str()),
+                json::escape(target.label()),
+                is_det,
+                json::escape(target.snippet_file_name()),
+                json::escape(target.skill_rel_dir(scope)),
+                json::escape(target.target_hint()),
+            ));
         }
+        if !AgentTarget::ALL.is_empty() {
+            items.push_str("\n  ");
+        }
+        items.push(']');
+        return format!(
+            concat!(
+                "{{\n",
+                "  \"schema_version\": 1,\n",
+                "  \"tool\": \"rustport\",\n",
+                "  \"command\": \"setup\",\n",
+                "  \"scope\": {},\n",
+                "  \"agents\": {}\n",
+                "}}\n"
+            ),
+            json::escape(scope.as_str()),
+            items,
+        );
     }
-    None
+
+    let mut out = format!("Supported agent harnesses (scope: {}):\n", scope.as_str());
+    for target in AgentTarget::ALL {
+        let mark = if detected.contains(target) {
+            "[detected]"
+        } else {
+            "[available]"
+        };
+        out.push_str(&format!(
+            "  {:<12} {:<11} {}  (skill: {})\n",
+            target.as_str(),
+            mark,
+            target.label(),
+            target.skill_rel_dir(scope),
+        ));
+    }
+    out.push_str("\nExamples:\n");
+    out.push_str("  rustport setup -a claude -a cursor --mcp\n");
+    out.push_str("  rustport setup -a antigravity --plugin -g\n");
+    out.push_str("  rustport setup --all --yes\n");
+    out
 }
 
 /// Return the path to the one-time first-run onboarding marker file.
@@ -273,6 +518,19 @@ pub fn onboarding_marker_path() -> Option<PathBuf> {
 pub fn has_onboarding_seen(config_dir: &Path) -> bool {
     let marker = config_dir.join(ONBOARDING_MARKER_NAME);
     fs::symlink_metadata(&marker).is_ok()
+}
+
+/// Decide lazily whether bare `rustport` (no subcommand) should auto-launch the
+/// interactive setup wizard on first run.
+pub fn should_auto_setup_bare_command<F: FnOnce() -> bool>(
+    marker_exists: bool,
+    env_disabled: bool,
+    probe_tty: F,
+) -> bool {
+    if env_disabled || marker_exists {
+        return false;
+    }
+    probe_tty()
 }
 
 /// Decide lazily whether to prompt the user for first-run plugin/MCP onboarding.
@@ -302,11 +560,17 @@ pub fn should_prompt_onboarding<F: FnOnce() -> bool>(
     probe_tty()
 }
 
-/// True when `RUSTPORT_NO_ONBOARD` is set to a truthy value (`1`, `true`, `yes`).
+/// True when `RUSTPORT_NO_ONBOARD` or `CI` is set to a truthy value (`1`, `true`, `yes`).
 pub fn onboarding_disabled_by_env() -> bool {
-    env::var("RUSTPORT_NO_ONBOARD")
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false)
+    for key in ["RUSTPORT_NO_ONBOARD", "CI"] {
+        let disabled = env::var(key)
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
+        if disabled {
+            return true;
+        }
+    }
+    false
 }
 
 /// Ensure `config_dir` exists without calling `fs::create_dir_all` on any
@@ -374,18 +638,10 @@ pub fn mark_onboarding_seen(config_dir: &Path) -> Result<(), SafetyError> {
     staged.commit()
 }
 
-pub fn run_onboarding_prompt_io<R: BufRead, W: Write>(
+fn read_prompt_line<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
-) -> Result<bool, SafetyError> {
-    write!(
-        writer,
-        "First time running rustport! Set up AI agent plugin / MCP server snippets now? [y/N]: "
-    )
-    .map_err(|e| SafetyError::runtime(format!("failed to write onboarding prompt: {e}")))?;
-    writer
-        .flush()
-        .map_err(|e| SafetyError::runtime(format!("failed to flush onboarding prompt: {e}")))?;
+) -> Result<String, SafetyError> {
     let mut buf = Vec::new();
     let n = io::Read::take(reader, MAX_SETUP_PROMPT_BYTES as u64 + 1)
         .read_until(b'\n', &mut buf)
@@ -399,7 +655,22 @@ pub fn run_onboarding_prompt_io<R: BufRead, W: Write>(
             "input line exceeds {MAX_SETUP_PROMPT_BYTES}-byte limit"
         )));
     }
-    let raw_str = String::from_utf8_lossy(&buf);
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+pub fn run_onboarding_prompt_io<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+) -> Result<bool, SafetyError> {
+    write!(
+        writer,
+        "First time running rustport! Set up AI agent plugin / MCP server snippets now? [y/N]: "
+    )
+    .map_err(|e| SafetyError::runtime(format!("failed to write onboarding prompt: {e}")))?;
+    writer
+        .flush()
+        .map_err(|e| SafetyError::runtime(format!("failed to flush onboarding prompt: {e}")))?;
+    let raw_str = read_prompt_line(reader, writer)?;
     let trimmed = raw_str.trim();
     let lower = trimmed.to_ascii_lowercase();
     match lower.as_str() {
@@ -414,6 +685,124 @@ pub fn run_onboarding_prompt_io<R: BufRead, W: Write>(
     }
 }
 
+/// Interactive setup wizard mirroring `npx skills add` & `npx add-mcp` UX:
+/// pre-selects detected harnesses, lets user pick harnesses + optional MCP/Plugin.
+/// Returns `Ok(None)` when the user chooses to skip.
+pub fn run_setup_wizard_io<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    scope: SetupScope,
+    detected: &[AgentTarget],
+) -> Result<Option<(Vec<AgentTarget>, SetupComponents)>, SafetyError> {
+    writeln!(writer, "rustport setup wizard (scope: {})", scope.as_str())
+        .map_err(|e| SafetyError::runtime(format!("failed to write wizard output: {e}")))?;
+    for (idx, target) in AgentTarget::ALL.iter().enumerate() {
+        let mark = if detected.contains(target) { "*" } else { " " };
+        writeln!(
+            writer,
+            "  [{}] {} {} ({})",
+            idx + 1,
+            mark,
+            target.label(),
+            target.as_str()
+        )
+        .map_err(|e| SafetyError::runtime(format!("failed to write wizard output: {e}")))?;
+    }
+    let default_hint = if detected.is_empty() {
+        "all".to_string()
+    } else {
+        detected
+            .iter()
+            .map(|t| t.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    write!(
+        writer,
+        "Select agents (comma-separated numbers/ids, 'all', 'skip', or Enter for [{default_hint}]): "
+    )
+    .map_err(|e| SafetyError::runtime(format!("failed to write wizard prompt: {e}")))?;
+    writer
+        .flush()
+        .map_err(|e| SafetyError::runtime(format!("failed to flush wizard prompt: {e}")))?;
+
+    let raw_agents = read_prompt_line(reader, writer)?;
+    let trimmed_agents = raw_agents.trim();
+    let targets = if trimmed_agents.is_empty() {
+        if detected.is_empty() {
+            AgentTarget::ALL.to_vec()
+        } else {
+            detected.to_vec()
+        }
+    } else if matches!(trimmed_agents.to_ascii_lowercase().as_str(), "skip" | "none" | "n" | "no") {
+        return Ok(None);
+    } else {
+        parse_wizard_agent_selection(trimmed_agents)?
+    };
+
+    write!(
+        writer,
+        "Install components: [1] Both MCP + Plugin/Skill (default), [2] MCP only, [3] Plugin/Skill only, [4] Skip: "
+    )
+    .map_err(|e| SafetyError::runtime(format!("failed to write component prompt: {e}")))?;
+    writer
+        .flush()
+        .map_err(|e| SafetyError::runtime(format!("failed to flush component prompt: {e}")))?;
+
+    let raw_comp = read_prompt_line(reader, writer)?;
+    let comp_trim = raw_comp.trim();
+    let components = match comp_trim.to_ascii_lowercase().as_str() {
+        "" | "1" | "both" => SetupComponents {
+            mcp: true,
+            plugin: true,
+        },
+        "2" | "mcp" => SetupComponents {
+            mcp: true,
+            plugin: false,
+        },
+        "3" | "plugin" | "skill" => SetupComponents {
+            mcp: false,
+            plugin: true,
+        },
+        "4" | "skip" | "none" | "n" | "no" => return Ok(None),
+        _ => {
+            return Err(SafetyError::new(format!(
+                "invalid component choice: '{}' (expected 1, 2, 3, or 4)",
+                sanitize_terminal_echo(comp_trim)
+            )));
+        }
+    };
+
+    Ok(Some((targets, components)))
+}
+
+fn parse_wizard_agent_selection(raw: &str) -> Result<Vec<AgentTarget>, SafetyError> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let token = part.trim();
+        if token.is_empty() {
+            continue;
+        }
+        if let Ok(num) = token.parse::<usize>() {
+            if (1..=AgentTarget::ALL.len()).contains(&num) {
+                push_unique(&mut out, AgentTarget::ALL[num - 1]);
+                continue;
+            }
+            return Err(SafetyError::new(format!(
+                "invalid agent number '{num}' (expected 1..={})",
+                AgentTarget::ALL.len()
+            )));
+        }
+        for target in AgentTarget::parse(token)? {
+            push_unique(&mut out, target);
+        }
+    }
+    if out.is_empty() {
+        return Err(SafetyError::new("no agents selected"));
+    }
+    Ok(out)
+}
+
 /// Run the interactive first-run onboarding prompt on an interactive TTY.
 /// Returns `Ok(true)` if the user wants to generate MCP/plugin snippets now.
 pub fn prompt_onboarding() -> Result<bool, SafetyError> {
@@ -426,19 +815,69 @@ pub fn prompt_onboarding() -> Result<bool, SafetyError> {
     run_onboarding_prompt_io(&mut reader, &mut stderr)
 }
 
-/// Plan or write non-destructive standalone MCP config snippets into `config_dir`.
-/// Never modifies existing user agent configuration files directly.
-pub fn run_setup(
-    targets: &[AgentTarget],
+/// Run the interactive setup wizard on an interactive TTY.
+pub fn prompt_setup_wizard(
+    scope: SetupScope,
+    detected: &[AgentTarget],
+) -> Result<Option<(Vec<AgentTarget>, SetupComponents)>, SafetyError> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() || !io::stderr().is_terminal() {
+        return Ok(None);
+    }
+    let stdin = io::stdin();
+    let mut reader = stdin.lock();
+    let mut stderr = io::stderr().lock();
+    run_setup_wizard_io(&mut reader, &mut stderr, scope, detected)
+}
+
+fn write_or_plan_file(
+    dest: &Path,
+    contents: &str,
     dry_run: bool,
     force: bool,
-    override_dir: Option<&Path>,
+    label: &str,
+) -> Result<&'static str, SafetyError> {
+    let exists = match fs::symlink_metadata(dest) {
+        Ok(_) => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => {
+            return Err(SafetyError::runtime(format!(
+                "failed to inspect setup file '{label}': {e}"
+            )));
+        }
+    };
+    if exists && !force {
+        Ok("skip_exists")
+    } else if dry_run {
+        Ok("would_write")
+    } else if let Some(mut staged) = safety::open_staged_write_nofollow(dest, force)? {
+        staged
+            .file_mut()
+            .write_all(contents.as_bytes())
+            .map_err(|e| SafetyError::runtime(format!("failed to write setup file '{label}': {e}")))?;
+        staged.commit()?;
+        Ok("written")
+    } else {
+        Ok("skip_exists")
+    }
+}
+
+/// Plan or write non-destructive standalone MCP snippets and/or optional
+/// plugin/skill (`SKILL.md`) files for the chosen `targets`, `scope`, and
+/// `components`. Never modifies existing user agent settings files directly.
+pub fn run_setup_with_options(
+    targets: &[AgentTarget],
+    scope: SetupScope,
+    components: SetupComponents,
+    dry_run: bool,
+    force: bool,
+    override_config_dir: Option<&Path>,
+    override_scope_root: Option<&Path>,
 ) -> Result<SetupReport, SafetyError> {
-    let config_dir = match override_dir {
+    let config_dir = match override_config_dir {
         Some(p) => p.to_path_buf(),
-        None => resolve_config_dir().ok_or_else(|| {
+        None => resolve_snippet_dir(scope).ok_or_else(|| {
             SafetyError::runtime(
-                "could not resolve a safe user config directory (set HOME, XDG_CONFIG_HOME, or APPDATA)",
+                "could not resolve a safe config directory (set HOME, XDG_CONFIG_HOME, or APPDATA)",
             )
         })?,
     };
@@ -448,62 +887,102 @@ pub fn run_setup(
         ));
     }
 
-    let root = if dry_run {
+    let scope_root = match override_scope_root {
+        Some(p) => p.to_path_buf(),
+        None => resolve_scope_root(scope).unwrap_or_else(|| config_dir.clone()),
+    };
+    if !is_safe_base_dir(&scope_root) {
+        return Err(SafetyError::new(
+            "safety block: setup scope root must be an absolute path without traversal or control chars",
+        ));
+    }
+
+    let detected = detect_installed_agents(scope, &scope_root);
+    let root = if dry_run || !components.mcp {
         config_dir.clone()
     } else {
         ensure_config_dir_no_symlink(&config_dir)?
     };
 
-    let mut items = Vec::with_capacity(targets.len());
+    let mut items = Vec::with_capacity(
+        targets.len() * (usize::from(components.mcp) + usize::from(components.plugin)),
+    );
+
     for target in targets {
-        let fname = target.snippet_file_name();
-        let dest = root.join(fname);
-        let exists = match fs::symlink_metadata(&dest) {
-            Ok(_) => true,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-            Err(e) => {
-                return Err(SafetyError::runtime(format!(
-                    "failed to inspect setup snippet '{fname}': {e}"
-                )));
-            }
-        };
-        let action = if exists && !force {
-            "skip_exists"
-        } else if dry_run {
-            "would_write"
-        } else if let Some(mut staged) = safety::open_staged_write_nofollow(&dest, force)? {
-            staged
-                .file_mut()
-                .write_all(target.snippet().as_bytes())
-                .map_err(|e| {
-                    SafetyError::runtime(format!("failed to write setup snippet '{fname}': {e}"))
-                })?;
-            staged.commit()?;
-            "written"
-        } else {
-            "skip_exists"
-        };
-        items.push(SetupPlanItem {
-            agent: target.as_str(),
-            label: target.label(),
-            snippet_path: dest.to_string_lossy().replace('\\', "/"),
-            target_hint: target.target_hint(),
-            action,
-            snippet: target.snippet(),
-        });
+        let is_detected = detected.contains(target);
+        if components.mcp {
+            let fname = target.snippet_file_name();
+            let dest = root.join(fname);
+            let action = write_or_plan_file(&dest, target.snippet(), dry_run, force, fname)?;
+            items.push(SetupPlanItem {
+                agent: target.as_str(),
+                label: target.label(),
+                kind: "mcp",
+                detected: is_detected,
+                snippet_path: dest.to_string_lossy().replace('\\', "/"),
+                target_hint: target.target_hint(),
+                action,
+                snippet: target.snippet(),
+            });
+        }
+        if components.plugin {
+            let skill_dir = scope_root.join(target.skill_rel_dir(scope));
+            let safe_dir = if dry_run {
+                skill_dir.clone()
+            } else {
+                ensure_config_dir_no_symlink(&skill_dir)?
+            };
+            let dest = safe_dir.join("SKILL.md");
+            let action = write_or_plan_file(&dest, SKILL_MD_CONTENT, dry_run, force, "SKILL.md")?;
+            items.push(SetupPlanItem {
+                agent: target.as_str(),
+                label: target.label(),
+                kind: "plugin",
+                detected: is_detected,
+                snippet_path: dest.to_string_lossy().replace('\\', "/"),
+                target_hint: target.skill_rel_dir(scope),
+                action,
+                snippet: "SKILL.md",
+            });
+        }
     }
 
-    let marker_path = root
+    let marker_path = resolve_config_dir()
+        .unwrap_or_else(|| root.clone())
         .join(ONBOARDING_MARKER_NAME)
         .to_string_lossy()
         .replace('\\', "/");
 
     Ok(SetupReport {
+        scope: scope.as_str(),
         config_dir: root.to_string_lossy().replace('\\', "/"),
         marker_path,
         dry_run,
+        mcp: components.mcp,
+        plugin: components.plugin,
         items,
     })
+}
+
+/// Convenience wrapper for legacy MCP-only global setup callers.
+pub fn run_setup(
+    targets: &[AgentTarget],
+    dry_run: bool,
+    force: bool,
+    override_dir: Option<&Path>,
+) -> Result<SetupReport, SafetyError> {
+    run_setup_with_options(
+        targets,
+        SetupScope::Global,
+        SetupComponents {
+            mcp: true,
+            plugin: false,
+        },
+        dry_run,
+        force,
+        override_dir,
+        override_dir,
+    )
 }
 
 #[cfg(test)]
@@ -524,6 +1003,11 @@ mod tests {
         assert!(!should_prompt_onboarding("scan", &[], false, true, panic_probe));
         assert!(!should_prompt_onboarding("scan", &[], false, false, || false));
         assert!(should_prompt_onboarding("scan", &[], false, false, || true));
+
+        assert!(!should_auto_setup_bare_command(true, false, panic_probe));
+        assert!(!should_auto_setup_bare_command(false, true, panic_probe));
+        assert!(!should_auto_setup_bare_command(false, false, || false));
+        assert!(should_auto_setup_bare_command(false, false, || true));
     }
 
     #[test]
@@ -556,49 +1040,166 @@ mod tests {
     }
 
     #[test]
-    fn setup_dry_run_writes_nothing_and_respects_existing_files_without_force() {
+    fn setup_wizard_supports_default_subset_optional_components_and_skip() {
+        let mut out = Vec::new();
+        let detected = vec![AgentTarget::Claude, AgentTarget::Antigravity];
+
+        // Enter accepts detected agents; "2" picks MCP only.
+        let mut r1 = io::Cursor::new(&b"\n2\n"[..]);
+        let (t1, c1) = run_setup_wizard_io(&mut r1, &mut out, SetupScope::Project, &detected)
+            .unwrap()
+            .unwrap();
+        assert_eq!(t1, detected);
+        assert!(c1.mcp && !c1.plugin);
+
+        // Numbers/aliases + "3" picks Plugin/Skill only.
+        let mut r2 = io::Cursor::new(&b"1,cursor,antigravity\n3\n"[..]);
+        let (t2, c2) = run_setup_wizard_io(&mut r2, &mut out, SetupScope::Project, &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            t2,
+            vec![AgentTarget::Claude, AgentTarget::Cursor, AgentTarget::Antigravity]
+        );
+        assert!(!c2.mcp && c2.plugin);
+
+        // "skip" returns None without selecting anything.
+        let mut r3 = io::Cursor::new(&b"skip\n"[..]);
+        assert!(run_setup_wizard_io(&mut r3, &mut out, SetupScope::Project, &detected)
+            .unwrap()
+            .is_none());
+
+        // Hostile component choice is sanitized.
+        let mut r4 = io::Cursor::new(&b"claude\n\x1b[31mbad\n"[..]);
+        let err = run_setup_wizard_io(&mut r4, &mut out, SetupScope::Project, &detected)
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains('\x1b'), "{err}");
+        assert!(err.contains("'bad'"), "{err}");
+    }
+
+    #[test]
+    fn setup_dry_run_optional_components_and_force_behavior() {
         let tmp = env::current_dir()
             .unwrap()
             .join("target")
             .join("rustport-setup-test");
         let _ = fs::remove_dir_all(&tmp);
-        let targets = AgentTarget::parse("all").unwrap();
+        let cfg_dir = tmp.join(".rustport");
+        let targets = vec![AgentTarget::Claude, AgentTarget::Antigravity];
 
-        // Dry-run must not create the directory or any snippet files.
-        let dry = run_setup(&targets, true, false, Some(&tmp)).unwrap();
+        // Dry-run with both MCP + Plugin writes nothing.
+        let dry = run_setup_with_options(
+            &targets,
+            SetupScope::Project,
+            SetupComponents {
+                mcp: true,
+                plugin: true,
+            },
+            true,
+            false,
+            Some(&cfg_dir),
+            Some(&tmp),
+        )
+        .unwrap();
         assert!(dry.dry_run);
-        assert_eq!(dry.items.len(), 5);
+        assert_eq!(dry.scope, "project");
+        assert_eq!(dry.items.len(), 4);
         assert!(dry.items.iter().all(|i| i.action == "would_write"));
-        assert!(!tmp.exists());
-        assert!(dry.to_json().contains("\"schema_version\": 1"));
+        assert!(!cfg_dir.exists());
+        assert!(!tmp.join(".claude").exists());
 
-        // Real write creates snippets atomically (including nested missing parents).
-        let nested = tmp.join("nested").join("cfg");
-        let applied = run_setup(&targets, false, false, Some(&nested)).unwrap();
-        assert!(applied.items.iter().all(|i| i.action == "written"));
-        assert!(nested.join("mcp.claude.json").is_file());
-        assert!(nested.join("mcp.codex.toml").is_file());
+        // Plugin-only writes SKILL.md without touching .rustport MCP snippets.
+        let plugin_only = run_setup_with_options(
+            &targets,
+            SetupScope::Project,
+            SetupComponents {
+                mcp: false,
+                plugin: true,
+            },
+            false,
+            false,
+            Some(&cfg_dir),
+            Some(&tmp),
+        )
+        .unwrap();
+        assert!(plugin_only.items.iter().all(|i| i.kind == "plugin" && i.action == "written"));
+        assert!(!cfg_dir.exists());
+        assert!(tmp.join(".claude/skills/rustport/SKILL.md").is_file());
+        assert!(tmp.join(".agent/skills/rustport/SKILL.md").is_file());
 
-        // Re-running without --force skips existing files.
-        let again = run_setup(&targets, false, false, Some(&nested)).unwrap();
+        // MCP-only writes snippets; re-run skips; --force overwrites.
+        let mcp_only = run_setup_with_options(
+            &targets,
+            SetupScope::Project,
+            SetupComponents {
+                mcp: true,
+                plugin: false,
+            },
+            false,
+            false,
+            Some(&cfg_dir),
+            Some(&tmp),
+        )
+        .unwrap();
+        assert!(mcp_only.items.iter().all(|i| i.kind == "mcp" && i.action == "written"));
+        assert!(cfg_dir.join("mcp.claude.json").is_file());
+        assert!(cfg_dir.join("mcp.antigravity.json").is_file());
+
+        let again = run_setup_with_options(
+            &targets,
+            SetupScope::Project,
+            SetupComponents {
+                mcp: true,
+                plugin: false,
+            },
+            false,
+            false,
+            Some(&cfg_dir),
+            Some(&tmp),
+        )
+        .unwrap();
         assert!(again.items.iter().all(|i| i.action == "skip_exists"));
 
-        // Re-running with --force overwrites existing files.
-        let forced = run_setup(&targets, false, true, Some(&nested)).unwrap();
+        let forced = run_setup_with_options(
+            &targets,
+            SetupScope::Project,
+            SetupComponents {
+                mcp: true,
+                plugin: false,
+            },
+            false,
+            true,
+            Some(&cfg_dir),
+            Some(&tmp),
+        )
+        .unwrap();
         assert!(forced.items.iter().all(|i| i.action == "written"));
 
+        // Detection sees real directories.
+        let det = detect_installed_agents(SetupScope::Project, &tmp);
+        assert!(det.contains(&AgentTarget::Claude));
+        assert!(det.contains(&AgentTarget::Antigravity));
+
         // Marker check & atomic creation are idempotent.
-        assert!(!has_onboarding_seen(&nested));
-        mark_onboarding_seen(&nested).unwrap();
-        assert!(has_onboarding_seen(&nested));
-        mark_onboarding_seen(&nested).unwrap();
+        assert!(!has_onboarding_seen(&cfg_dir));
+        mark_onboarding_seen(&cfg_dir).unwrap();
+        assert!(has_onboarding_seen(&cfg_dir));
+        mark_onboarding_seen(&cfg_dir).unwrap();
 
         let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
-    fn agent_target_parse_preserves_case_and_sanitizes_dcs() {
-        assert_eq!(AgentTarget::parse("claude").unwrap(), vec![AgentTarget::Claude]);
+    fn agent_target_parse_aliases_preserves_case_and_sanitizes_dcs() {
+        assert_eq!(AgentTarget::parse("claude-code").unwrap(), vec![AgentTarget::Claude]);
+        assert_eq!(AgentTarget::parse("gemini-cli").unwrap(), vec![AgentTarget::Gemini]);
+        assert_eq!(
+            AgentTarget::parse("cursor,antigravity").unwrap(),
+            vec![AgentTarget::Cursor, AgentTarget::Antigravity]
+        );
+        assert_eq!(AgentTarget::parse("all").unwrap().len(), 7);
+
         let err_case = AgentTarget::parse("MyAgent").unwrap_err().to_string();
         assert!(err_case.contains("'MyAgent'"), "{err_case}");
 
