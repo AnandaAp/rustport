@@ -54,7 +54,7 @@ Only `dioxus`, `leptos`, and `yew` get HTML/JSX/SFC converted automatically. For
 Check read-only progress and next batch suggestions with `$BIN status --output <OUT> [--limit N] --json`.
 To port selectively in small batches, pass repeatable `--only <GLOB>` or `--file <PATH>` (non-matching UI files are recorded as `filtered_by_only`).
 To continue a previous port without touching converted modules, re-run `port` with `--resume` and check `already_done`/`retried`/`newly_converted` in the JSON.
-Self-check with `$BIN doctor --json`; shell completions via `$BIN completions <bash|zsh|fish|powershell>`.
+Self-check with `$BIN doctor --json`; shell completions via `$BIN completions <bash|zsh|fish|powershell>`; generate standalone MCP snippets non-destructively via `$BIN setup --agent all --dry-run --json` (suppress first-run TTY onboarding with `--no-prompt` or `RUSTPORT_NO_ONBOARD=1`).
 MCP clients can run `$BIN mcp` (stdio JSON-RPC) for native `scan`/`frameworks`/`doctor`/`convert_html`/`convert_jsx`/`convert_sfc`/`port`/`status`/`update` tools plus `prompts/list` & `prompts/get` (`port-project`, `continue-port`); MCP `port` is dry-run by default and writes only with `dry_run: false` plus `confirm: true`.
 For standalone `.rs` file(s) from a folder (no `Cargo.toml`, `assets/`, manifest, state, or plan):
 `$BIN port --source <SRC> --output <OUT> --framework <id> --files-only --json` (cannot combine with `--copy-assets` or `--resume`).

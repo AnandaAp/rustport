@@ -30,7 +30,10 @@
   `prompts/get`): `port-project` and `continue-port`. Port is dry-run by
   default; a real write requires dry_run=false and confirm=true.
 - CLI with --json on scan, frameworks, port (--only/--file/--resume), status,
-  update (/update), doctor. Human terminal output adapts to TTY / NO_COLOR /
+  update (/update), setup (--agent/--dry-run/--force/--no-prompt), doctor.
+  First interactive TTY run offers standalone MCP snippet setup once
+  (onboarding_seen marker; suppress with --json, --no-prompt, or
+  RUSTPORT_NO_ONBOARD=1). Human terminal output adapts to TTY / NO_COLOR /
   TERM=dumb (grouped tree for scan & port --dry-run, actionable exit-2 hints,
   TTY-only stderr progress; zero ANSI codes on pipes or --json). Exit codes:
   0 ok, 1 runtime error, 2 usage or safety violation.
