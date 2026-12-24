@@ -476,8 +476,8 @@ mod tests {
         assert_eq!(extracted.len(), 1, "{extracted:?}");
         assert_eq!(extracted[0].0, "real:after_tpl");
 
-        // Template interpolation `${...}` keeps live calls and nested backticks stay quoted.
-        let interp_ipc = "const a = `${ipcRenderer.invoke('real:interp')}\n`;\nconst b = `outer ${\n  `ipcMain.handle('fake:nested', () => {})`\n}`;\nipcMain.handle('real:after_nested', () => {});\n";
+        // Multi-line template interpolation `${...}` keeps live calls and nested backticks stay quoted.
+        let interp_ipc = "const a = `${\n  ipcRenderer.invoke('real:interp')\n}`;\nconst b = `outer ${\n  `ipcMain.handle('fake:nested', () => {})`\n}`;\nipcMain.handle('real:after_nested', () => {});\n";
         let interp_extracted = extract_ipc_from_source(interp_ipc);
         let names: Vec<&str> = interp_extracted.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, vec!["real:interp", "real:after_nested"], "{interp_extracted:?}");

@@ -575,10 +575,8 @@ pub(crate) fn strip_c_comments_line(
                 && i + 1 < bytes.len()
                 && bytes[i + 1] == b'{'
             {
-                if let Some(start) = backtick_start_out_len.take() {
-                    out.truncate(start);
-                    out.push(' ');
-                }
+                backtick_start_out_len = None;
+                out.push_str("${");
                 tpl_expr_stack.push(0);
                 in_quote = None;
                 i += 2;
@@ -616,8 +614,9 @@ pub(crate) fn strip_c_comments_line(
                 if let Some(top) = tpl_expr_stack.last_mut() {
                     if *top == 0 {
                         tpl_expr_stack.pop();
-                        *in_backtick = true;
-                        out.push(' ');
+                        in_quote = Some(b'`');
+                        backtick_start_out_len = None;
+                        out.push('}');
                         i += 1;
                         continue;
                     }
@@ -1597,6 +1596,20 @@ mod tests {
         let edge_routes = extract_express_routes(ml_js_edge);
         assert_eq!(edge_routes.len(), 1, "{edge_routes:?}");
         assert_eq!(edge_routes[0].raw_path, "/real-same-line");
+
+        // Single-line JS/TS template literal with `${...}` stays intact verbatim.
+        let mut bc = false;
+        let mut bt = false;
+        let mut tpl_stack = Vec::new();
+        let kept = strip_c_comments_line(
+            "app.get(`/users/${id}`, h); // comment",
+            &mut bc,
+            &mut bt,
+            &mut tpl_stack,
+            true,
+        );
+        assert_eq!(kept.trim_end(), "app.get(`/users/${id}`, h);");
+        assert!(!bc && !bt && tpl_stack.is_empty());
 
         // Multi-line Go raw string: opening-line fake route ignored, and `\`` closes raw string (Go has no escapes in backticks).
         let ml_go = "const sql = `r.GET(\"/fake-go-open\", h)\n/* comment\nr.GET(\"/fake-raw\", h)\n\\`\nr.GET(\"/real-after-raw\", h)\n";
