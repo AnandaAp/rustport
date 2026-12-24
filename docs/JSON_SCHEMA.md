@@ -164,7 +164,7 @@ Std-only, offline-safe version check and SemVer 2.0.0 comparator (`rustport upda
 text is a JSON object (scan, port, status, update, doctor, frameworks). It is the same
 object as the CLI JSON above, and `schema_version: 1` is guaranteed: an
 object without the marker gains it as the first key. Convert tools return
-Rust source text only, so they have no `structuredContent`.
+Rust source text only, so they have no `structuredContent`. The MCP server also advertises `prompts` (`prompts/list`, `prompts/get`) with built-in dry-run-first workflows (`port-project`, `continue-port`).
 
 ## Exit codes
 

@@ -1023,3 +1023,36 @@ fn v022_selective_port_only_file_and_update_hardening_e2e() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v022_mcp_prompts_list_and_get_end_to_end() {
+    let input = concat!(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"prompts/list\"}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"prompts/get\",\"params\":{\"name\":\"port-project\",\"arguments\":{\"source\":\"./src\",\"output\":\"./out\",\"framework\":\"dioxus\"}}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"prompts/get\",\"params\":{\"name\":\"continue-port\",\"arguments\":{\"source\":\"./src\",\"output\":\"./out\",\"limit\":\"3\"}}}\n"
+    );
+    let mut child = Command::new(bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let lines: Vec<String> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[0].contains("\"port-project\"") && lines[0].contains("\"continue-port\""));
+    assert!(lines[1].contains("dry_run: true") && lines[1].contains("dioxus"));
+    assert!(lines[2].contains("resume: true") && lines[2].contains("limit") && lines[2].contains("3"));
+}
