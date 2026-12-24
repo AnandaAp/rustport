@@ -4,19 +4,7 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.2-rc.3] - 2026-12-24 (Pre-release)
-
-### Changed
-- **Documentation & example parity (`README.md`, `src/lib.rs`, `examples/ported-sveltekit-tailwind-app/`)**: Synced `README.md` and crate-root rustdoc with all `v0.2.2` features (`status`, `update`/`/update`, selective `--only`/`--file`, MCP `prompts`, adaptive CLI UI `NO_COLOR`/tree/hints) and updated the committed SvelteKit example `page_2.rs` with merged static + conditional `class`.
-
-## [0.2.2-rc.2] - 2026-12-24 (Pre-release)
-
-### Fixed
-- **SFC static + conditional class merging (`src/sfc_convert.rs`)**: Merges static `class="..."` with Svelte `class:name={cond}` and Vue `:class` directives into a single conditional `class` attribute across Dioxus, Leptos, and Yew instead of emitting duplicate `class` attributes.
-- **Windows verbatim path display (`src/paths.rs`)**: Strips `\\?\` (and converts `\\?\UNC\`) in `normalize_display` so `rustport status` output and copy-pasteable `hint:` commands emit clean `C:/...` paths instead of `//?/C:/...`.
-- **Scan tree deduplication (`src/scanner.rs`)**: Prevents JSX/TSX and SFC files from appearing twice in `scan`'s `Tree preview:` (once as `jsx`/`sfc` and again as `code`).
-
-## [0.2.2-rc.1] - 2026-12-24 (Pre-release)
+## [0.2.2] - 2026-12-24
 
 ### Added
 - **Read-only `status` command & MCP tool (`src/porter/state.rs`, `src/main.rs`, `src/mcp.rs`)**: Safely inspects `<output>/PORTING_STATE.json` via `open_file_nofollow`, reports completion counts/percentage, `skipped_with_reason`, and bounded `next_batch` suggestions (`--limit 1..=100`).
@@ -25,8 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **MCP `prompts` (`prompts/list`, `prompts/get`, `src/mcp.rs`)**: Advertises `prompts` capability with built-in dry-run-first workflows (`port-project` and `continue-port`).
 - **Adaptive CLI UI/UX (`src/ui.rs`, `src/scanner.rs`, `src/porter/mod.rs`, `src/main.rs`)**: `std`-only ANSI highlighting respecting `IsTerminal`, `NO_COLOR`, and `TERM=dumb` (disabled on pipes and `--json`), grouped ASCII trees for `scan` and `port --dry-run`, actionable one-line `hint:` messages on exit code `2`, and TTY-only `stderr` progress counters.
 
+### Changed
+- **Documentation & agent surface parity (`README.md`, `src/lib.rs`, `AGENTS.md`, `llms.txt`, `skills/rustport/SKILL.md`, `docs/JSON_SCHEMA.md`, `docs/SECURITY_AUDIT.md`, `examples/ported-sveltekit-tailwind-app/`)**: Synchronized all human, crate-root rustdoc, and agent docs with `v0.2.2` features and updated the committed SvelteKit example with merged static + conditional `class`.
+
+### Fixed
+- **SFC static + conditional class merging (`src/sfc_convert.rs`)**: Merges static `class="..."` with Svelte `class:name={cond}` and Vue `:class` directives into a single conditional `class` attribute across Dioxus, Leptos, and Yew instead of emitting duplicate `class` attributes.
+- **Windows verbatim path display (`src/paths.rs`)**: Strips `\\?\` (and converts `\\?\UNC\`) in `normalize_display` so `rustport status` output and copy-pasteable `hint:` commands emit clean `C:/...` paths instead of `//?/C:/...`.
+- **Scan tree deduplication (`src/scanner.rs`)**: Prevents JSX/TSX and SFC files from appearing twice in `scan`'s `Tree preview:` (once as `jsx`/`sfc` and again as `code`).
+
 ### Security
-- **`v0.2.2` hardening (`src/update.rs`, `src/ui.rs`, `src/porter/state.rs`, `src/mcp.rs`)**: Strict `{repo}/releases/tag/<safe_tag>` URL validation, draft release rejection, UTF-8 BOM stripping, UNC/NT device & system-dir blocking, TTY stdin hang guard, `--proto '=https' --tlsv1.2` pinning, terminal C0/DEL/C1 escape sanitization, `PORTING_STATE.json` control-char/length validation, and MCP `prompts/get` backtick/quote breakout blocking with JSON escaping.
+- **`v0.2.2` hardening (`src/update.rs`, `src/ui.rs`, `src/porter/state.rs`, `src/mcp.rs`, `commands/update.{md,toml}`)**: Strict `{repo}/releases/tag/<safe_tag>` URL validation, draft release rejection, UTF-8 BOM stripping, UNC/NT device & protected system-dir blocking, TTY stdin hang guard, `--proto '=https' --tlsv1.2` pinning, terminal C0/DEL/C1 escape sanitization, `PORTING_STATE.json` control-char/length validation, and MCP `prompts/get` backtick/quote breakout blocking with JSON escaping.
 
 ## [0.2.1] - 2026-12-24
 
