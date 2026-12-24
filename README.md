@@ -154,10 +154,10 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 - **Android / iOS:** `aarch64` (`.tar.gz`)
 
 ```bash
-# Example (Linux x86_64, current release v0.2.3)
-curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.2.3/rustport-v0.2.3-linux-x86_64.tar.gz \
+# Example (Linux x86_64, current release v0.2.4)
+curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.2.4/rustport-v0.2.4-linux-x86_64.tar.gz \
   | tar -xz
-sudo mv rustport-v0.2.3-linux-x86_64/rustport /usr/local/bin/
+sudo mv rustport-v0.2.4-linux-x86_64/rustport /usr/local/bin/
 rustport --help
 ```
 
@@ -270,7 +270,7 @@ Unknown keys warn in scan/port output, malformed config exits `2`, and excluded 
 ```bash
 rustport doctor            # version, framework catalog, live guardrail checks
 rustport doctor --json
-rustport update --json     # offline-safe SemVer check (--latest / --release-json - / /update)
+rustport update --json     # offline-safe SemVer check (--latest / --release-json - / --no-prompt / /update)
 rustport completions bash  # also: zsh, fish, powershell
 ```
 

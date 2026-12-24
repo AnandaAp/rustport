@@ -1356,3 +1356,26 @@ ipcMain.handle('__cmd__notes_read', () => {});
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v024_alpha01_update_confirm_and_no_prompt_e2e() {
+    // Non-TTY `rustport update --latest 9.9.9` never hangs and exits 0 with upgrade info.
+    let out = run(&["update", "--latest", "9.9.9"]);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("update available"), "{stdout}");
+    assert!(stdout.contains("v9.9.9"), "{stdout}");
+
+    // Explicit `--no-prompt` in human mode (without `--json`) exits 0 cleanly.
+    let out_np_human = run(&["update", "--latest", "9.9.9", "--no-prompt"]);
+    assert_eq!(out_np_human.status.code(), Some(0));
+    let np_human_stdout = String::from_utf8_lossy(&out_np_human.stdout);
+    assert!(np_human_stdout.contains("update available"), "{np_human_stdout}");
+
+    // Explicit `--no-prompt` flag works cleanly and preserves JSON schema_version: 1.
+    let out_np = run(&["update", "--latest", "9.9.9", "--no-prompt", "--json"]);
+    assert_eq!(out_np.status.code(), Some(0));
+    let np_stdout = String::from_utf8_lossy(&out_np.stdout);
+    assert!(np_stdout.contains("\"schema_version\": 1"), "{np_stdout}");
+    assert!(np_stdout.contains("\"update_available\": true"), "{np_stdout}");
+}

@@ -512,17 +512,25 @@ pub(crate) fn strip_line_comment(line: &str) -> &str {
     line
 }
 
+/// Nesting cap for template-literal `${...}` tracking in best-effort route extraction.
+const MAX_TPL_DEPTH: usize = 256;
+
 /// Strip `//` line comments and multi-line/inline `/* ... */` block comments
-/// while preserving string/template literals. Set `backtick_escapes = true`
-/// for JS/TS template literals (where `` \` `` is escaped) and `false` for Go raw strings.
+/// while preserving single-line string/template literals and tracking multi-line
+/// backtick strings (`in_backtick`) across lines. Set `backtick_escapes = true`
+/// for JS/TS template literals (where `` \` `` is escaped and `${...}` interpolations
+/// resume code scanning via `tpl_expr_stack`) and `false` for Go raw strings.
 pub(crate) fn strip_c_comments_line(
     line: &str,
     in_block_comment: &mut bool,
+    in_backtick: &mut bool,
+    tpl_expr_stack: &mut Vec<usize>,
     backtick_escapes: bool,
 ) -> String {
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut in_quote: Option<u8> = None;
+    let mut backtick_start_out_len: Option<usize> = None;
     let mut escaped = false;
     let mut i = 0;
 
@@ -537,15 +545,59 @@ pub(crate) fn strip_c_comments_line(
             }
             continue;
         }
-        if let Some(q) = in_quote {
+        if *in_backtick {
             let ch = line[i..].chars().next().unwrap();
-            out.push(ch);
             if escaped {
                 escaped = false;
-            } else if ch == '\\' && (q != b'`' || backtick_escapes) {
+            } else if ch == '\\' && backtick_escapes {
                 escaped = true;
-            } else if ch as u32 == q as u32 {
+            } else if backtick_escapes && ch == '$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                // Intentional best-effort cap: beyond MAX_TPL_DEPTH we stop pushing
+                // frames to prevent unbounded stack growth on adversarial input.
+                if tpl_expr_stack.len() < MAX_TPL_DEPTH {
+                    tpl_expr_stack.push(0);
+                }
+                *in_backtick = false;
+                out.push(' ');
+                i += 2;
+                continue;
+            } else if ch == '`' {
+                *in_backtick = false;
+                out.push(' ');
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+        if let Some(q) = in_quote {
+            let ch = line[i..].chars().next().unwrap();
+            if escaped {
+                out.push(ch);
+                escaped = false;
+            } else if ch == '\\' && (q != b'`' || backtick_escapes) {
+                out.push(ch);
+                escaped = true;
+            } else if q == b'`'
+                && backtick_escapes
+                && ch == '$'
+                && i + 1 < bytes.len()
+                && bytes[i + 1] == b'{'
+            {
+                backtick_start_out_len = None;
+                out.push_str("${");
+                if tpl_expr_stack.len() < MAX_TPL_DEPTH {
+                    tpl_expr_stack.push(0);
+                }
                 in_quote = None;
+                i += 2;
+                continue;
+            } else if ch as u32 == q as u32 {
+                out.push(ch);
+                if q == b'`' {
+                    backtick_start_out_len = None;
+                }
+                in_quote = None;
+            } else {
+                out.push(ch);
             }
             i += ch.len_utf8();
             continue;
@@ -562,14 +614,43 @@ pub(crate) fn strip_c_comments_line(
             }
         }
         let ch = line[i..].chars().next().unwrap();
+        if backtick_escapes && !tpl_expr_stack.is_empty() {
+            if ch == '{' {
+                if let Some(top) = tpl_expr_stack.last_mut() {
+                    *top += 1;
+                }
+            } else if ch == '}' {
+                if let Some(top) = tpl_expr_stack.last_mut() {
+                    if *top == 0 {
+                        tpl_expr_stack.pop();
+                        in_quote = Some(b'`');
+                        out.push('}');
+                        backtick_start_out_len = Some(out.len());
+                        i += 1;
+                        continue;
+                    }
+                    *top -= 1;
+                }
+            }
+        }
         // Recognize single-quoted literals in both JS/TS strings and Go rune literals
         // so Go expressions like `ch == '"'` do not invert quote parity.
         let is_quote = matches!(bytes[i], b'\'' | b'"' | b'`');
         if is_quote {
+            if bytes[i] == b'`' {
+                backtick_start_out_len = Some(out.len());
+            }
             in_quote = Some(bytes[i]);
         }
         out.push(ch);
         i += ch.len_utf8();
+    }
+    if in_quote == Some(b'`') {
+        if let Some(start) = backtick_start_out_len {
+            out.truncate(start);
+            out.push(' ');
+        }
+        *in_backtick = true;
     }
     out
 }
@@ -580,8 +661,16 @@ pub(crate) fn strip_c_comments_line(
 fn extract_express_routes(source: &str) -> Vec<RawRoute> {
     let mut out = Vec::new();
     let mut in_block_comment = false;
+    let mut in_backtick = false;
+    let mut tpl_expr_stack = Vec::new();
     for raw_line in source.lines() {
-        let cleaned = strip_c_comments_line(raw_line, &mut in_block_comment, true);
+        let cleaned = strip_c_comments_line(
+            raw_line,
+            &mut in_block_comment,
+            &mut in_backtick,
+            &mut tpl_expr_stack,
+            true,
+        );
         let line = cleaned.trim();
         if line.is_empty() {
             continue;
@@ -880,8 +969,16 @@ fn extract_python_methods_kwarg(args_tail: &str) -> Vec<&'static str> {
 fn extract_go_routes(source: &str) -> Vec<RawRoute> {
     let mut out = Vec::new();
     let mut in_block_comment = false;
+    let mut in_backtick = false;
+    let mut tpl_expr_stack = Vec::new();
     for raw_line in source.lines() {
-        let cleaned = strip_c_comments_line(raw_line, &mut in_block_comment, false);
+        let cleaned = strip_c_comments_line(
+            raw_line,
+            &mut in_block_comment,
+            &mut in_backtick,
+            &mut tpl_expr_stack,
+            false,
+        );
         let line = cleaned.trim();
         if line.is_empty() {
             continue;
@@ -1496,6 +1593,61 @@ mod tests {
         assert_eq!(routes[1].raw_path, "/users/:id/posts");
         assert_eq!(routes[2].method, "DELETE");
         assert_eq!(routes[2].raw_path, "/users/:id");
+
+        // Multi-line JS template literal containing `/*` and fake route must be ignored.
+        let ml_js = "const doc = `\n/* fake block\napp.get('/fake-template', h)\n`;\napp.get('/real-after-template', h);\n";
+        let ml_routes = extract_express_routes(ml_js);
+        assert_eq!(ml_routes.len(), 1, "{ml_routes:?}");
+        assert_eq!(ml_routes[0].raw_path, "/real-after-template");
+
+        // Opening-line fake route, escaped backtick `\`` vs `\\``, and same-line trailing comment after close.
+        let ml_js_edge = "const a = `app.get('/fake-open', h)\n\\`app.get('/fake-escaped', h)\n\\\\`; app.get(`/real-same-line`, h); // app.get('/fake-comment', h)\n";
+        let edge_routes = extract_express_routes(ml_js_edge);
+        assert_eq!(edge_routes.len(), 1, "{edge_routes:?}");
+        assert_eq!(edge_routes[0].raw_path, "/real-same-line");
+
+        // Single-line JS/TS template literal with `${...}` stays intact verbatim.
+        let mut bc = false;
+        let mut bt = false;
+        let mut tpl_stack = Vec::new();
+        let kept = strip_c_comments_line(
+            "app.get(`/users/${id}`, h); // comment",
+            &mut bc,
+            &mut bt,
+            &mut tpl_stack,
+            true,
+        );
+        assert_eq!(kept.trim_end(), "app.get(`/users/${id}`, h);");
+        assert!(!bc && !bt && tpl_stack.is_empty());
+
+        // Unclosed template tail after `}` on a subsequent line must be truncated at EOL.
+        let ml_tail = "const s = `outer ${
+  x
+} app.get('/fake-tail', h)
+more`; app.get('/real-after-tail', h);
+";
+        let tail_routes = extract_express_routes(ml_tail);
+        assert_eq!(tail_routes.len(), 1, "{tail_routes:?}");
+        assert_eq!(tail_routes[0].raw_path, "/real-after-tail");
+
+        // Deeply nested `${` must respect MAX_TPL_DEPTH on both inline and continuation paths.
+        let deep = format!("const s = {}", "`${".repeat(MAX_TPL_DEPTH + 40));
+        let mut bc_d = false;
+        let mut bt_d = false;
+        let mut stack_d = Vec::new();
+        let _ = strip_c_comments_line(&deep, &mut bc_d, &mut bt_d, &mut stack_d, true);
+        assert_eq!(stack_d.len(), MAX_TPL_DEPTH);
+
+        let mut bt_cont = true;
+        let _ = strip_c_comments_line("${", &mut bc_d, &mut bt_cont, &mut stack_d, true);
+        assert_eq!(stack_d.len(), MAX_TPL_DEPTH);
+        assert!(!bt_cont);
+
+        // Multi-line Go raw string: opening-line fake route ignored, and `\`` closes raw string (Go has no escapes in backticks).
+        let ml_go = "const sql = `r.GET(\"/fake-go-open\", h)\n/* comment\nr.GET(\"/fake-raw\", h)\n\\`\nr.GET(\"/real-after-raw\", h)\n";
+        let go_routes = extract_go_routes(ml_go);
+        assert_eq!(go_routes.len(), 1, "{go_routes:?}");
+        assert_eq!(go_routes[0].raw_path, "/real-after-raw");
     }
 
     #[test]

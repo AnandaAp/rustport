@@ -35,8 +35,42 @@ pub fn is_windows_reserved(component: &str) -> bool {
     RESERVED.contains(&normalized.as_str())
 }
 
+fn is_hidden_or_bidi(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{0600}'..='\u{0605}'
+                | '\u{061C}'
+                | '\u{06DD}'
+                | '\u{070F}'
+                | '\u{0890}'..='\u{0891}'
+                | '\u{08E2}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFF8}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{110BD}'
+                | '\u{110CD}'
+                | '\u{13430}'..='\u{1343F}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
+}
+
 fn sanitize_char(c: char) -> char {
-    if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || (c as u32) < 0x20 || c as u32 == 0x7f {
+    if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || is_hidden_or_bidi(c) {
         '_'
     } else {
         c
@@ -289,5 +323,91 @@ mod tests {
         assert_eq!(normalize_display(r"C:\Users\app\out"), "C:/Users/app/out");
         assert_eq!(normalize_display(r"\\?\C:\work\out"), "C:/work/out");
         assert_eq!(normalize_display(r"\\?\UNC\srv\share\out"), "//srv/share/out");
+    }
+
+    #[test]
+    fn neutralizes_bidi_c1_and_zero_width_chars_in_paths() {
+        let trojan = "assets/invoice_\u{202E}gpj.exe";
+        let safe = sanitize_rel_path(trojan);
+        assert!(!safe.contains('\u{202E}'), "{safe:?}");
+        assert_eq!(safe, "assets/invoice__gpj.exe");
+
+        let c1_zw = "dir/\u{0085}file\u{200B}\u{FEFF}\u{00AD}\u{061C}\u{2066}\u{E0041}.png";
+        let safe2 = sanitize_rel_path(c1_zw);
+        assert!(!safe2.chars().any(is_hidden_or_bidi), "{safe2:?}");
+        assert_eq!(safe2, "dir/_file______.png");
+
+        // Invisible fillers, Khmer inherent vowels, and variation selector supplements.
+        let extra = "a\u{115F}\u{1160}\u{17B4}\u{17B5}\u{2800}\u{3164}\u{FFA0}\u{E0100}\u{E01EF}b.txt";
+        let safe3 = sanitize_rel_path(extra);
+        assert!(!safe3.chars().any(is_hidden_or_bidi), "{safe3:?}");
+        assert_eq!(safe3, "a_________b.txt");
+
+        // Remaining Unicode Cf / Default Ignorable format controls.
+        let cf_extra = "x\u{0600}\u{06DD}\u{070F}\u{0890}\u{08E2}\u{110BD}\u{110CD}\u{13430}\u{1BCA0}\u{1D173}\u{FFF0}\u{E0080}y.txt";
+        let safe4 = sanitize_rel_path(cf_extra);
+        assert!(!safe4.chars().any(is_hidden_or_bidi), "{safe4:?}");
+        assert_eq!(safe4, "x____________y.txt");
+
+        // Hidden-char obfuscated Windows reserved name stays safe.
+        let obf = sanitize_component("CON\u{200B}.txt");
+        assert!(!is_windows_reserved(&obf), "{obf:?}");
+        assert!(!obf.chars().any(is_hidden_or_bidi), "{obf:?}");
+    }
+
+    #[test]
+    fn mutated_paths_sanitize_never_panics_seeded_lcg() {
+        let alphabet: &[char] = &[
+            'a', 'A', 'c', 'C', 'o', 'O', 'n', 'N', '1', '.', '/', '\\', ':', '*', '?', ' ',
+            '\0', '\u{0085}', '\u{00AD}', '\u{202E}', '\u{200B}', '\u{2066}', '¹', 'é', 'É', '🦀',
+        ];
+        let reserved_seeds = ["CON", "PRN.txt", "AUX.tar.gz", "COM1.png", "COM¹.txt", "LPT9"];
+        let mut seed: u64 = 0x9A7B_0241_0001;
+        let next = |s: &mut u64| -> usize {
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (*s >> 33) as usize
+        };
+
+        let mut sanitized = Vec::with_capacity(262);
+        for r in reserved_seeds {
+            sanitized.push(sanitize_rel_path(r));
+        }
+        for _ in 0..256 {
+            // Length up to 139 chars exceeds MAX_COMPONENT_BYTES (100) to exercise UTF-8 truncation.
+            let len = next(&mut seed) % 140;
+            let raw: String = (0..len)
+                .map(|_| alphabet[next(&mut seed) % alphabet.len()])
+                .collect();
+            let rel = sanitize_rel_path(&raw);
+            assert!(!rel.is_empty());
+            assert!(!rel.contains('\\'), "{rel:?}");
+            assert!(!rel.chars().any(is_hidden_or_bidi), "{rel:?}");
+            for comp in rel.split('/') {
+                assert!(!comp.is_empty(), "empty component in {rel:?}");
+                assert!(comp.len() <= MAX_COMPONENT_BYTES, "{comp:?}");
+                assert_ne!(comp, ".");
+                assert_ne!(comp, "..");
+                assert!(!is_windows_reserved(comp), "reserved leaked: {comp:?}");
+            }
+            sanitized.push(rel);
+        }
+
+        let deduped = dedupe_case_insensitive(&sanitized);
+        assert_eq!(deduped.len(), sanitized.len());
+        for rel in &deduped {
+            assert!(!rel.chars().any(is_hidden_or_bidi), "{rel:?}");
+            for comp in rel.split('/') {
+                assert!(!comp.is_empty(), "empty deduped component in {rel:?}");
+                assert_ne!(comp, ".");
+                assert_ne!(comp, "..");
+                assert!(!is_windows_reserved(comp), "reserved deduped: {comp:?}");
+            }
+        }
+        let mut lowers: Vec<String> = deduped.iter().map(|s| s.to_lowercase()).collect();
+        lowers.sort();
+        lowers.dedup();
+        assert_eq!(lowers.len(), deduped.len());
     }
 }

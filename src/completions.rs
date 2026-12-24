@@ -41,6 +41,7 @@ pub const FLAGS: &[&str] = &[
     "--limit",
     "--latest",
     "--release-json",
+    "--no-prompt",
     "--only",
     "--file",
 ];
