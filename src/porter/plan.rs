@@ -5,7 +5,7 @@ use crate::scanner::ProjectScan;
 
 use super::backend_routes::{is_bidi_or_invisible, BackendRoute};
 use super::routes::PageRoute;
-use super::tauri_ipc::TauriIpcCommand;
+use super::tauri_ipc::{format_sources_summary, TauriIpcCommand};
 use super::{PortReport, StyleMapping};
 
 #[allow(clippy::too_many_arguments)]
@@ -105,7 +105,7 @@ pub(super) fn build_porting_plan(
         md.push_str("| Electron Channel | Tauri Command | Direction | Source Files |\n");
         md.push_str("| --- | --- | --- | --- |\n");
         for cmd in tauri_commands {
-            let sources = cmd.source_files.join(", ");
+            let sources = format_sources_summary(cmd);
             md.push_str(&format!(
                 "| `{}` | `{}` | {} | `{}` |\n",
                 escape_md_cell(&cmd.channel),
@@ -207,9 +207,6 @@ fn escape_md_cell(s: &str) -> String {
         match c {
             '\\' => out.push_str("\\\\"),
             '|' => out.push_str("\\|"),
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
             c => out.push(c),
         }
     }
@@ -224,8 +221,8 @@ mod tests {
     fn escapes_markdown_inline_and_table_cells() {
         assert_eq!(escape_md_inline("a`b\r\nc\u{202E}d"), "a'b  cd");
         assert_eq!(
-            escape_md_cell("a\\|b`c\n<script>&"),
-            "a\\\\\\|b'c &lt;script&gt;&amp;"
+            escape_md_cell("a\\|b`c\n<T>&"),
+            "a\\\\\\|b'c <T>&"
         );
     }
 }

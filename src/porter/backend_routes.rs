@@ -122,10 +122,11 @@ where
         {
             continue;
         }
+        // Always debit actual bytes read so oversized files cannot bypass total_cap.
+        bytes_used = bytes_used.saturating_add(buf.len() as u64);
         if buf.len() as u64 > read_cap {
             continue;
         }
-        bytes_used = bytes_used.saturating_add(buf.len() as u64);
         let Ok(source) = String::from_utf8(buf) else {
             continue;
         };
@@ -287,8 +288,13 @@ fn extract_nextjs_route_methods(source: &str) -> Vec<&'static str> {
                 found.push(m);
             }
         }
-        // `export { GET, POST }` (single-line or bounded multi-line)
-        if let Some(brace_start) = trimmed.find('{') {
+        // `export { GET, POST }` (single-line or bounded multi-line; never function bodies)
+        let is_export_list = trimmed
+            .strip_prefix("export")
+            .map(|r| r.trim_start().starts_with('{'))
+            .unwrap_or(false);
+        if is_export_list {
+            let brace_start = trimmed.find('{').unwrap();
             let mut block = trimmed[brace_start + 1..].to_string();
             let mut look = 0;
             while !block.contains('}') && idx + 1 + look < lines.len() && look < MAX_MULTILINE_LOOKAHEAD {
@@ -478,7 +484,7 @@ fn extract_python_routes(source: &str) -> Vec<RawRoute> {
             idx += 1;
             continue;
         };
-        let mut combined = after_at_start.to_string();
+        let mut combined = strip_python_comment(after_at_start).to_string();
         let mut look = 0;
         while combined.contains('(')
             && !has_balanced_parens(&combined)
@@ -487,7 +493,7 @@ fn extract_python_routes(source: &str) -> Vec<RawRoute> {
         {
             look += 1;
             combined.push(' ');
-            combined.push_str(lines[idx + look].trim());
+            combined.push_str(strip_python_comment(lines[idx + look].trim()));
         }
         idx += 1 + look;
 
@@ -563,6 +569,28 @@ fn extract_python_routes(source: &str) -> Vec<RawRoute> {
         }
     }
     out
+}
+
+fn strip_python_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut in_quote: Option<u8> = None;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if let Some(q) = in_quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                in_quote = None;
+            }
+        } else if matches!(b, b'\'' | b'"') {
+            in_quote = Some(b);
+        } else if b == b'#' {
+            return line[..i].trim_end();
+        }
+    }
+    line
 }
 
 fn has_balanced_parens(s: &str) -> bool {
@@ -1087,11 +1115,30 @@ pub(crate) fn render_axum_router_stub(routes: &[BackendRoute]) -> Option<String>
     }
 
     let has_params = routes.iter().any(|r| !r.params.is_empty());
-    let mut routing_imports: Vec<&'static str> = Vec::new();
+
+    // Group routes by structural skeleton (same canonical axum_path) and sort
+    // each group by `method_rank` so `ANY` is always first (`any(...).get(...)`).
+    let mut grouped: Vec<(&str, Vec<&BackendRoute>)> = Vec::new();
     for r in routes {
-        let f = axum_routing_fn(r.method);
-        if !routing_imports.contains(&f) {
-            routing_imports.push(f);
+        if let Some((_, list)) = grouped.iter_mut().find(|(p, _)| *p == r.axum_path.as_str()) {
+            list.push(r);
+        } else {
+            grouped.push((r.axum_path.as_str(), vec![r]));
+        }
+    }
+    for (_, group) in &mut grouped {
+        group.sort_by_key(|r| method_rank(r.method));
+    }
+
+    // Import ONLY the free routing constructors used at the head of each chain
+    // so generated `src/routes.rs` has zero `unused_imports` warnings.
+    let mut routing_imports: Vec<&'static str> = Vec::new();
+    for (_, group) in &grouped {
+        if let Some(first) = group.first() {
+            let f = axum_routing_fn(first.method);
+            if !routing_imports.contains(&f) {
+                routing_imports.push(f);
+            }
         }
     }
     routing_imports.sort_unstable();
@@ -1115,21 +1162,9 @@ pub(crate) fn render_axum_router_stub(routes: &[BackendRoute]) -> Option<String>
         ));
     }
 
-    // Group routes by structural skeleton (same canonical axum_path) and sort
-    // each group by `method_rank` so `ANY` is always first (`any(...).get(...)`).
-    let mut grouped: Vec<(&str, Vec<&BackendRoute>)> = Vec::new();
-    for r in routes {
-        if let Some((_, list)) = grouped.iter_mut().find(|(p, _)| *p == r.axum_path.as_str()) {
-            list.push(r);
-        } else {
-            grouped.push((r.axum_path.as_str(), vec![r]));
-        }
-    }
-
     out.push_str("pub fn api_router() -> Router {\n");
     out.push_str("    Router::new()\n");
-    for (path, group) in &mut grouped {
-        group.sort_by_key(|r| method_rank(r.method));
+    for (path, group) in &grouped {
         let safe_path = safety::escape_rust_str(path);
         let chain = group
             .iter()
@@ -1390,8 +1425,22 @@ func main() {
         // 17-param route falls back to `Path<Vec<(String, String)>>` instead of 17-tuple.
         assert!(stub.contains("Path(_params): Path<Vec<(String, String)>>"), "{stub}");
 
+        // `post` is only used as `.post(...)` method, so it must NOT be imported as a free fn.
+        assert!(!stub.contains("routing::{any, get, post}"), "{stub}");
+        assert!(stub.contains("routing::{any, get}"), "{stub}");
+
         // Bidi override characters are stripped.
         assert_eq!(sanitize_single_line("a\u{202E}b\u{200B}c\u{2028}d"), "abc d");
+
+        // Multi-line `export async function GET() {` must not skip `export async function POST()`.
+        let next_multi_fn = "export async function GET() {\n  const a = 1;\n  return a;\n}\nexport async function POST() {\n  return 2;\n}\n";
+        assert_eq!(extract_nextjs_route_methods(next_multi_fn), vec!["GET", "POST"]);
+
+        // Python decorator with `# comment )` must not prematurely truncate.
+        let py_comment = "@app.route(\n  '/v1/ping', # note )\n  methods=['POST']\n)\ndef ping(): pass\n";
+        let py_routes = extract_python_routes(py_comment);
+        assert_eq!(py_routes.len(), 1);
+        assert_eq!(py_routes[0].method, "POST");
 
         let _ = fs::remove_dir_all(&dir);
     }

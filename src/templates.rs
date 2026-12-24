@@ -326,10 +326,24 @@ fn main() -> Result<(), slint::PlatformError> {{
         ),
         "tauri" => {
             if converted_mods.iter().any(|m| m == "commands") {
+                let comment_title: String = safe_title
+                    .chars()
+                    .filter(|&c| {
+                        !c.is_control()
+                            && !matches!(
+                                c,
+                                '\u{061C}'
+                                    | '\u{200B}'..='\u{200F}'
+                                    | '\u{2028}'..='\u{202E}'
+                                    | '\u{2066}'..='\u{2069}'
+                                    | '\u{FEFF}'
+                            )
+                    })
+                    .collect();
                 format!(
                     r#"pub mod commands;
 
-// Ported with rustport ({safe_title}).
+// Ported with rustport ({comment_title}).
 fn main() {{
     tauri::Builder::default()
         .invoke_handler(commands::invoke_handler())

@@ -13,7 +13,7 @@ pub enum HtmlTarget {
     None,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameworkInfo {
     pub id: &'static str,
     pub name: &'static str,
@@ -268,29 +268,16 @@ pub fn render_json() -> String {
     )
 }
 
-/// Interactive framework picker for human terminal sessions.
-/// Returns `Err` if stdin is not a TTY (agent-safety: never hang waiting for input).
-pub fn prompt_interactive() -> Result<&'static FrameworkInfo, String> {
-    if !io::stdin().is_terminal() {
-        return Err(
-            "non-interactive stdin detected: pass --framework <id> (run `rustport frameworks` to list options)"
-                .to_string(),
-        );
-    }
+/// Choices gathered by the interactive TTY wizard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InteractiveWizardChoice {
+    pub framework: &'static FrameworkInfo,
+    pub copy_assets: bool,
+    pub dry_run_preview: bool,
+}
 
-    let mut stdout = io::stdout().lock();
-    let _ = stdout.write_all(format_table_human().as_bytes());
-    let _ = write!(stdout, "Select framework (1-{} or ID): ", FRAMEWORKS.len());
-    stdout.flush().map_err(|e| e.to_string())?;
-    drop(stdout);
-
-    let mut buf = Vec::new();
-    let stdin = io::stdin();
-    std::io::Read::take(stdin.lock(), 1024)
-        .read_until(b'\n', &mut buf)
-        .map_err(|e| format!("failed to read selection: {e}"))?;
-    let line = String::from_utf8_lossy(&buf);
-    let trimmed = line.trim();
+fn parse_framework_selection(raw: &str) -> Result<&'static FrameworkInfo, String> {
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("no framework selected".to_string());
     }
@@ -300,6 +287,118 @@ pub fn prompt_interactive() -> Result<&'static FrameworkInfo, String> {
         }
     }
     find(trimmed).ok_or_else(|| format!("unknown framework selection: '{trimmed}'"))
+}
+
+fn parse_yes_no(raw: &str, default: bool) -> Result<bool, String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    match trimmed.as_str() {
+        "" => Ok(default),
+        "y" | "yes" => Ok(true),
+        "n" | "no" => Ok(false),
+        other => Err(format!("invalid yes/no response: '{other}' (expected y or n)")),
+    }
+}
+
+fn read_bounded_line<R: BufRead>(reader: &mut R) -> Result<String, String> {
+    let mut buf = Vec::new();
+    std::io::Read::take(reader, 1024)
+        .read_until(b'\n', &mut buf)
+        .map_err(|e| format!("failed to read selection: {e}"))?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn run_interactive_wizard_io<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    default_copy_assets: bool,
+    default_dry_run: bool,
+    offer_copy_assets: bool,
+    offer_dry_run: bool,
+) -> Result<InteractiveWizardChoice, String> {
+    let _ = writer.write_all(format_table_human().as_bytes());
+    let _ = write!(writer, "Select framework (1-{} or ID): ", FRAMEWORKS.len());
+    writer.flush().map_err(|e| e.to_string())?;
+    let fw_line = read_bounded_line(reader)?;
+    let framework = parse_framework_selection(&fw_line)?;
+
+    let copy_assets = if offer_copy_assets {
+        let prompt = if default_copy_assets {
+            "Copy CSS and static assets into assets/? [Y/n]: "
+        } else {
+            "Copy CSS and static assets into assets/? [y/N]: "
+        };
+        let _ = writer.write_all(prompt.as_bytes());
+        writer.flush().map_err(|e| e.to_string())?;
+        let line = read_bounded_line(reader)?;
+        parse_yes_no(&line, default_copy_assets)?
+    } else {
+        default_copy_assets
+    };
+
+    let dry_run_preview = if offer_dry_run {
+        let _ = writer.write_all(b"Run dry-run preview before writing files? [Y/n]: ");
+        writer.flush().map_err(|e| e.to_string())?;
+        let line = read_bounded_line(reader)?;
+        parse_yes_no(&line, true)?
+    } else {
+        default_dry_run
+    };
+
+    Ok(InteractiveWizardChoice {
+        framework,
+        copy_assets,
+        dry_run_preview,
+    })
+}
+
+/// Interactive framework picker for human terminal sessions.
+/// Returns `Err` if stdin is not a TTY (agent-safety: never hang waiting for input).
+pub fn prompt_interactive() -> Result<&'static FrameworkInfo, String> {
+    let choice = prompt_interactive_wizard(false, false, false, false)?;
+    Ok(choice.framework)
+}
+
+/// Enhanced interactive CLI wizard for human terminal sessions: selects target
+/// framework, optionally confirms `copy_assets`, and offers a dry-run preview.
+/// Strictly fails fast with `Err` on non-TTY stdin (agent-safety: never hangs).
+pub fn prompt_interactive_wizard(
+    default_copy_assets: bool,
+    default_dry_run: bool,
+    offer_copy_assets: bool,
+    offer_dry_run: bool,
+) -> Result<InteractiveWizardChoice, String> {
+    if !io::stdin().is_terminal() {
+        return Err(
+            "non-interactive stdin detected: pass --framework <id> (run `rustport frameworks` to list options)"
+                .to_string(),
+        );
+    }
+    let stdin = io::stdin();
+    let mut reader = stdin.lock();
+    let mut stdout = io::stdout().lock();
+    run_interactive_wizard_io(
+        &mut reader,
+        &mut stdout,
+        default_copy_assets,
+        default_dry_run,
+        offer_copy_assets,
+        offer_dry_run,
+    )
+}
+
+/// Prompt the user on a TTY to confirm writing files after an interactive dry-run preview.
+/// Returns `Ok(false)` by default on empty input; returns `Err` on non-TTY stdin.
+pub fn prompt_confirm_write() -> Result<bool, String> {
+    if !io::stdin().is_terminal() {
+        return Err("non-interactive stdin detected: cannot confirm write".to_string());
+    }
+    let stdin = io::stdin();
+    let mut reader = stdin.lock();
+    let mut stdout = io::stdout().lock();
+    let _ = stdout.write_all(b"Proceed to write files now? [y/N]: ");
+    stdout.flush().map_err(|e| e.to_string())?;
+    let line = read_bounded_line(&mut reader)?;
+    parse_yes_no(&line, false)
 }
 
 #[cfg(test)]
@@ -321,5 +420,31 @@ mod tests {
             let main = fw.main_rs("Demo App", &[]);
             assert!(main.contains("fn main"));
         }
+    }
+
+    #[test]
+    fn interactive_wizard_io_parses_framework_assets_and_dry_run_preview() {
+        let input = b"axum\ny\n\n";
+        let mut reader = io::Cursor::new(&input[..]);
+        let mut out = Vec::new();
+        let choice = run_interactive_wizard_io(&mut reader, &mut out, false, false, true, true)
+            .expect("wizard should succeed");
+        assert_eq!(choice.framework.id, "axum");
+        assert!(choice.copy_assets);
+        assert!(choice.dry_run_preview);
+
+        let input2 = b"1\nn\nn\n";
+        let mut reader2 = io::Cursor::new(&input2[..]);
+        let mut out2 = Vec::new();
+        let choice2 = run_interactive_wizard_io(&mut reader2, &mut out2, true, false, true, true)
+            .expect("wizard should succeed");
+        assert_eq!(choice2.framework.id, FRAMEWORKS[0].id);
+        assert!(!choice2.copy_assets);
+        assert!(!choice2.dry_run_preview);
+
+        let bad_yes_no = b"axum\nmaybe\n";
+        let mut reader3 = io::Cursor::new(&bad_yes_no[..]);
+        let mut out3 = Vec::new();
+        assert!(run_interactive_wizard_io(&mut reader3, &mut out3, false, false, true, true).is_err());
     }
 }

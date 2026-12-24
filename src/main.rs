@@ -437,21 +437,43 @@ fn cmd_port(args: &[String]) -> ExitCode {
         Err(e) => return handle_err(&e),
     };
     // CLI flags override config; config overrides defaults.
-    let copy_assets = copy_assets_cli.or(cfg.copy_assets).unwrap_or(false);
+    let mut copy_assets = copy_assets_cli.or(cfg.copy_assets).unwrap_or(false);
     limits.max_files = max_files_cli.or(cfg.max_files).unwrap_or(limits.max_files);
     if let Err(e) = limits.validate() {
         return handle_err(&e);
     }
     let fw_id = fw_id.or_else(|| cfg.framework.clone());
+    let mut wizard_preview_only = false;
     let fw = match fw_id {
         Some(id) => match frameworks::find(&id) {
             Some(info) => info,
             None => return usage_err(&format!("unknown framework '{id}' (run `rustport frameworks`)")),
         },
-        None => match frameworks::prompt_interactive() {
-            Ok(info) => info,
-            Err(msg) => return usage_err(&msg),
-        },
+        None => {
+            if as_json {
+                return usage_err(
+                    "non-interactive --json mode requires --framework <id> (run `rustport frameworks`)",
+                );
+            }
+            let offer_assets = copy_assets_cli.is_none() && !files_only;
+            let offer_preview = !limits.dry_run;
+            match frameworks::prompt_interactive_wizard(
+                copy_assets,
+                limits.dry_run,
+                offer_assets,
+                offer_preview,
+            ) {
+                Ok(choice) => {
+                    copy_assets = choice.copy_assets;
+                    if offer_preview && choice.dry_run_preview {
+                        limits.dry_run = true;
+                        wizard_preview_only = true;
+                    }
+                    choice.framework
+                }
+                Err(msg) => return usage_err(&msg),
+            }
+        }
     };
 
     if files_only && copy_assets {
@@ -482,12 +504,33 @@ fn cmd_port(args: &[String]) -> ExitCode {
     match res {
         Ok(report) => {
             if as_json {
-                write_stdout(&format!("{}\n", report.to_json()))
-            } else {
-                write_stdout(&ui::highlight_human_output(
-                    &report.format_human(),
-                    ui::Style::stdout(),
-                ))
+                return write_stdout(&format!("{}\n", report.to_json()));
+            }
+            let code = write_stdout(&ui::highlight_human_output(
+                &report.format_human(),
+                ui::Style::stdout(),
+            ));
+            if code != ExitCode::SUCCESS || !wizard_preview_only {
+                return code;
+            }
+            match frameworks::prompt_confirm_write() {
+                Ok(true) => {
+                    let mut write_opts = opts;
+                    write_opts.limits.dry_run = false;
+                    let write_progress = ui::ProgressCounter::new("porting", false);
+                    write_progress.start(&write_opts.source.display().to_string());
+                    let write_res = porter::run_port_with_only(&write_opts, fw, &only);
+                    write_progress.finish();
+                    match write_res {
+                        Ok(final_report) => write_stdout(&ui::highlight_human_output(
+                            &final_report.format_human(),
+                            ui::Style::stdout(),
+                        )),
+                        Err(e) => handle_err(&e),
+                    }
+                }
+                Ok(false) => ExitCode::SUCCESS,
+                Err(msg) => usage_err(&msg),
             }
         }
         Err(e) => handle_err(&e),

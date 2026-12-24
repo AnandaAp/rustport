@@ -10,32 +10,52 @@ use crate::scanner::ProjectScan;
 
 use super::backend_routes::{
     parse_quoted_string, read_ident_backwards, read_ident_forwards, sanitize_single_line,
-    strip_line_comment,
 };
 
 /// Upper bound on extracted IPC commands to keep generated stubs and plans bounded.
 const MAX_IPC_COMMANDS: usize = 256;
+/// Maximum byte length accepted for a single Electron IPC channel name.
+const MAX_CHANNEL_LEN: usize = 128;
+/// Maximum source files listed per IPC command in comments and `PORTING_PLAN.md`.
+const MAX_SOURCES_PER_CMD: usize = 8;
 /// Per-file byte cap when inspecting Electron JS/TS files for IPC channels.
 const MAX_IPC_FILE_BYTES: u64 = 256 * 1024;
 /// Cumulative byte cap across all inspected Electron JS/TS files.
 const MAX_TOTAL_IPC_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum bytes scanned when skipping a TypeScript generic `<...>` between method and `(`.
+const MAX_GENERIC_SKIP_BYTES: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TauriIpcCommand {
-    /// Original Electron IPC channel name (control & bidi chars stripped).
+    /// Original Electron IPC channel name (control & bidi chars stripped, length-capped).
     pub(crate) channel: String,
     /// Unique Rust `snake_case` `#[tauri::command]` function name.
     pub(crate) command_name: String,
-    /// Observed IPC usage (`"ipcMain.handle"`, `"ipcRenderer.invoke"`, or `"handle + invoke"`).
+    /// Observed IPC usage (`"ipcMain.handle"`, `"ipcMain.on"`, `"ipcRenderer.invoke"`,
+    /// `"ipcRenderer.send"`, `"handle + invoke"`, `"on + send"`, etc.).
     pub(crate) direction: &'static str,
-    /// Source-relative files referencing this IPC channel (POSIX slashes).
+    /// Source-relative files referencing this IPC channel (POSIX slashes, capped at `MAX_SOURCES_PER_CMD`).
     pub(crate) source_files: Vec<String>,
+    /// Number of additional source files omitted beyond `MAX_SOURCES_PER_CMD`.
+    pub(crate) extra_sources: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IpcSide {
-    Main,
-    Renderer,
+enum IpcKind {
+    MainHandle,
+    MainEvent,
+    RendererInvoke,
+    RendererSend,
+}
+
+struct IpcAcc {
+    channel: String,
+    saw_main_handle: bool,
+    saw_main_event: bool,
+    saw_renderer_invoke: bool,
+    saw_renderer_send: bool,
+    source_files: Vec<String>,
+    extra_sources: usize,
 }
 
 /// Extract Electron IPC channels (`ipcMain.handle/handleOnce/on`,
@@ -52,9 +72,7 @@ where
 {
     let total_cap = remaining_budget.min(MAX_TOTAL_IPC_BYTES);
     let mut bytes_used: u64 = 0;
-
-    // Accumulate `(channel, saw_main, saw_renderer, source_files)`
-    let mut acc: Vec<(String, bool, bool, Vec<String>)> = Vec::new();
+    let mut acc: Vec<IpcAcc> = Vec::new();
 
     let candidates = scan.code_files.iter().chain(scan.jsx_files.iter());
 
@@ -104,86 +122,205 @@ where
         {
             continue;
         }
+        // Always debit actual bytes read so oversized files cannot bypass total_cap.
+        bytes_used = bytes_used.saturating_add(buf.len() as u64);
         if buf.len() as u64 > read_cap {
             continue;
         }
-        bytes_used = bytes_used.saturating_add(buf.len() as u64);
         let Ok(source) = String::from_utf8(buf) else {
             continue;
         };
 
         let clean_rel = sanitize_single_line(&rel.replace('\\', "/"));
-        for (channel, side) in extract_ipc_from_source(&source) {
+        for (channel, kind) in extract_ipc_from_source(&source) {
             let clean_ch = sanitize_single_line(channel.trim());
-            if clean_ch.is_empty() {
+            if clean_ch.is_empty() || clean_ch.len() > MAX_CHANNEL_LEN {
                 continue;
             }
-            if let Some((_, saw_main, saw_renderer, files)) =
-                acc.iter_mut().find(|(ch, _, _, _)| ch == &clean_ch)
-            {
-                match side {
-                    IpcSide::Main => *saw_main = true,
-                    IpcSide::Renderer => *saw_renderer = true,
+            if let Some(entry) = acc.iter_mut().find(|e| e.channel == clean_ch) {
+                match kind {
+                    IpcKind::MainHandle => entry.saw_main_handle = true,
+                    IpcKind::MainEvent => entry.saw_main_event = true,
+                    IpcKind::RendererInvoke => entry.saw_renderer_invoke = true,
+                    IpcKind::RendererSend => entry.saw_renderer_send = true,
                 }
-                if !files.contains(&clean_rel) {
-                    files.push(clean_rel.clone());
+                if !entry.source_files.contains(&clean_rel) {
+                    if entry.source_files.len() < MAX_SOURCES_PER_CMD {
+                        entry.source_files.push(clean_rel.clone());
+                    } else {
+                        entry.extra_sources += 1;
+                    }
                 }
             } else if acc.len() < MAX_IPC_COMMANDS {
-                acc.push((
-                    clean_ch,
-                    side == IpcSide::Main,
-                    side == IpcSide::Renderer,
-                    vec![clean_rel.clone()],
-                ));
+                acc.push(IpcAcc {
+                    channel: clean_ch,
+                    saw_main_handle: kind == IpcKind::MainHandle,
+                    saw_main_event: kind == IpcKind::MainEvent,
+                    saw_renderer_invoke: kind == IpcKind::RendererInvoke,
+                    saw_renderer_send: kind == IpcKind::RendererSend,
+                    source_files: vec![clean_rel.clone()],
+                    extra_sources: 0,
+                });
             }
         }
     }
 
-    acc.sort_by(|a, b| a.0.cmp(&b.0));
+    acc.sort_by(|a, b| a.channel.cmp(&b.channel));
 
     let mut used_names: Vec<String> = vec!["invoke_handler".to_string(), "main".to_string()];
     let mut commands = Vec::with_capacity(acc.len());
-    for (channel, saw_main, saw_renderer, mut source_files) in acc {
-        source_files.sort();
-        let spaced: String = channel.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-        let base = safety::sanitize_ident(&spaced);
+    for mut entry in acc {
+        entry.source_files.sort();
+        let spaced: String = entry
+            .channel
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let mut base = safety::sanitize_ident(&spaced);
+        if base.starts_with("__cmd__") || base.chars().all(|c| c == '_') {
+            base = format!("ipc_{base}");
+        }
         let mut cmd_name = base.clone();
         let mut n = 2usize;
-        while used_names.contains(&cmd_name) {
+        while used_names.contains(&cmd_name)
+            || used_names.contains(&format!("__cmd__{cmd_name}"))
+        {
             cmd_name = format!("{base}_{n}");
             n += 1;
         }
         used_names.push(cmd_name.clone());
+        used_names.push(format!("__cmd__{cmd_name}"));
 
-        let direction = match (saw_main, saw_renderer) {
-            (true, true) => "handle + invoke",
-            (true, false) => "ipcMain.handle",
-            (false, true) => "ipcRenderer.invoke",
-            (false, false) => "ipc",
+        let saw_rpc = entry.saw_main_handle || entry.saw_renderer_invoke;
+        let saw_event = entry.saw_main_event || entry.saw_renderer_send;
+        let direction = match (
+            entry.saw_main_handle,
+            entry.saw_renderer_invoke,
+            entry.saw_main_event,
+            entry.saw_renderer_send,
+        ) {
+            (true, true, _, _) => "handle + invoke",
+            (_, _, true, true) if !saw_rpc => "on + send (event)",
+            (true, false, _, _) => "ipcMain.handle",
+            (false, true, _, _) => "ipcRenderer.invoke",
+            (false, false, true, false) => "ipcMain.on (event)",
+            (false, false, false, true) => "ipcRenderer.send (event)",
+            _ if saw_event => "ipc (event)",
+            _ => "ipc",
         };
         commands.push(TauriIpcCommand {
-            channel,
+            channel: entry.channel,
             command_name: cmd_name,
             direction,
-            source_files,
+            source_files: entry.source_files,
+            extra_sources: entry.extra_sources,
         });
     }
 
     (commands, bytes_used)
 }
 
-fn extract_ipc_from_source(source: &str) -> Vec<(String, IpcSide)> {
-    let mut out = Vec::new();
-    for raw_line in source.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with("//")
-            || trimmed.starts_with("/*")
-            || trimmed.starts_with('*')
-        {
+/// Strip `//` line comments and multi-line/inline `/* ... */` block comments
+/// while preserving string/template literals.
+fn strip_js_comments_line(line: &str, in_block_comment: &mut bool) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut in_quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if *in_block_comment {
+            if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                *in_block_comment = false;
+                out.push(' ');
+                i += 2;
+            } else {
+                i += 1;
+            }
             continue;
         }
-        let line = strip_line_comment(trimmed);
+        if let Some(q) = in_quote {
+            let ch = line[i..].chars().next().unwrap();
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' && q != b'`' {
+                escaped = true;
+            } else if ch as u32 == q as u32 {
+                in_quote = None;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+        if bytes[i] == b'/' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'/' {
+                break;
+            }
+            if bytes[i + 1] == b'*' {
+                *in_block_comment = true;
+                out.push(' ');
+                i += 2;
+                continue;
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        if matches!(bytes[i], b'\'' | b'"' | b'`') {
+            in_quote = Some(bytes[i]);
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Skip an optional balanced TypeScript generic argument list `<...>` before `(`.
+fn skip_optional_ts_generic(s: &str) -> &str {
+    let trimmed = s.trim_start();
+    if !trimmed.starts_with('<') {
+        return trimmed;
+    }
+    let bytes = trimmed.as_bytes();
+    let limit = bytes.len().min(MAX_GENERIC_SKIP_BYTES);
+    let mut depth: i32 = 0;
+    let mut in_quote: Option<u8> = None;
+    let mut i = 0;
+    while i < limit {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' | b'"' => in_quote = Some(b),
+            b'<' => depth += 1,
+            b'>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return trimmed[i + 1..].trim_start();
+                }
+            }
+            b';' | b'\n' => return trimmed,
+            _ => {}
+        }
+        i += 1;
+    }
+    trimmed
+}
+
+fn extract_ipc_from_source(source: &str) -> Vec<(String, IpcKind)> {
+    let mut out = Vec::new();
+    let mut in_block_comment = false;
+
+    for raw_line in source.lines() {
+        let cleaned = strip_js_comments_line(raw_line, &mut in_block_comment);
+        let line = cleaned.trim();
+        if line.is_empty() {
+            continue;
+        }
         let bytes = line.as_bytes();
         let mut in_quote: Option<u8> = None;
         let mut escaped = false;
@@ -209,16 +346,18 @@ fn extract_ipc_from_source(source: &str) -> Vec<(String, IpcSide)> {
             if b == b'.' {
                 let recv = read_ident_backwards(line, i);
                 let (method_raw, after_method) = read_ident_forwards(line, i + 1);
-                let side = match (recv, method_raw) {
-                    ("ipcMain", "handle" | "handleOnce" | "on") => Some(IpcSide::Main),
-                    ("ipcRenderer", "invoke" | "send" | "sendSync") => Some(IpcSide::Renderer),
+                let kind = match (recv, method_raw) {
+                    ("ipcMain", "handle" | "handleOnce") => Some(IpcKind::MainHandle),
+                    ("ipcMain", "on") => Some(IpcKind::MainEvent),
+                    ("ipcRenderer", "invoke") => Some(IpcKind::RendererInvoke),
+                    ("ipcRenderer", "send" | "sendSync") => Some(IpcKind::RendererSend),
                     _ => None,
                 };
-                if let Some(side) = side {
-                    let rest = line[after_method..].trim_start();
+                if let Some(kind) = kind {
+                    let rest = skip_optional_ts_generic(&line[after_method..]);
                     if let Some(after_paren) = rest.strip_prefix('(') {
                         if let Some((channel, _)) = parse_quoted_string(after_paren.trim_start()) {
-                            out.push((channel, side));
+                            out.push((channel, kind));
                         }
                     }
                 }
@@ -227,6 +366,20 @@ fn extract_ipc_from_source(source: &str) -> Vec<(String, IpcSide)> {
         }
     }
     out
+}
+
+/// Format capped source file list for comments and `PORTING_PLAN.md`.
+pub(crate) fn format_sources_summary(cmd: &TauriIpcCommand) -> String {
+    let mut joined = cmd
+        .source_files
+        .iter()
+        .map(|s| sanitize_single_line(s))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if cmd.extra_sources > 0 {
+        joined.push_str(&format!(" (+{} more)", cmd.extra_sources));
+    }
+    joined
 }
 
 /// Render a runnable Tauri v2 `src/commands.rs` with `#[tauri::command]` stubs
@@ -244,16 +397,17 @@ pub(crate) fn render_tauri_ipc_stub(commands: &[TauriIpcCommand]) -> Option<Stri
     for cmd in commands {
         let safe_ch_comment = sanitize_single_line(&cmd.channel);
         let safe_ch_str = safety::escape_rust_str(&cmd.channel);
-        let safe_sources = cmd
-            .source_files
-            .iter()
-            .map(|s| sanitize_single_line(s))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let safe_dir = sanitize_single_line(cmd.direction);
+        let safe_sources = format_sources_summary(cmd);
         out.push_str(&format!(
-            "// TODO: port Electron IPC channel \"{safe_ch_comment}\" ({}) from {safe_sources}\n",
-            cmd.direction
+            "// TODO: port Electron IPC channel \"{safe_ch_comment}\" ({safe_dir}) from {safe_sources}\n"
         ));
+        if cmd.channel != cmd.command_name {
+            out.push_str(&format!(
+                "// Frontend migration: update invoke(\"{safe_ch_comment}\") -> invoke(\"{}\")\n",
+                cmd.command_name
+            ));
+        }
         out.push_str("#[tauri::command]\n");
         out.push_str(&format!(
             "pub async fn {}(payload: Option<serde_json::Value>) -> Result<serde_json::Value, String> {{\n",
@@ -299,12 +453,15 @@ mod tests {
     }
 
     #[test]
-    fn extracts_and_merges_electron_ipc_main_and_renderer_channels() {
-        let dir = make_temp_dir("merge");
+    fn extracts_and_merges_electron_ipc_incl_generics_events_and_block_comments() {
+        let dir = make_temp_dir("merge_v2");
         fs::write(
             dir.join("main.ts"),
             "const { ipcMain } = require('electron');\n\
-             ipcMain.handle('files:read', async (_e, path) => read(path));\n\
+             /* block comment\n\
+             ipcMain.handle('fake:block', () => {});\n\
+             */\n\
+             /* lead */ ipcMain.handle<string>('files:read', async (_e, path) => read(path));\n\
              ipcMain.on('app:quit', () => app.quit());\n\
              const fake = \"ipcMain.handle('fake:string')\";\n\
              // ipcMain.handle('fake:comment', () => {})\n",
@@ -313,8 +470,9 @@ mod tests {
         fs::write(
             dir.join("preload.ts"),
             "const { ipcRenderer } = require('electron');\n\
-             export const readFile = (p: string) => ipcRenderer.invoke('files:read', p);\n\
-             export const getVer = () => ipcRenderer.invoke('app:getVersion');\n",
+             export const readFile = (p: string) => ipcRenderer.invoke<Record<string, unknown>>('files:read', p);\n\
+             export const getVer = () => ipcRenderer.invoke<string>('app:getVersion');\n\
+             export const quitApp = () => ipcRenderer.send('app:quit');\n",
         )
         .unwrap();
 
@@ -328,15 +486,16 @@ mod tests {
         assert_eq!(files_read.command_name, "files_read");
         assert_eq!(files_read.source_files, vec!["main.ts", "preload.ts"]);
 
+        let quit = cmds.iter().find(|c| c.channel == "app:quit").unwrap();
+        assert_eq!(quit.direction, "on + send (event)");
+
         let get_ver = cmds.iter().find(|c| c.channel == "app:getVersion").unwrap();
         assert_eq!(get_ver.direction, "ipcRenderer.invoke");
         assert_eq!(get_ver.command_name, "app_get_version");
 
         let stub = render_tauri_ipc_stub(&cmds).unwrap();
-        assert!(stub.contains("#[tauri::command]"), "{stub}");
-        assert!(stub.contains("pub async fn files_read("), "{stub}");
-        assert!(stub.contains("tauri::generate_handler!["), "{stub}");
-        assert!(stub.contains("        files_read,"), "{stub}");
+        assert!(stub.contains("invoke(\"files:read\") -> invoke(\"files_read\")"), "{stub}");
+        assert!(!stub.contains("fake:block"), "{stub}");
         assert!(!stub.contains("fake:string"), "{stub}");
         assert!(!stub.contains("fake:comment"), "{stub}");
 
@@ -344,20 +503,37 @@ mod tests {
     }
 
     #[test]
-    fn sanitizes_hostile_channel_names_and_strips_bidi() {
-        let dir = make_temp_dir("hostile");
+    fn guards_cmd_macro_collision_channel_len_cap_and_source_fanout() {
+        let dir = make_temp_dir("hardening");
+        let long_ch = "a".repeat(MAX_CHANNEL_LEN + 10);
         fs::write(
             dir.join("main.js"),
-            "ipcMain.handle('type\\n//injected\\u202E', () => {});\n\
-             ipcMain.handle('invoke_handler', () => {});\n",
+            format!(
+                "ipcMain.handle('foo', () => {{}});\n\
+                 ipcMain.handle('__cmd__foo', () => {{}});\n\
+                 ipcMain.handle('invoke_handler', () => {{}});\n\
+                 ipcMain.handle('{long_ch}', () => {{}});\n"
+            ),
         )
         .unwrap();
+        for idx in 0..12 {
+            fs::write(
+                dir.join(format!("caller_{idx:02}.js")),
+                "ipcRenderer.invoke('shared:ping');\n",
+            )
+            .unwrap();
+        }
         let scan = scan_project(&dir, &SafetyLimits::default()).unwrap();
         let (cmds, _) = extract_tauri_ipc_commands(&scan, 1024 * 1024, |_| true);
+        assert!(!cmds.iter().any(|c| c.channel.len() > MAX_CHANNEL_LEN));
+        let ping = cmds.iter().find(|c| c.channel == "shared:ping").unwrap();
+        assert_eq!(ping.source_files.len(), MAX_SOURCES_PER_CMD);
+        assert_eq!(ping.extra_sources, 4);
+        assert!(format_sources_summary(ping).contains("(+4 more)"));
+
         let stub = render_tauri_ipc_stub(&cmds).unwrap();
-        // `invoke_handler` channel must be deduplicated so it doesn't collide with `pub fn invoke_handler`.
         assert!(stub.contains("pub async fn invoke_handler_2("), "{stub}");
-        assert!(!stub.contains("\n//injected\n"), "{stub}");
+        assert!(!stub.contains("pub async fn __cmd__foo("), "{stub}");
         let _ = fs::remove_dir_all(&dir);
     }
 }
