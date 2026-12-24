@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "source_root": "examples/ported-iced-app/source",
+  "framework": {"id": "iced", "name": "iced", "category": "Desktop + Web WASM (Retained / Elm-like)", "targets": ["desktop", "web-wasm"], "description": "Cross-platform pure Rust GUI using an Elm-inspired architecture (State -> Update -> View) with a native GPU renderer.", "pros": ["Clean, predictable Elm-style unidirectional state architecture", "Smooth native GPU rendering with low memory usage", "Battle-tested in large projects (e.g. COSMIC Desktop)"], "cons": ["Smaller widget ecosystem than web or Qt", "Requires UI redesign when porting from HTML/CSS", "API still sees breaking changes across releases"], "best_for": "Modern native desktop apps with strict, predictable state management.", "maturity": "Medium-High (active)", "auto_html_convert": false},
+  "detected_stacks": ["Electron (Desktop)"],
+  "html_files": ["index.html"],
+  "jsx_files": [],
+  "sfc_files": [],
+  "css_files": [],
+  "asset_files": [],
+  "code_files_pending_port": [],
+  "excluded_files": [],
+  "warnings": []
+}

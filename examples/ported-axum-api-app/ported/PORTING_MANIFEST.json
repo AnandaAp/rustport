@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "source_root": "examples/ported-axum-api-app/source",
+  "framework": {"id": "axum", "name": "Axum", "category": "Web Backend / API (serve static UI)", "targets": ["server", "api", "ssr"], "description": "Pure Rust async HTTP/API framework built on Tokio and Tower. Ideal for porting the backend first while keeping the existing frontend.", "pros": ["Fast, memory-efficient, and production-hardened", "Great fit for incremental migration (strangler pattern)", "Mature Tower middleware ecosystem"], "cons": ["Server/API layer only; does not provide a client GUI", "Async Tokio and lifetime concepts have an initial learning curve"], "best_for": "Porting Node/Python/Go/PHP backends to Rust while preserving the web UI.", "maturity": "High (production)", "auto_html_convert": false},
+  "detected_stacks": ["Node.js Backend"],
+  "html_files": [],
+  "jsx_files": [],
+  "sfc_files": [],
+  "css_files": [],
+  "asset_files": [],
+  "code_files_pending_port": ["src/server.js"],
+  "excluded_files": [],
+  "warnings": []
+}

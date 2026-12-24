@@ -1,0 +1,5 @@
+{
+  "name": "iced-counter-source",
+  "private": true,
+  "dependencies": { "electron": "33.0.0" }
+}

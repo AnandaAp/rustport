@@ -1,0 +1,5 @@
+{
+  "name": "slint-thermostat-source",
+  "private": true,
+  "dependencies": { "electron": "33.0.0" }
+}

@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "framework": "iced",
+  "truncated": false,
+  "converted_modules": [],
+  "preexisting_modules": [],
+  "module_sources": [],
+  "styles": [],
+  "assets": [],
+  "warnings": [],
+  "pending": [{"path": "package.json", "status": "unclassified"}, {"path": "index.html", "status": "skipped", "reason": "framework_no_html_target"}]
+}
