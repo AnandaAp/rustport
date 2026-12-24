@@ -681,13 +681,14 @@ fn cmd_update(args: &[String]) -> ExitCode {
             if as_json {
                 return write_stdout(&report.to_json());
             }
-            if report.update_available
-                && !no_prompt
-                && release_json.as_deref() != Some("-")
-                && io::stdin().is_terminal()
-                && io::stdout().is_terminal()
-                && io::stderr().is_terminal()
-            {
+            if should_prompt_update(
+                report.update_available,
+                no_prompt,
+                release_json.as_deref(),
+                io::stdin().is_terminal(),
+                io::stdout().is_terminal(),
+                io::stderr().is_terminal(),
+            ) {
                 let code = write_stdout(&ui::highlight_human_output(
                     &report.to_human_header(),
                     ui::Style::stdout(),
@@ -770,6 +771,22 @@ fn usage_err(msg: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
+fn should_prompt_update(
+    update_available: bool,
+    no_prompt: bool,
+    release_json: Option<&str>,
+    stdin_tty: bool,
+    stdout_tty: bool,
+    stderr_tty: bool,
+) -> bool {
+    update_available
+        && !no_prompt
+        && release_json != Some("-")
+        && stdin_tty
+        && stdout_tty
+        && stderr_tty
+}
+
 fn handle_err(err: &SafetyError) -> ExitCode {
     let st = ui::Style::stderr();
     match err.kind {
@@ -784,5 +801,22 @@ fn handle_err(err: &SafetyError) -> ExitCode {
             eprintln!("{} {}", st.err("error:"), err.message);
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_prompt_update;
+
+    #[test]
+    fn should_prompt_update_matrix() {
+        assert!(should_prompt_update(true, false, None, true, true, true));
+        assert!(should_prompt_update(true, false, Some("release.json"), true, true, true));
+        assert!(!should_prompt_update(false, false, None, true, true, true));
+        assert!(!should_prompt_update(true, true, None, true, true, true));
+        assert!(!should_prompt_update(true, false, Some("-"), true, true, true));
+        assert!(!should_prompt_update(true, false, None, false, true, true));
+        assert!(!should_prompt_update(true, false, None, true, false, true));
+        assert!(!should_prompt_update(true, false, None, true, true, false));
     }
 }

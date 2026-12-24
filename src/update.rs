@@ -735,7 +735,9 @@ mod tests {
 
         let mut eof_out = Vec::new();
         let mut r_eof = io::Cursor::new(&b""[..]);
-        assert!(run_confirm_update_io(&mut r_eof, &mut eof_out, "0.2.2", "0.2.3").is_err());
+        let err_eof = run_confirm_update_io(&mut r_eof, &mut eof_out, "0.2.2", "0.2.3").unwrap_err();
+        assert_eq!(err_eof.kind, crate::safety::ErrorKind::Safety);
+        assert!(err_eof.to_string().contains("unexpected EOF"), "{err_eof}");
         assert!(eof_out.ends_with(b"\n"));
 
         // Exactly MAX_UPDATE_PROMPT_BYTES without newline is within the byte limit (invalid yes/no, not oversize).
@@ -765,6 +767,39 @@ mod tests {
         let mut r_ok = io::Cursor::new(&b"y\n"[..]);
         let err_io = run_confirm_update_io(&mut r_ok, &mut FailingWriter, "0.2.2", "0.2.3").unwrap_err();
         assert_eq!(err_io.kind, crate::safety::ErrorKind::Runtime);
+        assert!(err_io.to_string().contains("failed to write confirmation prompt"), "{err_io}");
+
+        // Flush I/O failure maps to runtime exit code 1.
+        struct FailingFlushWriter;
+        impl Write for FailingFlushWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "flush broken pipe"))
+            }
+        }
+        let mut r_ok2 = io::Cursor::new(&b"y\n"[..]);
+        let err_flush = run_confirm_update_io(&mut r_ok2, &mut FailingFlushWriter, "0.2.2", "0.2.3").unwrap_err();
+        assert_eq!(err_flush.kind, crate::safety::ErrorKind::Runtime);
+        assert!(err_flush.to_string().contains("failed to flush confirmation prompt"), "{err_flush}");
+
+        // Reader I/O failure maps to runtime exit code 1.
+        struct FailingReader;
+        impl io::Read for FailingReader {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::UnexpectedEof, "read io error"))
+            }
+        }
+        impl BufRead for FailingReader {
+            fn fill_buf(&mut self) -> io::Result<&[u8]> {
+                Err(io::Error::new(io::ErrorKind::Other, "fill_buf io error"))
+            }
+            fn consume(&mut self, _amt: usize) {}
+        }
+        let err_read = run_confirm_update_io(&mut FailingReader, &mut out, "0.2.2", "0.2.3").unwrap_err();
+        assert_eq!(err_read.kind, crate::safety::ErrorKind::Runtime);
+        assert!(err_read.to_string().contains("failed to read confirmation"), "{err_read}");
 
         let hostile = b"\x1b[31m\x1b]52;c;bad\x07\xE2\x80\xAEwat\n";
         let mut r_bad = io::Cursor::new(&hostile[..]);
