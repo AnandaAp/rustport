@@ -25,10 +25,15 @@
 
 ## Agent interfaces
 - MCP server: `rustport mcp` (stdio, JSON-RPC 2.0). Tools: scan, frameworks,
-  doctor, convert_html, convert_jsx, convert_sfc, port. Port is dry-run by
+  doctor, convert_html, convert_jsx, convert_sfc, port (supports selective
+  only/file globs), status, update. Built-in MCP prompts (`prompts/list`,
+  `prompts/get`): `port-project` and `continue-port`. Port is dry-run by
   default; a real write requires dry_run=false and confirm=true.
-- CLI with --json on scan, frameworks, port, doctor. Exit codes: 0 ok,
-  1 runtime error, 2 usage or safety violation.
+- CLI with --json on scan, frameworks, port (--only/--file/--resume), status,
+  update (/update), doctor. Human terminal output adapts to TTY / NO_COLOR /
+  TERM=dumb (grouped tree for scan & port --dry-run, actionable exit-2 hints,
+  TTY-only stderr progress; zero ANSI codes on pipes or --json). Exit codes:
+  0 ok, 1 runtime error, 2 usage or safety violation.
 - Optional rustport.toml in the source root or cwd sets framework,
   copy_assets, max_files, and exclude patterns; CLI flags override it,
   --no-config disables it, excluded files are reported not dropped.

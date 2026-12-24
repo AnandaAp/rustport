@@ -283,3 +283,35 @@ CSS/Tailwind wiring, file-based routing) and CI/release workflows:
    echoing untrusted strings, truncates reflected names in error messages,
    rejects whitespace-only paths, validates `SafetyLimits` in MCP `scan`/`port`,
    and advertises `additionalProperties: false` on every tool schema.
+
+## `v0.2.2` Security Audit & Hardening (`alpha03` + `beta02`)
+
+Cumulative audit across `status`, `update`, selective `--only`/`--file`, MCP
+`prompts`, and adaptive CLI UI (`src/ui.rs`):
+
+1. **Offline-safe `update` hardening (`src/update.rs`, `src/main.rs`, `commands/update.{md,toml}`):**
+   Enforces strict `is_safe_release_url` matching `{repo}/releases/tag/<safe_tag>`,
+   rejects draft GitHub releases, strips UTF-8 BOMs, blocks `..` traversal,
+   protected system directories, and UNC/NT device paths (`\\...`, `//...`)
+   before `fs::symlink_metadata`, refuses interactive TTY hangs on
+   `--release-json -`, rejects duplicate `--latest`/`--release-json` flags,
+   pins `--proto '=https' --tlsv1.2` in `check_command`, and includes
+   prompt-injection guardrails in agent `/update` slash commands.
+2. **Terminal escape & control-character sanitization (`src/ui.rs`):**
+   Neutralizes C0/DEL/C1 control characters (including `\x1b` ESC, `\r`, `\x07`
+   BEL, and `\u{009B}` CSI) via `sanitize_terminal_text` across grouped trees,
+   TTY progress labels, and human CLI output while guaranteeing zero ANSI escape
+   codes on pipes, `NO_COLOR`, `TERM=dumb`, and `--json`.
+3. **Read-only `PORTING_STATE.json` validation (`src/porter/state.rs`):**
+   Reads state via `open_file_nofollow` with a 16 MiB cap and rejects control
+   characters or oversize entries in `warnings` (`> 1024` bytes) and
+   `skipped_with_reason[].reason` (`> 256` bytes).
+4. **Selective `--only`/`--file` bounds (`src/porter/mod.rs`, `src/config.rs`):**
+   Caps filter lists at `MAX_ONLY_PATTERNS = 64`, reuses `validate_exclude_pattern`
+   (blocking absolute paths, drive letters, `..`, and `**` > 4), and evaluates
+   matches with the dynamic-programming `glob_match` engine (immune to ReDoS).
+5. **MCP `prompts/get` breakout prevention (`src/mcp.rs`):**
+   Validates prompt names, allowlisted argument keys, framework IDs, `only`
+   globs, and `limit` bounds (`1..=100`), rejects backticks/quotes/control
+   characters in `source`/`output`/`only` with `-32602`, and JSON-escapes
+   embedded path snippets.

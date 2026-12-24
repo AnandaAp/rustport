@@ -99,6 +99,7 @@ Safety blocks in [src/safety.rs](src/safety.rs):
 - Skips generated/dependency dirs (`.git`, `.hg`, `.svn`, `node_modules`, `target`, `dist`, `build`, `.output`, `.next`, `.nuxt`, `.svelte-kit`, `__pycache__`, `.venv`, `venv`, `.cache`, `coverage`).
 - Enforces `--max-files` (default `5000`, range 1..=1000000) and `--max-bytes` (default `256 MiB`, range 1..=16 GiB, one cumulative budget across converted HTML/JSX/SFC sources and copied assets, enforced during reads/copies); `convert-html`/`convert-jsx`/`convert-sfc` input is capped at 8 MiB (exit `2`) and must be a regular non-symlink file.
 - Generated filenames are portable on every OS: Windows reserved names (any extension), invalid/control characters, and trailing dots/spaces are sanitized, components are length-capped, and case-insensitive collisions are deduped deterministically. JSON/state paths use forward slashes.
+- Adaptive human CLI UI (`src/ui.rs`) respects `IsTerminal`, `NO_COLOR`, and `TERM=dumb`, sanitizes terminal control characters on human output, emits actionable `hint:` lines on exit code `2` stderr, and never injects ANSI codes into pipes or `--json` stdout. MCP `prompts/list` and `prompts/get` expose `port-project` and `continue-port` with strict parameter validation.
 
 ## 5. Developing / Testing `rustport`
 

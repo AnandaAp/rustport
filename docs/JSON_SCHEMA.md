@@ -150,7 +150,7 @@ Std-only, offline-safe version check and SemVer 2.0.0 comparator (`rustport upda
   "release_url": "<releases_page_url>/tag/v0.2.2",
   "releases_api_url": "<github_releases_latest_api>",
   "crates_io_api_url": "<crates_io_crate_api>",
-  "check_command": "curl -fsSL <github_releases_latest_api> | rustport update --release-json - --json",
+  "check_command": "curl --proto '=https' --tlsv1.2 -fsSL <github_releases_latest_api> | rustport update --release-json - --json",
   "upgrade_commands": [
     "cargo install rustport --locked",
     "Download prebuilt binaries from <releases_page_url>"
@@ -174,5 +174,10 @@ Rust source text only, so they have no `structuredContent`. The MCP server also 
 | `1` | Runtime error (I/O failure, or `doctor` check failure). | Log stderr, check permissions/disk, stop. |
 | `2` | Usage error or safety block (traversal, system dir, source/output overlap, symlink root, oversize convert input, malformed resume state, malformed `rustport.toml`). | Do not bypass or retry blindly; fix arguments. |
 
-Errors go to stderr as plain text; JSON is only emitted on success, so a
-non-zero exit never carries a partial JSON object on stdout.
+When selective porting flags (`--only <GLOB>` / `--file <PATH>`, or MCP `port`
+`only` / `file` parameters) are supplied, non-matching UI files are recorded in
+`skipped_with_reason` with reason `"filtered_by_only"`.
+
+Errors (and optional one-line `hint:` suggestions on exit code `2`) go to stderr;
+JSON is only emitted on success with zero ANSI escape sequences, so a non-zero
+exit never carries a partial JSON object on stdout.
