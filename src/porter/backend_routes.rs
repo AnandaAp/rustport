@@ -60,12 +60,16 @@ impl RouteTrieNode {
         let mut out_params: Vec<String> = Vec::new();
         let mut seen_params: HashSet<String> = HashSet::new();
 
-        for seg in segs {
+        let last_idx = segs.len().saturating_sub(1);
+        for (idx, seg) in segs.into_iter().enumerate() {
             if let Some(rest) = seg
                 .strip_prefix("{*")
                 .and_then(|s| s.strip_suffix('}'))
                 .filter(|_| !seg.starts_with("{{"))
             {
+                if idx != last_idx || rest.is_empty() || rest.contains('{') || rest.contains('}') {
+                    return None;
+                }
                 if let Some(node) = cursor {
                     if node.param_child.is_some() {
                         return None;
@@ -87,6 +91,9 @@ impl RouteTrieNode {
                 .and_then(|s| s.strip_suffix('}'))
                 .filter(|_| !seg.starts_with("{{"))
             {
+                if param_name.is_empty() || param_name.contains('{') || param_name.contains('}') {
+                    return None;
+                }
                 if let Some(node) = cursor {
                     if node.catchall_name.is_some() {
                         return None;

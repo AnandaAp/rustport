@@ -909,7 +909,14 @@ pub fn run_port_with_only(
     )?;
     let main_skipped = report.skipped_files.len() > before_main_skip;
     if opts.resume && !opts.limits.allow_overwrite {
-        if routes_written && (cargo_skipped || main_skipped) {
+        if fw.id == "axum" {
+            if routes_written && main_skipped {
+                report.warnings.push(
+                    "src/routes.rs was generated during --resume while existing src/main.rs was preserved; re-run with --force or wire `pub mod routes;` and `routes::api_router()` manually."
+                        .to_string(),
+                );
+            }
+        } else if routes_written && (cargo_skipped || main_skipped) {
             report.warnings.push(
                 "src/routes.rs was generated during --resume while existing Cargo.toml/src/main.rs was preserved; re-run with --force or wire `pub mod routes;` and router dependencies manually."
                     .to_string(),
