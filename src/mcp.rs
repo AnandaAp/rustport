@@ -415,6 +415,16 @@ fn get_prompt(params: &Value) -> Result<Value, String> {
         .ok_or_else(|| format!("invalid params: prompt '{name}' requires 'output'"))?;
     check_path_arg(source).map_err(|e| format!("invalid params: {e}"))?;
     check_path_arg(output).map_err(|e| format!("invalid params: {e}"))?;
+    let reject_prompt_breakout = |label: &str, val: &str| -> Result<(), String> {
+        if val.chars().any(|c| matches!(c, '`' | '"' | '\'') || c.is_control()) {
+            return Err(format!(
+                "invalid params: prompt argument '{label}' must not contain quotes, backticks, or control characters"
+            ));
+        }
+        Ok(())
+    };
+    reject_prompt_breakout("source", source)?;
+    reject_prompt_breakout("output", output)?;
 
     let framework = match prompt_arg_str(&args, "framework")? {
         Some(fw) if !fw.trim().is_empty() => {
@@ -433,6 +443,7 @@ fn get_prompt(params: &Value) -> Result<Value, String> {
         "port-project" => {
             let only = match prompt_arg_str(&args, "only")? {
                 Some(pat) if !pat.trim().is_empty() => {
+                    reject_prompt_breakout("only", pat)?;
                     config::validate_exclude_pattern(pat)
                         .map_err(|e| format!("invalid params: invalid 'only' pattern ({e})"))?;
                     Some(pat)
@@ -444,12 +455,13 @@ fn get_prompt(params: &Value) -> Result<Value, String> {
                 None => "Call the `frameworks` tool and pick the best-fit Rust framework for the scanned stack, then confirm with the user.".to_string(),
             };
             let only_note = match only {
-                Some(pat) => format!(" Scope UI conversion with `only: [\"{pat}\"]`."),
+                Some(pat) => format!(" Scope UI conversion with `only: [{}]`.", json::escape(pat)),
                 None => String::new(),
             };
+            let src_json = json::escape(source);
             let body = format!(
                 "Port the project at `{source}` into `{output}` using `rustport` MCP tools with a strict dry-run-first workflow:\n\
-                 1. Call `scan` with `{{\"source\": \"{source}\"}}` (strictly read-only).\n\
+                 1. Call `scan` with `{{\"source\": {src_json}}}` (strictly read-only).\n\
                  2. {fw_step}\n\
                  3. Preview the port first by calling `port` with `dry_run: true` (source: `{source}`, output: `{output}`).{only_note}\n\
                  4. Summarize the dry-run plan (converted modules, routes, styles, skipped files) and ask the user for explicit confirmation before calling `port` with `dry_run: false` and `confirm: true`.\n\
@@ -483,9 +495,10 @@ fn get_prompt(params: &Value) -> Result<Value, String> {
                 Some(id) => format!(" Expected framework: `{id}` (verify it matches `PORTING_STATE.json`)."),
                 None => " Read the target framework from the `status` result.".to_string(),
             };
+            let out_json = json::escape(output);
             let body = format!(
                 "Continue the in-progress `rustport` migration from `{source}` into `{output}`:\n\
-                 1. Call `status` with `{{\"output\": \"{output}\", \"limit\": {limit}}}` to inspect `counts`, `skipped_with_reason`, and `next_batch`.{fw_note}\n\
+                 1. Call `status` with `{{\"output\": {out_json}, \"limit\": {limit}}}` to inspect `counts`, `skipped_with_reason`, and `next_batch`.{fw_note}\n\
                  2. Preview the next incremental batch by calling `port` with `resume: true`, `dry_run: true`, and `only` / `file` scoped to items from `next_batch`.\n\
                  3. Show the dry-run diff/plan (`already_done`, `retried`, `newly_converted`) and ask for explicit confirmation before calling `port` with `resume: true`, `dry_run: false`, and `confirm: true`.\n\
                  4. Re-run `status` on `{output}` to confirm updated progress."

@@ -509,6 +509,11 @@ fn parse_port_status(
         }
     }
     let warnings = string_list("warnings")?;
+    for w in &warnings {
+        if w.len() > 1024 || w.chars().any(|c| c.is_control()) {
+            return Err(status_err("unsafe control character or oversize entry in warnings"));
+        }
+    }
     let field_str = |item: &json::Value, key: &str| -> Option<String> {
         item.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
     };
@@ -579,6 +584,9 @@ fn parse_port_status(
                 match field_str(item, "status").as_deref() {
                     Some("skipped") => {
                         let reason = field_str(item, "reason").unwrap_or_default();
+                        if reason.len() > 256 || reason.chars().any(|c| c.is_control()) {
+                            return Err(status_err("unsafe control character or oversize skipped reason"));
+                        }
                         skipped_with_reason.push(SkippedEntry { path, reason });
                     }
                     Some("unclassified") => unclassified_files.push(path),

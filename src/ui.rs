@@ -90,6 +90,15 @@ fn color_env_allows() -> bool {
     color_env_allows_with(no_color.as_deref(), term.as_deref())
 }
 
+/// Replace ASCII C0/DEL and Unicode C1 control characters (including ESC `\x1b`,
+/// CR `\r`, BEL `\x07`, and newlines) with `?` so untrusted filenames or state
+/// strings cannot inject ANSI/OSC terminal escape sequences or spoof lines.
+pub fn sanitize_terminal_text(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
 /// Render a deterministic ASCII grouped tree by top-level directory.
 /// Each item is `(relative_path, marker, optional_note)`. Caps output at
 /// `max_entries` so huge repositories stay scannable in a terminal.
@@ -105,7 +114,8 @@ pub fn render_grouped_tree(
     let mut groups: BTreeMap<String, Vec<TreeLeaf<'_>>> = BTreeMap::new();
     let shown = items.len().min(max_entries);
     for (raw_path, marker, note) in items.iter().take(shown) {
-        let norm = raw_path.replace('\\', "/");
+        let clean_path = sanitize_terminal_text(raw_path);
+        let norm = clean_path.replace('\\', "/");
         let (group, leaf) = match norm.split_once('/') {
             Some((dir, rest)) => (format!("{dir}/"), rest.to_string()),
             None => ("./".to_string(), norm),
@@ -131,9 +141,10 @@ pub fn render_grouped_tree(
             };
             match note {
                 Some(n) if !n.is_empty() => {
+                    let clean_note = sanitize_terminal_text(n);
                     out.push_str(&format!(
                         "  {g_prefix}{e_branch}[{styled_marker}] {leaf} {}\n",
-                        style.dim(&format!("({n})"))
+                        style.dim(&format!("({clean_note})"))
                     ));
                 }
                 _ => {
@@ -189,12 +200,13 @@ pub fn actionable_hint(message: &str) -> Option<&'static str> {
 /// Apply lightweight adaptive ANSI highlighting to human-readable status lines
 /// without altering any plain-text structure when colors are disabled.
 pub fn highlight_human_output(text: &str, style: Style) -> String {
-    if !style.is_colored() {
-        return text.to_string();
-    }
     let mut out = String::with_capacity(text.len() + 128);
-    for line in text.lines() {
-        if line.starts_with("Status         : DRY-RUN") {
+    for raw_line in text.lines() {
+        let clean = sanitize_terminal_text(raw_line);
+        let line = clean.as_str();
+        if !style.is_colored() {
+            out.push_str(line);
+        } else if line.starts_with("Status         : DRY-RUN") {
             out.push_str(&style.info(line));
         } else if line.starts_with("Status         : PORTED") {
             out.push_str(&style.ok(line));
@@ -237,13 +249,14 @@ impl ProgressCounter {
         if !self.enabled {
             return;
         }
+        let clean_detail = sanitize_terminal_text(detail);
         let mut err = io::stderr().lock();
         let _ = write!(
             err,
             "\r{} {}: {}...",
             self.style.info("[rustport]"),
             self.label,
-            detail
+            clean_detail
         );
         let _ = err.flush();
     }

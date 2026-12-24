@@ -315,6 +315,11 @@ pub fn read_release_json_file(path: &Path) -> Result<String, SafetyError> {
             "safety block: --release-json path must be non-empty, <=4096 chars, and free of '..' traversal or control characters",
         ));
     }
+    if raw.starts_with("\\\\") || raw.starts_with("//") {
+        return Err(SafetyError::new(
+            "safety block: refusing UNC or device path for --release-json",
+        ));
+    }
     let lowered = raw.replace('\\', "/").to_ascii_lowercase();
     let blocked_prefixes = [
         "/etc/", "/proc/", "/sys/", "/root/", "/dev/", "/boot/", "/sbin/", "/bin/", "/usr/",
