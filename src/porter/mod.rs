@@ -26,6 +26,10 @@ use assets::{
 use manifest::build_porting_manifest;
 use plan::build_porting_plan;
 use state::{build_porting_state, load_resume_state};
+pub use state::{
+    read_port_status, PortStatus, SkippedEntry, DEFAULT_STATUS_BATCH_LIMIT,
+    MAX_STATUS_BATCH_LIMIT,
+};
 
 #[derive(Debug, Clone)]
 pub struct PortOptions {
@@ -220,6 +224,26 @@ impl PortReport {
                 out.push_str(&format!("  ! {f} ({reason})\n"));
             }
         }
+        if self.dry_run {
+            let mut tree_items: Vec<(&str, &str, Option<&str>)> = Vec::new();
+            for f in &self.written_files {
+                tree_items.push((f.as_str(), "+", None));
+            }
+            for f in &self.skipped_files {
+                tree_items.push((f.as_str(), "~", Some("exists")));
+            }
+            for (f, reason) in &self.skipped_with_reason {
+                tree_items.push((f.as_str(), "!", Some(reason.as_str())));
+            }
+            if !tree_items.is_empty() {
+                out.push_str("Dry-run tree:\n");
+                out.push_str(&crate::ui::render_grouped_tree(
+                    &tree_items,
+                    40,
+                    crate::ui::Style::plain(),
+                ));
+            }
+        }
         out
     }
 }
@@ -260,13 +284,73 @@ enum ConvertKind {
     Sfc(SfcFormat),
 }
 
+/// Maximum number of `--only` / `--file` filter patterns accepted in one run.
+pub const MAX_ONLY_PATTERNS: usize = 64;
+
+fn normalize_only_patterns(raw: &[String]) -> Result<Vec<String>, SafetyError> {
+    if raw.len() > MAX_ONLY_PATTERNS {
+        return Err(SafetyError::new(format!(
+            "safety block: too many --only/--file patterns ({} > {MAX_ONLY_PATTERNS})",
+            raw.len()
+        )));
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for pat in raw {
+        let trimmed = pat.trim();
+        let norm = trimmed
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_string();
+        if norm.is_empty() {
+            return Err(SafetyError::new(
+                "usage error: --only/--file pattern must not be empty",
+            ));
+        }
+        crate::config::validate_exclude_pattern(&norm).map_err(|msg| {
+            SafetyError::new(format!("safety block: invalid --only/--file pattern ({msg})"))
+        })?;
+        out.push(norm);
+    }
+    Ok(out)
+}
+
+fn matches_only_filter(rel: &str, patterns: &[String]) -> bool {
+    if patterns.is_empty() {
+        return true;
+    }
+    let rel_norm = rel.replace('\\', "/");
+    let base = rel_norm.rsplit('/').next().unwrap_or(&rel_norm);
+    patterns.iter().any(|pat| {
+        if pat == &rel_norm {
+            return true;
+        }
+        if !pat.contains('/') {
+            crate::config::glob_match(pat, base) || crate::config::glob_match(pat, &rel_norm)
+        } else {
+            crate::config::glob_match(pat, &rel_norm)
+        }
+    })
+}
+
 pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, SafetyError> {
+    run_port_with_only(opts, fw, &[])
+}
+
+/// Port a project while restricting UI conversion to files matching `only`
+/// (globs or exact relative paths). Non-matching UI files are recorded in
+/// `skipped_with_reason` with `"filtered_by_only"` rather than dropped silently.
+pub fn run_port_with_only(
+    opts: &PortOptions,
+    fw: &FrameworkInfo,
+    only: &[String],
+) -> Result<PortReport, SafetyError> {
     if opts.resume && opts.files_only {
         return Err(SafetyError::new(
             "safety block: --resume cannot be combined with --files-only (no PORTING_STATE.json is written in files-only mode)",
         ));
     }
     opts.limits.validate()?;
+    let only_patterns = normalize_only_patterns(only)?;
     let scan = scanner::scan_project_with_config(
         &opts.source,
         &opts.limits,
@@ -405,6 +489,12 @@ pub fn run_port(opts: &PortOptions, fw: &FrameworkInfo) -> Result<PortReport, Sa
                         continue;
                     }
                 }
+            }
+            if !only_patterns.is_empty() && !matches_only_filter(rel_html, &only_patterns) {
+                report
+                    .skipped_with_reason
+                    .push((rel_html.clone(), "filtered_by_only".to_string()));
+                continue;
             }
             let src_path = scan.root.join(rel_html);
             let meta = match fs::symlink_metadata(&src_path) {

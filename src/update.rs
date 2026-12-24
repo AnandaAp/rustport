@@ -1,0 +1,577 @@
+//! Std-only version check and SemVer comparator for `rustport update`.
+//!
+//! Preserves rustport's zero-dependency and zero-shell-out invariants:
+//! this module never spawns subprocesses or opens raw network sockets.
+//! Users and coding agents can run `rustport update` offline for release
+//! endpoint metadata, pass `--latest <VERSION>`, or pipe a GitHub Releases /
+//! crates.io JSON response into `--release-json -`.
+
+use std::cmp::Ordering;
+use std::fs;
+use std::path::Path;
+
+use crate::json;
+use crate::safety::{self, SafetyError};
+
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const REPO_URL: &str = env!("CARGO_PKG_REPOSITORY");
+pub const RELEASES_PAGE_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
+/// Hard cap for `--release-json` input (file, stdin, or MCP argument).
+pub const MAX_RELEASE_JSON_BYTES: u64 = 1024 * 1024;
+
+/// Derive the GitHub Releases API latest endpoint from `CARGO_PKG_REPOSITORY`.
+pub fn releases_api_url() -> String {
+    if let Some(slug) = REPO_URL.strip_prefix("https://github.com/") {
+        format!("https://api.github.com/repos/{slug}/releases/latest")
+    } else {
+        format!("{REPO_URL}/releases/latest")
+    }
+}
+
+/// Derive the crates.io metadata API endpoint for this package.
+pub fn crates_io_api_url() -> String {
+    let pkg = env!("CARGO_PKG_NAME");
+    format!("https://crates.io/api/v1/crates/{pkg}")
+}
+
+/// One-line shell pipeline for live checking with `curl`.
+pub fn check_command() -> String {
+    format!(
+        "curl --proto '=https' --tlsv1.2 -fsSL {} | rustport update --release-json - --json",
+        releases_api_url()
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PreIdent {
+    Numeric(u64),
+    AlphaNum(String),
+}
+
+impl Ord for PreIdent {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (PreIdent::Numeric(a), PreIdent::Numeric(b)) => a.cmp(b),
+            (PreIdent::Numeric(_), PreIdent::AlphaNum(_)) => Ordering::Less,
+            (PreIdent::AlphaNum(_), PreIdent::Numeric(_)) => Ordering::Greater,
+            (PreIdent::AlphaNum(a), PreIdent::AlphaNum(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreIdent {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Strict SemVer 2.0.0 version (optional leading `v` stripped on parse).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SemVer {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    prerelease: Vec<PreIdent>,
+    raw: String,
+}
+
+impl SemVer {
+    pub fn parse(input: &str) -> Result<Self, SafetyError> {
+        if input.chars().any(|c| c.is_control()) {
+            return Err(SafetyError::new("invalid version: control characters are not allowed"));
+        }
+        let trimmed = input.trim();
+        let stripped = trimmed
+            .strip_prefix('v')
+            .or_else(|| trimmed.strip_prefix('V'))
+            .unwrap_or(trimmed);
+        if stripped.is_empty()
+            || stripped.len() > 128
+            || stripped.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(SafetyError::new(format!(
+                "invalid version '{}': must be a non-empty SemVer string <= 128 chars",
+                trimmed.chars().take(64).collect::<String>()
+            )));
+        }
+        // Strip optional +build metadata (ignored for precedence per SemVer 2.0.0).
+        let (without_build, _build) = match stripped.split_once('+') {
+            Some((before, build)) => {
+                if build.is_empty()
+                    || !build
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+                {
+                    return Err(SafetyError::new(format!(
+                        "invalid SemVer build metadata in '{stripped}'"
+                    )));
+                }
+                (before, Some(build))
+            }
+            None => (stripped, None),
+        };
+        let (core, pre_str) = match without_build.split_once('-') {
+            Some((c, p)) => (c, Some(p)),
+            None => (without_build, None),
+        };
+        let mut core_parts = core.split('.');
+        let major = parse_core_num(core_parts.next(), stripped)?;
+        let minor = parse_core_num(core_parts.next(), stripped)?;
+        let patch = parse_core_num(core_parts.next(), stripped)?;
+        if core_parts.next().is_some() {
+            return Err(SafetyError::new(format!(
+                "invalid SemVer '{stripped}': expected MAJOR.MINOR.PATCH"
+            )));
+        }
+        let mut prerelease = Vec::new();
+        if let Some(pre) = pre_str {
+            if pre.is_empty() {
+                return Err(SafetyError::new(format!(
+                    "invalid SemVer '{stripped}': empty prerelease identifier"
+                )));
+            }
+            for seg in pre.split('.') {
+                if seg.is_empty()
+                    || !seg
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+                {
+                    return Err(SafetyError::new(format!(
+                        "invalid SemVer prerelease segment in '{stripped}'"
+                    )));
+                }
+                if seg.chars().all(|c| c.is_ascii_digit()) {
+                    if seg.len() > 1 && seg.starts_with('0') {
+                        return Err(SafetyError::new(format!(
+                            "invalid SemVer numeric prerelease with leading zero in '{stripped}'"
+                        )));
+                    }
+                    let n = seg.parse::<u64>().map_err(|_| {
+                        SafetyError::new(format!(
+                            "SemVer prerelease number overflow in '{stripped}'"
+                        ))
+                    })?;
+                    prerelease.push(PreIdent::Numeric(n));
+                } else {
+                    prerelease.push(PreIdent::AlphaNum(seg.to_string()));
+                }
+            }
+        }
+        Ok(SemVer {
+            major,
+            minor,
+            patch,
+            prerelease,
+            raw: stripped.to_string(),
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.raw
+    }
+}
+
+fn parse_core_num(part: Option<&str>, full: &str) -> Result<u64, SafetyError> {
+    let Some(s) = part else {
+        return Err(SafetyError::new(format!(
+            "invalid SemVer '{full}': expected MAJOR.MINOR.PATCH"
+        )));
+    };
+    if s.is_empty() || !s.chars().all(|c| c.is_ascii_digit()) {
+        return Err(SafetyError::new(format!(
+            "invalid SemVer '{full}': core version numbers must be digits"
+        )));
+    }
+    if s.len() > 1 && s.starts_with('0') {
+        return Err(SafetyError::new(format!(
+            "invalid SemVer '{full}': leading zeros are not allowed"
+        )));
+    }
+    s.parse::<u64>()
+        .map_err(|_| SafetyError::new(format!("SemVer number overflow in '{full}'")))
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => self.prerelease.cmp(&other.prerelease),
+            })
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateStatus {
+    UpToDate,
+    UpdateAvailable,
+    AheadOfLatest,
+    CheckRequired,
+}
+
+impl UpdateStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UpdateStatus::UpToDate => "up_to_date",
+            UpdateStatus::UpdateAvailable => "update_available",
+            UpdateStatus::AheadOfLatest => "ahead_of_latest",
+            UpdateStatus::CheckRequired => "check_required",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateReport {
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub status: UpdateStatus,
+    pub update_available: bool,
+    pub release_url: String,
+    pub releases_api_url: String,
+    pub crates_io_api_url: String,
+    pub check_command: String,
+    pub upgrade_commands: Vec<String>,
+}
+
+/// Extract `(latest_version, optional_safe_release_url)` from a GitHub Releases
+/// API JSON payload (`tag_name`, `html_url`) or a crates.io API payload
+/// (`crate.max_stable_version` / `crate.max_version`).
+pub fn extract_latest_from_release_json(
+    text: &str,
+) -> Result<(String, Option<String>), SafetyError> {
+    if text.len() as u64 > MAX_RELEASE_JSON_BYTES {
+        return Err(SafetyError::new(
+            "safety block: release JSON input exceeds 1 MiB limit",
+        ));
+    }
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let val = json::parse(text).map_err(|e| SafetyError::new(format!("invalid release JSON: {e}")))?;
+    // GitHub Releases API shape: {"tag_name": "v0.2.2", "html_url": "..."}
+    if let Some(tag) = val.get("tag_name").and_then(|v| v.as_str()) {
+        if val.get("draft").and_then(|v| v.as_bool()) == Some(true) {
+            return Err(SafetyError::new(
+                "release JSON represents a draft release; refusing to treat draft as latest",
+            ));
+        }
+        let ver = SemVer::parse(tag)?;
+        let safe_url = val
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .filter(|u| is_safe_release_url(u))
+            .map(|u| u.to_string());
+        return Ok((ver.as_str().to_string(), safe_url));
+    }
+    // crates.io API shape: {"crate": {"max_stable_version": "0.2.2", "max_version": "0.2.2"}}
+    if let Some(crate_obj) = val.get("crate") {
+        let raw = crate_obj
+            .get("max_stable_version")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| crate_obj.get("max_version").and_then(|v| v.as_str()));
+        if let Some(v) = raw {
+            let ver = SemVer::parse(v)?;
+            return Ok((
+                ver.as_str().to_string(),
+                Some(format!("{RELEASES_PAGE_URL}/tag/v{}", ver.as_str())),
+            ));
+        }
+    }
+    Err(SafetyError::new(
+        "release JSON must contain GitHub 'tag_name' or crates.io 'crate.max_stable_version'",
+    ))
+}
+
+fn is_safe_release_url(url: &str) -> bool {
+    let prefix = format!("{RELEASES_PAGE_URL}/tag/");
+    let Some(tag) = url.strip_prefix(&prefix) else {
+        return false;
+    };
+    !tag.is_empty()
+        && tag.len() <= 128
+        && !tag.contains("..")
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// Safely read a `--release-json <FILE>` without following symlinks.
+pub fn read_release_json_file(path: &Path) -> Result<String, SafetyError> {
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty()
+        || raw.len() > 4096
+        || raw.chars().any(|c| c.is_control())
+        || raw.split(['/', '\\']).any(|seg| seg == "..")
+    {
+        return Err(SafetyError::new(
+            "safety block: --release-json path must be non-empty, <=4096 chars, and free of '..' traversal or control characters",
+        ));
+    }
+    if raw.starts_with("\\\\") || raw.starts_with("//") {
+        return Err(SafetyError::new(
+            "safety block: refusing UNC or device path for --release-json",
+        ));
+    }
+    let lowered = raw.replace('\\', "/").to_ascii_lowercase();
+    let blocked_prefixes = [
+        "/etc/", "/proc/", "/sys/", "/root/", "/dev/", "/boot/", "/sbin/", "/bin/", "/usr/",
+        "/lib/", "/lib64/", "/run/", "/system/", "/library/", "/private/etc/",
+    ];
+    if blocked_prefixes.iter().any(|p| lowered.starts_with(p))
+        || lowered.contains(":/windows/")
+        || lowered.contains(":/program files")
+        || lowered.contains(":/programdata/")
+    {
+        return Err(SafetyError::new(
+            "safety block: refusing to read --release-json from a protected system directory",
+        ));
+    }
+    let meta = fs::symlink_metadata(path).map_err(|e| {
+        SafetyError::runtime(format!(
+            "cannot inspect release JSON file '{}': {e}",
+            path.display()
+        ))
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(SafetyError::new(
+            "safety block: --release-json file must be a regular file, not a symlink",
+        ));
+    }
+    if meta.len() > MAX_RELEASE_JSON_BYTES {
+        return Err(SafetyError::new(
+            "safety block: --release-json file exceeds 1 MiB limit",
+        ));
+    }
+    let mut file = safety::open_file_nofollow(path)?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(&mut file, MAX_RELEASE_JSON_BYTES + 1),
+        &mut bytes,
+    )
+    .map_err(|e| SafetyError::runtime(format!("cannot read release JSON file: {e}")))?;
+    if bytes.len() as u64 > MAX_RELEASE_JSON_BYTES {
+        return Err(SafetyError::new(
+            "safety block: --release-json file exceeds 1 MiB limit",
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| SafetyError::new("safety block: --release-json file must be valid UTF-8"))
+}
+
+/// Build an `UpdateReport` comparing `CURRENT_VERSION` against an optional
+/// latest version string (and optional verified release URL).
+pub fn build_update_report(
+    latest_version: Option<&str>,
+    release_url: Option<String>,
+) -> Result<UpdateReport, SafetyError> {
+    let current = SemVer::parse(CURRENT_VERSION)?;
+    let upgrade_commands = vec![
+        "cargo install rustport --locked".to_string(),
+        format!("Download prebuilt binaries from {RELEASES_PAGE_URL}"),
+    ];
+    let api_url = releases_api_url();
+    let crates_url = crates_io_api_url();
+    let check_cmd = check_command();
+    let Some(raw_latest) = latest_version else {
+        return Ok(UpdateReport {
+            current_version: current.as_str().to_string(),
+            latest_version: None,
+            status: UpdateStatus::CheckRequired,
+            update_available: false,
+            release_url: RELEASES_PAGE_URL.to_string(),
+            releases_api_url: api_url,
+            crates_io_api_url: crates_url,
+            check_command: check_cmd,
+            upgrade_commands,
+        });
+    };
+    let latest = SemVer::parse(raw_latest)?;
+    let status = match current.cmp(&latest) {
+        Ordering::Less => UpdateStatus::UpdateAvailable,
+        Ordering::Equal => UpdateStatus::UpToDate,
+        Ordering::Greater => UpdateStatus::AheadOfLatest,
+    };
+    let resolved_url = release_url
+        .filter(|u| is_safe_release_url(u))
+        .unwrap_or_else(|| format!("{RELEASES_PAGE_URL}/tag/v{}", latest.as_str()));
+    Ok(UpdateReport {
+        current_version: current.as_str().to_string(),
+        latest_version: Some(latest.as_str().to_string()),
+        status,
+        update_available: status == UpdateStatus::UpdateAvailable,
+        release_url: resolved_url,
+        releases_api_url: api_url,
+        crates_io_api_url: crates_url,
+        check_command: check_cmd,
+        upgrade_commands,
+    })
+}
+
+impl UpdateReport {
+    pub fn to_json(&self) -> String {
+        let latest_json = match &self.latest_version {
+            Some(v) => json::escape(v),
+            None => "null".to_string(),
+        };
+        format!(
+            concat!(
+                "{{\n",
+                "  \"schema_version\": 1,\n",
+                "  \"tool\": \"rustport\",\n",
+                "  \"current_version\": {},\n",
+                "  \"latest_version\": {},\n",
+                "  \"status\": {},\n",
+                "  \"update_available\": {},\n",
+                "  \"release_url\": {},\n",
+                "  \"releases_api_url\": {},\n",
+                "  \"crates_io_api_url\": {},\n",
+                "  \"check_command\": {},\n",
+                "  \"upgrade_commands\": {}\n",
+                "}}\n"
+            ),
+            json::escape(&self.current_version),
+            latest_json,
+            json::escape(self.status.as_str()),
+            self.update_available,
+            json::escape(&self.release_url),
+            json::escape(&self.releases_api_url),
+            json::escape(&self.crates_io_api_url),
+            json::escape(&self.check_command),
+            json::string_array(&self.upgrade_commands),
+        )
+    }
+
+    pub fn to_human(&self) -> String {
+        let mut out = String::new();
+        match (&self.status, &self.latest_version) {
+            (UpdateStatus::UpdateAvailable, Some(latest)) => {
+                out.push_str(&format!(
+                    "rustport update -> update available: v{} -> v{}\n",
+                    self.current_version, latest
+                ));
+                out.push_str(&format!("  release: {}\n", self.release_url));
+                out.push_str("  upgrade:\n");
+                for cmd in &self.upgrade_commands {
+                    out.push_str(&format!("    - {cmd}\n"));
+                }
+            }
+            (UpdateStatus::UpToDate, Some(latest)) => {
+                out.push_str(&format!(
+                    "rustport update -> up to date (v{} == latest v{})\n",
+                    self.current_version, latest
+                ));
+                out.push_str(&format!("  release: {}\n", self.release_url));
+            }
+            (UpdateStatus::AheadOfLatest, Some(latest)) => {
+                out.push_str(&format!(
+                    "rustport update -> local version v{} is ahead of latest release v{}\n",
+                    self.current_version, latest
+                ));
+            }
+            _ => {
+                out.push_str(&format!(
+                    "rustport update -> installed version: v{} (offline std-only binary)\n",
+                    self.current_version
+                ));
+                out.push_str(&format!("  github api: {}\n", self.releases_api_url));
+                out.push_str(&format!("  crates.io:  {}\n", self.crates_io_api_url));
+                out.push_str(&format!("  check live: {}\n", self.check_command));
+                out.push_str("  upgrade:\n");
+                for cmd in &self.upgrade_commands {
+                    out.push_str(&format!("    - {cmd}\n"));
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_ordering_and_validation() {
+        let a = SemVer::parse("v0.2.1-alpha.1").unwrap();
+        let b = SemVer::parse("0.2.1-beta.1").unwrap();
+        let c = SemVer::parse("0.2.1-rc.2").unwrap();
+        let d = SemVer::parse("0.2.1-rc.10").unwrap();
+        let e = SemVer::parse("0.2.1").unwrap();
+        let f = SemVer::parse("0.2.2+build.9").unwrap();
+        assert!(a < b && b < c && c < d && d < e && e < f);
+        assert_eq!(SemVer::parse("v0.2.1").unwrap(), e);
+
+        assert!(SemVer::parse("").is_err());
+        assert!(SemVer::parse("01.2.3").is_err());
+        assert!(SemVer::parse("0.2").is_err());
+        assert!(SemVer::parse("0.2.1-").is_err());
+        assert!(SemVer::parse("0.2.1\n").is_err());
+    }
+
+    #[test]
+    fn extracts_github_and_crates_io_release_json_and_blocks_spoofed_url() {
+        let spoofed = r#"{"tag_name":"v9.9.9","html_url":"javascript:alert(1)"}"#;
+        let (ver, url) = extract_latest_from_release_json(spoofed).unwrap();
+        assert_eq!(ver, "9.9.9");
+        assert!(url.is_none());
+
+        let report = build_update_report(Some(&ver), url).unwrap();
+        assert_eq!(report.status, UpdateStatus::UpdateAvailable);
+        assert!(report.update_available);
+        assert_eq!(report.release_url, format!("{RELEASES_PAGE_URL}/tag/v9.9.9"));
+
+        let crates = r#"{"crate":{"max_stable_version":"0.2.1","max_version":"0.2.2-alpha.1"}}"#;
+        let (cver, _) = extract_latest_from_release_json(crates).unwrap();
+        assert_eq!(cver, "0.2.1");
+
+        let offline = build_update_report(None, None).unwrap();
+        assert_eq!(offline.status, UpdateStatus::CheckRequired);
+        assert!(!offline.update_available);
+        assert!(offline.to_json().contains("\"schema_version\": 1"));
+    }
+
+    #[test]
+    fn hardens_release_url_traversal_draft_bom_and_system_paths() {
+        // Traversal, query, fragment, and percent-encoded URLs must be rejected
+        for bad in [
+            format!("{REPO_URL}/../../other/repo/releases/tag/v9.9.9"),
+            format!("{RELEASES_PAGE_URL}/tag/v9.9.9?redirect=1"),
+            format!("{RELEASES_PAGE_URL}/tag/v9.9.9#frag"),
+            format!("{RELEASES_PAGE_URL}/tag/v9.9.9%2f.."),
+        ] {
+            let payload = format!(r#"{{"tag_name":"v9.9.9","html_url":"{bad}"}}"#);
+            let (_, url) = extract_latest_from_release_json(&payload).unwrap();
+            assert!(url.is_none(), "expected unsafe URL to be dropped: {bad}");
+        }
+        // Valid tag URL is accepted
+        let good = format!("{RELEASES_PAGE_URL}/tag/v9.9.9");
+        let payload = format!(r#"{{"tag_name":"v9.9.9","html_url":"{good}"}}"#);
+        let (_, url) = extract_latest_from_release_json(&payload).unwrap();
+        assert_eq!(url.as_deref(), Some(good.as_str()));
+
+        // Draft release is rejected
+        let draft = r#"{"tag_name":"v9.9.9","draft":true}"#;
+        assert!(extract_latest_from_release_json(draft).is_err());
+
+        // UTF-8 BOM prefix is stripped cleanly
+        let with_bom = "\u{feff}{\"tag_name\":\"v9.9.9\"}";
+        let (ver, _) = extract_latest_from_release_json(with_bom).unwrap();
+        assert_eq!(ver, "9.9.9");
+
+        // Traversal and system dirs blocked before filesystem access
+        assert!(read_release_json_file(Path::new("../secret.json")).is_err());
+        assert!(read_release_json_file(Path::new("/etc/passwd")).is_err());
+        assert!(read_release_json_file(Path::new("C:\\Windows\\System32\\config")).is_err());
+
+        // Recommended curl pipeline enforces HTTPS + TLS 1.2+
+        assert!(check_command().contains("--proto '=https' --tlsv1.2"));
+    }
+}

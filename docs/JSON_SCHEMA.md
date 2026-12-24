@@ -61,7 +61,7 @@ relative to the source root with `/` separators unless noted.
 | `written_files` | string[] | Files written, or planned in dry-run (relative to output). |
 | `skipped_files` | string[] | Files not written because they already exist (no `--force`). |
 | `skipped_with_reason` | object[] | `{path, reason}` for every scanned file not converted/copied; nothing is dropped silently. |
-| `excluded_files` | string[] | Same as scan (also present in `skipped_with_reason` as `excluded_by_config`). |
+| `excluded_files` | string[] | Same as scan (also present in `skipped_with_reason` as `excluded_by_config`, `filtered_by_only`). |
 | `warnings` | string[] | Config warnings (unknown keys/sections). |
 | `assets` | object[] | `{source, copied_to, referenced_by}` for every copied/planned asset; `copied_to` is the portable path under `assets/`. |
 
@@ -103,13 +103,68 @@ Both carry `schema_version: 1` and `tool: "rustport"`. The manifest lists
 `unclassified`). `--resume` validates the state file and refuses
 (exit `2`, state untouched) when `schema_version` is not `1`.
 
+## `status --json`
+
+Safely reads `<output>/PORTING_STATE.json` (read-only, symlink-safe, 16 MiB cap) and summarizes progress plus the next batch of files to port (`--limit N`, default `10`, range `1..=100`).
+
+```json
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "output_dir": "/abs/path/to/output",
+  "framework": "leptos",
+  "truncated": false,
+  "counts": {
+    "converted": 3,
+    "preexisting": 0,
+    "pending": 2,
+    "skipped": 1,
+    "unclassified": 1,
+    "styles": 2,
+    "assets": 1,
+    "total_tracked": 7,
+    "percent_done": 50
+  },
+  "converted_modules": ["src/converted/page.rs"],
+  "preexisting_modules": [],
+  "pending": ["src/api.ts", "src/store.ts"],
+  "unclassified": ["package.json"],
+  "skipped_with_reason": [{"path": "src/huge.tsx", "reason": "exceeds cumulative --max-bytes limit"}],
+  "warnings": [],
+  "next_batch": ["src/api.ts", "src/store.ts", "src/huge.tsx"]
+}
+```
+
+## `update --json`
+
+Std-only, offline-safe version check and SemVer 2.0.0 comparator (`rustport update` / `rustport /update` / MCP `update`). Pass `--latest <VERSION>` or `--release-json <FILE|->` (GitHub Releases or crates.io JSON, max 1 MiB) to compare against the installed version; omit both to receive endpoint metadata (`status: "check_required"`).
+
+```json
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "current_version": "0.2.1",
+  "latest_version": "0.2.2",
+  "status": "update_available",
+  "update_available": true,
+  "release_url": "<releases_page_url>/tag/v0.2.2",
+  "releases_api_url": "<github_releases_latest_api>",
+  "crates_io_api_url": "<crates_io_crate_api>",
+  "check_command": "curl --proto '=https' --tlsv1.2 -fsSL <github_releases_latest_api> | rustport update --release-json - --json",
+  "upgrade_commands": [
+    "cargo install rustport --locked",
+    "Download prebuilt binaries from <releases_page_url>"
+  ]
+}
+```
+
 ## MCP structuredContent
 
 `rustport mcp` tool results include `structuredContent` whenever the tool
-text is a JSON object (scan, port, doctor, frameworks). It is the same
+text is a JSON object (scan, port, status, update, doctor, frameworks). It is the same
 object as the CLI JSON above, and `schema_version: 1` is guaranteed: an
 object without the marker gains it as the first key. Convert tools return
-Rust source text only, so they have no `structuredContent`.
+Rust source text only, so they have no `structuredContent`. The MCP server also advertises `prompts` (`prompts/list`, `prompts/get`) with built-in dry-run-first workflows (`port-project`, `continue-port`).
 
 ## Exit codes
 
@@ -119,5 +174,10 @@ Rust source text only, so they have no `structuredContent`.
 | `1` | Runtime error (I/O failure, or `doctor` check failure). | Log stderr, check permissions/disk, stop. |
 | `2` | Usage error or safety block (traversal, system dir, source/output overlap, symlink root, oversize convert input, malformed resume state, malformed `rustport.toml`). | Do not bypass or retry blindly; fix arguments. |
 
-Errors go to stderr as plain text; JSON is only emitted on success, so a
-non-zero exit never carries a partial JSON object on stdout.
+When selective porting flags (`--only <GLOB>` / `--file <PATH>`, or MCP `port`
+`only` / `file` parameters) are supplied, non-matching UI files are recorded in
+`skipped_with_reason` with reason `"filtered_by_only"`.
+
+Errors (and optional one-line `hint:` suggestions on exit code `2`) go to stderr;
+JSON is only emitted on success with zero ANSI escape sequences, so a non-zero
+exit never carries a partial JSON object on stdout.

@@ -21,6 +21,7 @@ use crate::porter::{self, PortOptions};
 use crate::safety::SafetyLimits;
 use crate::scanner;
 use crate::sfc_convert::{self, SfcFormat};
+use crate::update;
 
 /// Bounded request line length (convert inputs are capped at 8 MiB, plus
 /// JSON escaping overhead).
@@ -225,10 +226,16 @@ fn handle_request(request: &Value) -> Option<String> {
                     ),
                     (
                         "capabilities".into(),
-                        Value::Object(vec![(
-                            "tools".into(),
-                            Value::Object(vec![("listChanged".into(), Value::Bool(false))]),
-                        )]),
+                        Value::Object(vec![
+                            (
+                                "tools".into(),
+                                Value::Object(vec![("listChanged".into(), Value::Bool(false))]),
+                            ),
+                            (
+                                "prompts".into(),
+                                Value::Object(vec![("listChanged".into(), Value::Bool(false))]),
+                            ),
+                        ]),
                     ),
                     (
                         "serverInfo".into(),
@@ -249,6 +256,14 @@ fn handle_request(request: &Value) -> Option<String> {
             Value::Object(vec![("tools".into(), tools_list())]),
         )),
         "tools/call" => Some(result_response(id, call_tool(&params))),
+        "prompts/list" => Some(result_response(
+            id,
+            Value::Object(vec![("prompts".into(), prompts_list())]),
+        )),
+        "prompts/get" => match get_prompt(&params) {
+            Ok(result) => Some(result_response(id, result)),
+            Err(msg) => Some(error_response(id, -32602, &msg)),
+        },
         other => Some(error_response(
             id,
             -32601,
@@ -313,6 +328,207 @@ fn tool_error(message: String) -> Value {
     tool_result(message, true)
 }
 
+fn prompts_list() -> Value {
+    let arg = |name: &str, desc: &str, required: bool| {
+        Value::Object(vec![
+            ("name".into(), Value::String(name.into())),
+            ("description".into(), Value::String(desc.into())),
+            ("required".into(), Value::Bool(required)),
+        ])
+    };
+    let prompt = |name: &str, desc: &str, args: Vec<Value>| {
+        Value::Object(vec![
+            ("name".into(), Value::String(name.into())),
+            ("description".into(), Value::String(desc.into())),
+            ("arguments".into(), Value::Array(args)),
+        ])
+    };
+    Value::Array(vec![
+        prompt(
+            "port-project",
+            "Dry-run-first workflow to scan a source project, choose a Rust framework, preview the scaffold, and port safely.",
+            vec![
+                arg("source", "Path to the source project directory (strictly read-only)", true),
+                arg("output", "Path to the target Rust output directory (must not overlap source)", true),
+                arg("framework", "Optional target Rust framework id (e.g. dioxus, leptos, yew, tauri, axum)", false),
+                arg("only", "Optional glob pattern to scope UI conversion (e.g. src/pages/**/*.tsx)", false),
+            ],
+        ),
+        prompt(
+            "continue-port",
+            "Inspect PORTING_STATE.json via status, select the next batch of pending/skipped files, and resume porting safely.",
+            vec![
+                arg("source", "Path to the original source project directory (read-only)", true),
+                arg("output", "Path to the existing ported output directory containing PORTING_STATE.json", true),
+                arg("framework", "Optional Rust framework id (verified against PORTING_STATE.json)", false),
+                arg("limit", "Optional max files to inspect in next_batch (1..=100, default 10)", false),
+            ],
+        ),
+    ])
+}
+
+fn prompt_arg_str<'a>(args: &'a Value, name: &str) -> Result<Option<&'a str>, String> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(_) => Err(format!("invalid params: prompt argument '{name}' must be a string")),
+    }
+}
+
+fn get_prompt(params: &Value) -> Result<Value, String> {
+    if !matches!(params, Value::Object(_)) {
+        return Err("invalid params: prompts/get requires a params object".into());
+    }
+    let name = match params.get("name").and_then(|v| v.as_str()) {
+        Some(n) => n,
+        None => return Err("invalid params: prompts/get requires a prompt 'name'".into()),
+    };
+    let args = match params.get("arguments") {
+        None | Some(Value::Null) => Value::Object(vec![]),
+        Some(v @ Value::Object(_)) => v.clone(),
+        Some(_) => return Err("invalid params: prompt 'arguments' must be an object".into()),
+    };
+    let allowed: &[&str] = match name {
+        "port-project" => &["source", "output", "framework", "only"],
+        "continue-port" => &["source", "output", "framework", "limit"],
+        other => {
+            return Err(format!(
+                "invalid params: unknown prompt '{}'",
+                truncate_for_error(other)
+            ));
+        }
+    };
+    if let Value::Object(pairs) = &args {
+        for (k, _) in pairs {
+            if !allowed.contains(&k.as_str()) {
+                return Err(format!(
+                    "invalid params: unknown argument '{}' for prompt '{name}'",
+                    truncate_for_error(k)
+                ));
+            }
+        }
+    }
+
+    let source = prompt_arg_str(&args, "source")?
+        .ok_or_else(|| format!("invalid params: prompt '{name}' requires 'source'"))?;
+    let output = prompt_arg_str(&args, "output")?
+        .ok_or_else(|| format!("invalid params: prompt '{name}' requires 'output'"))?;
+    check_path_arg(source).map_err(|e| format!("invalid params: {e}"))?;
+    check_path_arg(output).map_err(|e| format!("invalid params: {e}"))?;
+    let reject_prompt_breakout = |label: &str, val: &str| -> Result<(), String> {
+        if val.chars().any(|c| matches!(c, '`' | '"' | '\'') || c.is_control()) {
+            return Err(format!(
+                "invalid params: prompt argument '{label}' must not contain quotes, backticks, or control characters"
+            ));
+        }
+        Ok(())
+    };
+    reject_prompt_breakout("source", source)?;
+    reject_prompt_breakout("output", output)?;
+
+    let framework = match prompt_arg_str(&args, "framework")? {
+        Some(fw) if !fw.trim().is_empty() => {
+            let info = frameworks::find(fw).ok_or_else(|| {
+                format!(
+                    "invalid params: unknown framework '{}'",
+                    truncate_for_error(fw)
+                )
+            })?;
+            Some(info.id)
+        }
+        _ => None,
+    };
+
+    let (description, text) = match name {
+        "port-project" => {
+            let only = match prompt_arg_str(&args, "only")? {
+                Some(pat) if !pat.trim().is_empty() => {
+                    reject_prompt_breakout("only", pat)?;
+                    config::validate_exclude_pattern(pat)
+                        .map_err(|e| format!("invalid params: invalid 'only' pattern ({e})"))?;
+                    Some(pat)
+                }
+                _ => None,
+            };
+            let fw_step = match framework {
+                Some(id) => format!("Use target framework `{id}`."),
+                None => "Call the `frameworks` tool and pick the best-fit Rust framework for the scanned stack, then confirm with the user.".to_string(),
+            };
+            let only_note = match only {
+                Some(pat) => format!(" Scope UI conversion with `only: [{}]`.", json::escape(pat)),
+                None => String::new(),
+            };
+            let src_json = json::escape(source);
+            let body = format!(
+                "Port the project at `{source}` into `{output}` using `rustport` MCP tools with a strict dry-run-first workflow:\n\
+                 1. Call `scan` with `{{\"source\": {src_json}}}` (strictly read-only).\n\
+                 2. {fw_step}\n\
+                 3. Preview the port first by calling `port` with `dry_run: true` (source: `{source}`, output: `{output}`).{only_note}\n\
+                 4. Summarize the dry-run plan (converted modules, routes, styles, skipped files) and ask the user for explicit confirmation before calling `port` with `dry_run: false` and `confirm: true`.\n\
+                 5. After writing, call `status` on `{output}` to verify progress and inspect `next_batch`."
+            );
+            (
+                "Dry-run-first workflow to scan and port a project safely with rustport.",
+                body,
+            )
+        }
+        "continue-port" => {
+            let limit = match prompt_arg_str(&args, "limit")? {
+                Some(raw) if !raw.trim().is_empty() => {
+                    let n = raw.trim().parse::<usize>().map_err(|_| {
+                        format!(
+                            "invalid params: 'limit' must be an integer between 1 and {}",
+                            porter::MAX_STATUS_BATCH_LIMIT
+                        )
+                    })?;
+                    if !(1..=porter::MAX_STATUS_BATCH_LIMIT).contains(&n) {
+                        return Err(format!(
+                            "invalid params: 'limit' must be between 1 and {}",
+                            porter::MAX_STATUS_BATCH_LIMIT
+                        ));
+                    }
+                    n
+                }
+                _ => porter::DEFAULT_STATUS_BATCH_LIMIT,
+            };
+            let fw_note = match framework {
+                Some(id) => format!(" Expected framework: `{id}` (verify it matches `PORTING_STATE.json`)."),
+                None => " Read the target framework from the `status` result.".to_string(),
+            };
+            let out_json = json::escape(output);
+            let body = format!(
+                "Continue the in-progress `rustport` migration from `{source}` into `{output}`:\n\
+                 1. Call `status` with `{{\"output\": {out_json}, \"limit\": {limit}}}` to inspect `counts`, `skipped_with_reason`, and `next_batch`.{fw_note}\n\
+                 2. Preview the next incremental batch by calling `port` with `resume: true`, `dry_run: true`, and `only` / `file` scoped to items from `next_batch`.\n\
+                 3. Show the dry-run diff/plan (`already_done`, `retried`, `newly_converted`) and ask for explicit confirmation before calling `port` with `resume: true`, `dry_run: false`, and `confirm: true`.\n\
+                 4. Re-run `status` on `{output}` to confirm updated progress."
+            );
+            (
+                "Incremental resume workflow using status and dry-run-first selective porting.",
+                body,
+            )
+        }
+        _ => unreachable!(),
+    };
+
+    Ok(Value::Object(vec![
+        ("description".into(), Value::String(description.into())),
+        (
+            "messages".into(),
+            Value::Array(vec![Value::Object(vec![
+                ("role".into(), Value::String("user".into())),
+                (
+                    "content".into(),
+                    Value::Object(vec![
+                        ("type".into(), Value::String("text".into())),
+                        ("text".into(), Value::String(text)),
+                    ]),
+                ),
+            ])]),
+        ),
+    ]))
+}
+
 fn tools_list() -> Value {
     let schema = |props: Vec<(&str, &str, &str)>, required: &[&str]| {
         let properties: Vec<(String, Value)> = props
@@ -357,6 +573,8 @@ fn tools_list() -> Value {
                 vec![
                     ("source", "string", "Path to the source project directory"),
                     ("no_config", "boolean", "Ignore rustport.toml config (default false)"),
+                    ("only", "array", "Optional list of glob patterns to restrict UI conversion (e.g. ['src/pages/**/*.tsx'])"),
+                    ("file", "string", "Optional single relative file path to convert selectively"),
                 ],
                 &["source"],
             ),
@@ -425,6 +643,28 @@ fn tools_list() -> Value {
                 &["source", "output"],
             ),
         ),
+        tool(
+            "status",
+            "Inspect PORTING_STATE.json in a ported output directory (read-only, symlink-safe) and return progress counts plus the next batch of files to port.",
+            schema(
+                vec![
+                    ("output", "string", "Path to the ported output directory containing PORTING_STATE.json"),
+                    ("limit", "integer", "Maximum files to include in next_batch (1..=100, default 10)"),
+                ],
+                &["output"],
+            ),
+        ),
+        tool(
+            "update",
+            "Check rustport version status (std-only, offline-safe). Pass latest_version or release_json (from GitHub Releases or crates.io API) to compare against the installed version, or call with {} for release API URLs and upgrade commands.",
+            schema(
+                vec![
+                    ("latest_version", "string", "Optional latest SemVer string to compare against the installed version (e.g. '0.2.2' or 'v0.2.2')"),
+                    ("release_json", "string", "Optional raw JSON response from GitHub Releases API or crates.io API (max 1 MiB)"),
+                ],
+                &[],
+            ),
+        ),
     ])
 }
 
@@ -449,6 +689,24 @@ fn opt_bool(args: &Value, name: &str, default: bool) -> Result<bool, String> {
         None | Some(Value::Null) => Ok(default),
         Some(Value::Bool(b)) => Ok(*b),
         Some(_) => Err(format!("argument '{name}' must be a boolean")),
+    }
+}
+
+fn opt_usize_range(
+    args: &Value,
+    name: &str,
+    default: usize,
+    min: usize,
+    max: usize,
+) -> Result<usize, String> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Number(n)) if n.is_finite() && *n >= (min as f64) && *n <= (max as f64) && n.fract() == 0.0 => {
+            Ok(*n as usize)
+        }
+        Some(_) => Err(format!(
+            "argument '{name}' must be an integer between {min} and {max}"
+        )),
     }
 }
 
@@ -491,8 +749,10 @@ fn call_tool(params: &Value) -> Value {
         "convert_sfc" => &["input", "framework", "component", "kind"],
         "port" => &[
             "source", "output", "framework", "dry_run", "confirm", "copy_assets",
-            "resume", "no_config",
+            "resume", "no_config", "only", "file",
         ],
+        "status" => &["output", "limit"],
+        "update" => &["latest_version", "release_json"],
         other => return tool_error(format!("unknown tool '{}'", truncate_for_error(other))),
     };
     if let Value::Object(pairs) = &args {
@@ -558,6 +818,35 @@ fn call_tool(params: &Value) -> Value {
                 };
                 Ok((code, false))
             }
+            "update" => {
+                let latest_ver = opt_str(&args, "latest_version")?;
+                let release_json = opt_str(&args, "release_json")?;
+                if latest_ver.is_some() && release_json.is_some() {
+                    return Err("cannot pass both 'latest_version' and 'release_json'".into());
+                }
+                let report = if let Some(raw) = release_json {
+                    let (ver, url) = update::extract_latest_from_release_json(raw)
+                        .map_err(|e| e.message)?;
+                    update::build_update_report(Some(&ver), url).map_err(|e| e.message)?
+                } else {
+                    update::build_update_report(latest_ver, None).map_err(|e| e.message)?
+                };
+                Ok((report.to_json(), false))
+            }
+            "status" => {
+                let output = req_str(&args, "output")?;
+                check_path_arg(output)?;
+                let limit = opt_usize_range(
+                    &args,
+                    "limit",
+                    porter::DEFAULT_STATUS_BATCH_LIMIT,
+                    1,
+                    porter::MAX_STATUS_BATCH_LIMIT,
+                )?;
+                let status = porter::read_port_status(&PathBuf::from(output), limit)
+                    .map_err(|e| e.message)?;
+                Ok((status.to_json(), false))
+            }
             "port" => {
                 let source = req_str(&args, "source")?.to_string();
                 let output = req_str(&args, "output")?.to_string();
@@ -604,7 +893,31 @@ fn call_tool(params: &Value) -> Value {
                     warnings: cfg.warnings.clone(),
                     limits,
                 };
-                let report = porter::run_port(&opts, fw).map_err(|e| e.message)?;
+                let mut only: Vec<String> = Vec::new();
+                if let Some(val) = args.get("only") {
+                    match val {
+                        Value::Null => {}
+                        Value::Array(items) => {
+                            if items.len() > porter::MAX_ONLY_PATTERNS {
+                                return Err(format!(
+                                    "argument 'only' exceeds maximum of {} patterns",
+                                    porter::MAX_ONLY_PATTERNS
+                                ));
+                            }
+                            for item in items {
+                                match item {
+                                    Value::String(s) => only.push(s.clone()),
+                                    _ => return Err("argument 'only' must contain only strings".into()),
+                                }
+                            }
+                        }
+                        _ => return Err("argument 'only' must be an array of strings".into()),
+                    }
+                }
+                if let Some(f) = opt_str(&args, "file")? {
+                    only.push(f.to_string());
+                }
+                let report = porter::run_port_with_only(&opts, fw, &only).map_err(|e| e.message)?;
                 Ok((report.to_json(), false))
             }
             other => Err(format!("unknown tool '{other}'")),
@@ -674,7 +987,7 @@ mod tests {
             Value::Array(t) => t.clone(),
             _ => panic!("tools array"),
         };
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 9);
         assert!(tools.iter().any(|t| t.get("name").unwrap().as_str() == Some("port")));
 
         let conv = call(
@@ -826,6 +1139,138 @@ mod tests {
             }
         } else {
             panic!("expected tools array");
+        }
+    }
+
+    #[test]
+    fn status_tool_reads_porting_state_and_validates_limit() {
+        let dir = std::path::PathBuf::from("target").join(format!(
+            "rustport_mcp_status_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("PORTING_STATE.json"),
+            r#"{"schema_version":1,"tool":"rustport","framework":"leptos","truncated":false,"converted_modules":["src/converted/page.rs"],"preexisting_modules":[],"module_sources":[{"module":"src/converted/page.rs","source":"src/page.svelte"}],"styles":[],"assets":[],"warnings":[],"pending":[{"path":"src/api.ts","status":"pending"},{"path":"src/store.ts","status":"pending"},{"path":"src/big.tsx","status":"skipped","reason":"over cap"}]}"#,
+        )
+        .unwrap();
+        let out_str = dir.to_string_lossy().replace('\\', "/");
+
+        // tools/list includes status with additionalProperties: false
+        let list_reply = handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).unwrap();
+        assert!(list_reply.contains("\"name\":\"status\""));
+
+        // Valid status call with limit=2
+        let req = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"status","arguments":{{"output":"{out_str}","limit":2}}}}}}"#
+        );
+        let reply = handle_message(&req).unwrap();
+        let v = json::parse(&reply).unwrap();
+        let res = v.get("result").unwrap();
+        assert_eq!(res.get("isError").and_then(|b| b.as_bool()), Some(false));
+        let sc = res.get("structuredContent").unwrap();
+        assert!(matches!(sc.get("schema_version"), Some(Value::Number(n)) if *n == 1.0));
+        assert_eq!(sc.get("framework").and_then(|s| s.as_str()), Some("leptos"));
+        assert!(matches!(sc.get("next_batch"), Some(Value::Array(a)) if a.len() == 2));
+
+        // Non-integer / out-of-range limit rejected
+        let bad_limit = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"status","arguments":{{"output":"{out_str}","limit":1.5}}}}}}"#
+        );
+        let bad_reply = handle_message(&bad_limit).unwrap();
+        let bv = json::parse(&bad_reply).unwrap();
+        assert_eq!(
+            bv.get("result").and_then(|r| r.get("isError")).and_then(|b| b.as_bool()),
+            Some(true)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_tool_compares_versions_and_parses_release_json() {
+        let offline = handle_message(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"update","arguments":{}}}"#,
+        )
+        .unwrap();
+        let ov = json::parse(&offline).unwrap();
+        let osc = ov.get("result").and_then(|r| r.get("structuredContent")).unwrap();
+        assert!(matches!(osc.get("schema_version"), Some(Value::Number(n)) if *n == 1.0));
+        assert_eq!(osc.get("status").and_then(|s| s.as_str()), Some("check_required"));
+
+        let newer = handle_message(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"update","arguments":{"latest_version":"v9.9.9"}}}"#,
+        )
+        .unwrap();
+        let nv = json::parse(&newer).unwrap();
+        let nsc = nv.get("result").and_then(|r| r.get("structuredContent")).unwrap();
+        assert_eq!(nsc.get("status").and_then(|s| s.as_str()), Some("update_available"));
+        assert_eq!(nsc.get("update_available").and_then(|b| b.as_bool()), Some(true));
+
+        let both = handle_message(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"update","arguments":{"latest_version":"1.0.0","release_json":"{}"}}}"#,
+        )
+        .unwrap();
+        let bv = json::parse(&both).unwrap();
+        assert_eq!(
+            bv.get("result").and_then(|r| r.get("isError")).and_then(|b| b.as_bool()),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn prompts_list_and_get_workflows_and_validation() {
+        // initialize advertises prompts capability
+        let init = handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#).unwrap();
+        assert!(init.contains("\"prompts\":{\"listChanged\":false}"));
+
+        // prompts/list exposes port-project and continue-port
+        let list = handle_message(r#"{"jsonrpc":"2.0","id":2,"method":"prompts/list"}"#).unwrap();
+        let lv = json::parse(&list).unwrap();
+        let prompts = match lv.get("result").and_then(|r| r.get("prompts")) {
+            Some(Value::Array(a)) => a,
+            _ => panic!("expected prompts array"),
+        };
+        assert_eq!(prompts.len(), 2);
+
+        // prompts/get port-project renders dry-run-first instructions
+        let p1 = handle_message(
+            r#"{"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"port-project","arguments":{"source":"./app","output":"./out","framework":"leptos","only":"src/pages/*.tsx"}}}"#,
+        )
+        .unwrap();
+        let v1 = json::parse(&p1).unwrap();
+        let msg1 = match v1.get("result").and_then(|r| r.get("messages")) {
+            Some(Value::Array(a)) => a[0].get("content").and_then(|c| c.get("text")).and_then(|t| t.as_str()).unwrap(),
+            _ => panic!("expected messages array"),
+        };
+        assert!(msg1.contains("dry_run: true"));
+        assert!(msg1.contains("leptos"));
+        assert!(msg1.contains("src/pages/*.tsx"));
+
+        // prompts/get continue-port renders status + resume workflow
+        let p2 = handle_message(
+            r#"{"jsonrpc":"2.0","id":4,"method":"prompts/get","params":{"name":"continue-port","arguments":{"source":"./app","output":"./out","limit":"5"}}}"#,
+        )
+        .unwrap();
+        assert!(p2.contains("limit") && p2.contains("5"));
+        assert!(p2.contains("resume: true"));
+
+        // Invalid cases return JSON-RPC -32602
+        for bad_req in [
+            r#"{"jsonrpc":"2.0","id":5,"method":"prompts/get","params":{"name":"unknown-prompt"}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"prompts/get","params":{"name":"port-project","arguments":{"source":"./app"}}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"prompts/get","params":{"name":"port-project","arguments":{"source":"./app","output":"./out","framework":"evil\n"}}}"#,
+            r#"{"jsonrpc":"2.0","id":8,"method":"prompts/get","params":{"name":"port-project","arguments":{"source":"./app","output":"./out","only":"../secret"}}}"#,
+            r#"{"jsonrpc":"2.0","id":9,"method":"prompts/get","params":{"name":"continue-port","arguments":{"source":"./app","output":"./out","limit":"0"}}}"#,
+            r#"{"jsonrpc":"2.0","id":10,"method":"prompts/get","params":{"name":"continue-port","arguments":{"source":"./app","output":"./out","extra":"nope"}}}"#,
+        ] {
+            let reply = handle_message(bad_req).unwrap();
+            let bv = json::parse(&reply).unwrap();
+            assert!(
+                matches!(bv.get("error").and_then(|e| e.get("code")), Some(Value::Number(n)) if *n == -32602.0),
+                "expected -32602 for {bad_req}, got {reply}"
+            );
         }
     }
 }

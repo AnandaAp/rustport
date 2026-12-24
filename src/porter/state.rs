@@ -362,3 +362,414 @@ pub(super) fn build_porting_state(
         pending.join(", ")
     )
 }
+
+/// A single skipped file recorded in `PORTING_STATE.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedEntry {
+    pub path: String,
+    pub reason: String,
+}
+
+/// Read-only progress summary loaded from `<output>/PORTING_STATE.json`.
+#[derive(Debug, Clone)]
+pub struct PortStatus {
+    pub output_dir: String,
+    pub framework: String,
+    pub truncated: bool,
+    pub converted_modules: Vec<String>,
+    pub preexisting_modules: Vec<String>,
+    pub pending_files: Vec<String>,
+    pub unclassified_files: Vec<String>,
+    pub skipped_with_reason: Vec<SkippedEntry>,
+    pub styles_count: usize,
+    pub assets_count: usize,
+    pub warnings: Vec<String>,
+    pub next_batch: Vec<String>,
+}
+
+/// Default maximum number of files suggested in `PortStatus::next_batch`.
+pub const DEFAULT_STATUS_BATCH_LIMIT: usize = 10;
+/// Hard ceiling for `PortStatus::next_batch` to keep output bounded for agents.
+pub const MAX_STATUS_BATCH_LIMIT: usize = 100;
+
+/// Safely read and validate `<output>/PORTING_STATE.json` without following
+/// symlinks or modifying any file on disk.
+pub fn read_port_status(output_dir: &Path, batch_limit: usize) -> Result<PortStatus, SafetyError> {
+    if batch_limit == 0 || batch_limit > MAX_STATUS_BATCH_LIMIT {
+        return Err(SafetyError::new(format!(
+            "usage error: --limit must be between 1 and {MAX_STATUS_BATCH_LIMIT} (got {batch_limit})"
+        )));
+    }
+    let canon = safety::validate_source_dir(output_dir)?;
+    let state_path = canon.join("PORTING_STATE.json");
+    let meta = match fs::symlink_metadata(&state_path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(SafetyError::new(format!(
+                "no PORTING_STATE.json found in '{}' (run `rustport port` first)",
+                crate::paths::normalize_display(&canon.to_string_lossy())
+            )));
+        }
+        Err(e) => {
+            return Err(SafetyError::runtime(format!(
+                "cannot inspect PORTING_STATE.json ({}): {e}",
+                state_path.display()
+            )));
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(SafetyError::new(
+            "safety block: PORTING_STATE.json must be a regular file, not a symlink",
+        ));
+    }
+    if meta.len() > MAX_STATE_BYTES {
+        return Err(SafetyError::new(
+            "safety block: PORTING_STATE.json exceeds the 16 MiB state limit",
+        ));
+    }
+    let mut file = safety::open_file_nofollow(&state_path)?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(&mut file, MAX_STATE_BYTES + 1),
+        &mut bytes,
+    )
+    .map_err(|e| SafetyError::runtime(format!("cannot read PORTING_STATE.json: {e}")))?;
+    if bytes.len() as u64 > MAX_STATE_BYTES {
+        return Err(SafetyError::new(
+            "safety block: PORTING_STATE.json exceeds the 16 MiB state limit",
+        ));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| {
+        SafetyError::new("safety block: PORTING_STATE.json is not valid UTF-8; refusing to read status")
+    })?;
+    parse_port_status(&text, &crate::paths::normalize_display(&canon.to_string_lossy()), batch_limit)
+}
+
+fn status_err(msg: &str) -> SafetyError {
+    SafetyError::new(format!(
+        "safety block: invalid PORTING_STATE.json ({msg}); refusing to read status"
+    ))
+}
+
+fn parse_port_status(
+    text: &str,
+    output_dir: &str,
+    batch_limit: usize,
+) -> Result<PortStatus, SafetyError> {
+    let value = json::parse(text).map_err(|e| status_err(&e))?;
+    let obj = match &value {
+        json::Value::Object(entries) => entries,
+        _ => return Err(status_err("top level must be an object")),
+    };
+    let get = |key: &str| obj.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+    match get("schema_version") {
+        Some(json::Value::Number(n)) if *n == 1.0 => {}
+        _ => return Err(status_err("schema_version must be 1")),
+    }
+    let framework = match get("framework") {
+        Some(json::Value::String(fw))
+            if !fw.is_empty()
+                && fw.len() <= 64
+                && fw
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
+        {
+            fw.clone()
+        }
+        _ => return Err(status_err("framework is missing or invalid")),
+    };
+    let truncated = match get("truncated") {
+        None => false,
+        Some(json::Value::Bool(b)) => *b,
+        Some(_) => return Err(status_err("truncated must be a boolean")),
+    };
+    let string_list = |key: &str| -> Result<Vec<String>, SafetyError> {
+        match get(key) {
+            None => Ok(Vec::new()),
+            Some(json::Value::Array(items)) => {
+                if items.len() > 100_000 {
+                    return Err(status_err(&format!("{key} has too many entries")));
+                }
+                items
+                    .iter()
+                    .map(|item| match item {
+                        json::Value::String(s) => Ok(s.clone()),
+                        _ => Err(status_err(&format!("{key} must contain only strings"))),
+                    })
+                    .collect()
+            }
+            Some(_) => Err(status_err(&format!("{key} must be an array"))),
+        }
+    };
+    let converted_modules = string_list("converted_modules")?;
+    let preexisting_modules = string_list("preexisting_modules")?;
+    for module in converted_modules.iter().chain(preexisting_modules.iter()) {
+        if !is_safe_module_path(module) {
+            return Err(status_err(&format!("unsafe module path '{module}'")));
+        }
+    }
+    let warnings = string_list("warnings")?;
+    for w in &warnings {
+        if w.len() > 1024 || w.chars().any(|c| c.is_control()) {
+            return Err(status_err("unsafe control character or oversize entry in warnings"));
+        }
+    }
+    let field_str = |item: &json::Value, key: &str| -> Option<String> {
+        item.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+    };
+    let styles_count = match get("styles") {
+        None => 0,
+        Some(json::Value::Array(items)) => {
+            if items.len() > 100_000 {
+                return Err(status_err("styles has too many entries"));
+            }
+            for item in items {
+                let (Some(source), Some(copied_to)) =
+                    (field_str(item, "source"), field_str(item, "copied_to"))
+                else {
+                    return Err(status_err("styles entries need source and copied_to strings"));
+                };
+                if !is_safe_rel_path(&source)
+                    || (!copied_to.is_empty() && !is_safe_rel_path(&copied_to))
+                {
+                    return Err(status_err("unsafe path in styles"));
+                }
+            }
+            items.len()
+        }
+        Some(_) => return Err(status_err("styles must be an array")),
+    };
+    let assets_count = match get("assets") {
+        None => 0,
+        Some(json::Value::Array(items)) => {
+            if items.len() > 100_000 {
+                return Err(status_err("assets has too many entries"));
+            }
+            for item in items {
+                let (Some(source), Some(copied_to)) =
+                    (field_str(item, "source"), field_str(item, "copied_to"))
+                else {
+                    return Err(status_err("assets entries need source and copied_to strings"));
+                };
+                if !is_safe_rel_path(&source)
+                    || !copied_to.starts_with("assets/")
+                    || !is_safe_rel_path(&copied_to)
+                {
+                    return Err(status_err("unsafe path in assets"));
+                }
+            }
+            items.len()
+        }
+        Some(_) => return Err(status_err("assets must be an array")),
+    };
+    let mut pending_files = Vec::new();
+    let mut unclassified_files = Vec::new();
+    let mut skipped_with_reason = Vec::new();
+    match get("pending") {
+        None => {}
+        Some(json::Value::Array(items)) => {
+            if items.len() > 100_000 {
+                return Err(status_err("pending has too many entries"));
+            }
+            for item in items {
+                if !matches!(item, json::Value::Object(_)) {
+                    return Err(status_err("pending entries must be objects"));
+                }
+                let Some(path) = field_str(item, "path") else {
+                    return Err(status_err("pending entries need a path string"));
+                };
+                if !is_safe_rel_path(&path) {
+                    return Err(status_err(&format!("unsafe pending path '{path}'")));
+                }
+                match field_str(item, "status").as_deref() {
+                    Some("skipped") => {
+                        let reason = field_str(item, "reason").unwrap_or_default();
+                        if reason.len() > 256 || reason.chars().any(|c| c.is_control()) {
+                            return Err(status_err("unsafe control character or oversize skipped reason"));
+                        }
+                        skipped_with_reason.push(SkippedEntry { path, reason });
+                    }
+                    Some("unclassified") => unclassified_files.push(path),
+                    Some("pending") | None => pending_files.push(path),
+                    Some(other) => {
+                        return Err(status_err(&format!("unknown pending status '{other}'")));
+                    }
+                }
+            }
+        }
+        Some(_) => return Err(status_err("pending must be an array")),
+    }
+    let mut next_batch = Vec::new();
+    for p in &pending_files {
+        if next_batch.len() >= batch_limit {
+            break;
+        }
+        next_batch.push(p.clone());
+    }
+    if next_batch.len() < batch_limit {
+        for s in &skipped_with_reason {
+            if next_batch.len() >= batch_limit {
+                break;
+            }
+            if !next_batch.contains(&s.path) {
+                next_batch.push(s.path.clone());
+            }
+        }
+    }
+    Ok(PortStatus {
+        output_dir: output_dir.to_string(),
+        framework,
+        truncated,
+        converted_modules,
+        preexisting_modules,
+        pending_files,
+        unclassified_files,
+        skipped_with_reason,
+        styles_count,
+        assets_count,
+        warnings,
+        next_batch,
+    })
+}
+
+impl PortStatus {
+    /// Percentage of actionable code/UI files completed (converted + preexisting
+    /// out of converted + preexisting + pending + skipped). Returns 100 when
+    /// there are no remaining actionable items.
+    pub fn percent_done(&self) -> u8 {
+        let done = self.converted_modules.len() + self.preexisting_modules.len();
+        let remaining = self.pending_files.len() + self.skipped_with_reason.len();
+        let total = done + remaining;
+        done.saturating_mul(100).checked_div(total).map_or(100, |p| p as u8)
+    }
+
+    pub fn to_json(&self) -> String {
+        let done = self.converted_modules.len() + self.preexisting_modules.len();
+        let total_tracked = done
+            + self.pending_files.len()
+            + self.skipped_with_reason.len()
+            + self.unclassified_files.len();
+        let skipped_json = self
+            .skipped_with_reason
+            .iter()
+            .map(|e| {
+                format!(
+                    "{{\"path\": {}, \"reason\": {}}}",
+                    json::escape(&e.path),
+                    json::escape(&e.reason)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            concat!(
+                "{{\n",
+                "  \"schema_version\": 1,\n",
+                "  \"tool\": \"rustport\",\n",
+                "  \"output_dir\": {},\n",
+                "  \"framework\": {},\n",
+                "  \"truncated\": {},\n",
+                "  \"counts\": {{\n",
+                "    \"converted\": {},\n",
+                "    \"preexisting\": {},\n",
+                "    \"pending\": {},\n",
+                "    \"skipped\": {},\n",
+                "    \"unclassified\": {},\n",
+                "    \"styles\": {},\n",
+                "    \"assets\": {},\n",
+                "    \"total_tracked\": {},\n",
+                "    \"percent_done\": {}\n",
+                "  }},\n",
+                "  \"converted_modules\": {},\n",
+                "  \"preexisting_modules\": {},\n",
+                "  \"pending\": {},\n",
+                "  \"unclassified\": {},\n",
+                "  \"skipped_with_reason\": [{}],\n",
+                "  \"warnings\": {},\n",
+                "  \"next_batch\": {}\n",
+                "}}\n"
+            ),
+            json::escape(&self.output_dir),
+            json::escape(&self.framework),
+            self.truncated,
+            self.converted_modules.len(),
+            self.preexisting_modules.len(),
+            self.pending_files.len(),
+            self.skipped_with_reason.len(),
+            self.unclassified_files.len(),
+            self.styles_count,
+            self.assets_count,
+            total_tracked,
+            self.percent_done(),
+            json::string_array(&self.converted_modules),
+            json::string_array(&self.preexisting_modules),
+            json::string_array(&self.pending_files),
+            json::string_array(&self.unclassified_files),
+            skipped_json,
+            json::string_array(&self.warnings),
+            json::string_array(&self.next_batch),
+        )
+    }
+
+    pub fn to_human(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&format!(
+            "rustport status -> {} (target: {}, {}% done)\n",
+            self.output_dir,
+            self.framework,
+            self.percent_done()
+        ));
+        if self.truncated {
+            out.push_str("  note: source scan was truncated by safety limits\n");
+        }
+        out.push_str(&format!(
+            "  converted: {} | preexisting: {} | pending: {} | skipped: {} | unclassified: {}\n",
+            self.converted_modules.len(),
+            self.preexisting_modules.len(),
+            self.pending_files.len(),
+            self.skipped_with_reason.len(),
+            self.unclassified_files.len(),
+        ));
+        out.push_str(&format!(
+            "  styles: {} | assets: {}\n",
+            self.styles_count, self.assets_count
+        ));
+        if !self.warnings.is_empty() {
+            out.push_str(&format!("  warnings ({}):\n", self.warnings.len()));
+            for w in &self.warnings {
+                out.push_str(&format!("    - {w}\n"));
+            }
+        }
+        if !self.skipped_with_reason.is_empty() {
+            out.push_str(&format!(
+                "  skipped with reason ({}):\n",
+                self.skipped_with_reason.len()
+            ));
+            for s in self.skipped_with_reason.iter().take(10) {
+                out.push_str(&format!("    - {} ({})\n", s.path, s.reason));
+            }
+            if self.skipped_with_reason.len() > 10 {
+                out.push_str(&format!(
+                    "    ... and {} more\n",
+                    self.skipped_with_reason.len() - 10
+                ));
+            }
+        }
+        if self.next_batch.is_empty() {
+            out.push_str("  next batch: none (no pending or skipped files recorded)\n");
+        } else {
+            out.push_str(&format!(
+                "  next batch to port ({} shown):\n",
+                self.next_batch.len()
+            ));
+            for item in &self.next_batch {
+                out.push_str(&format!("    - {item}\n"));
+            }
+            out.push_str(&format!(
+                "  hint: run `rustport port --source <DIR> --output {} --framework {} --resume --dry-run`\n",
+                self.output_dir, self.framework
+            ));
+        }
+        out
+    }
+}

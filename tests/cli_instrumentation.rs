@@ -792,3 +792,360 @@ const doubled = computed(() => count.value * 2);
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn v022_status_cli_json_and_mcp_end_to_end() {
+    use rustport::json::Value;
+
+    let dir = temp_root("v022_status_e2e");
+    let src = dir.join("src_app");
+    let out = dir.join("out_app");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(
+        src.join("package.json"),
+        r#"{"dependencies":{"svelte":"5.0.0","@sveltejs/kit":"2.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(src.join("src/App.svelte"), "<script>let n = $state(0);</script><p>{n}</p>").unwrap();
+    fs::write(src.join("src/api.ts"), "export const fetchData = () => 1;").unwrap();
+    fs::write(src.join("src/store.ts"), "export const store = {};").unwrap();
+
+    // Port first so PORTING_STATE.json exists.
+    let port_out = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--framework",
+        "leptos",
+        "--json",
+    ]);
+    assert_eq!(port_out.status.code(), Some(0));
+
+    // Human `status`
+    let human = run(&["status", "--output", out.to_str().unwrap(), "--limit", "1"]);
+    assert_eq!(human.status.code(), Some(0));
+    let htxt = String::from_utf8(human.stdout).unwrap();
+    assert!(htxt.contains("target: leptos"));
+    assert!(htxt.contains("next batch to port (1 shown)"));
+
+    // JSON `status --json`
+    let js = run(&[
+        "status",
+        "--output",
+        out.to_str().unwrap(),
+        "--limit",
+        "1",
+        "--json",
+    ]);
+    assert_eq!(js.status.code(), Some(0));
+    let v = parse_stdout_json(&js);
+    assert!(matches!(v.get("schema_version"), Some(Value::Number(n)) if *n == 1.0));
+    assert_eq!(v.get("framework").and_then(|s| s.as_str()), Some("leptos"));
+    assert!(matches!(
+        v.get("counts").and_then(|c| c.get("converted")),
+        Some(Value::Number(n)) if *n == 1.0
+    ));
+    assert!(matches!(
+        v.get("counts").and_then(|c| c.get("pending")),
+        Some(Value::Number(n)) if *n == 3.0
+    ));
+    assert!(matches!(v.get("next_batch"), Some(Value::Array(a)) if a.len() == 1));
+
+    // Usage / safety errors exit 2
+    let no_out = run(&["status"]);
+    assert_eq!(no_out.status.code(), Some(2));
+    let bad_lim = run(&["status", "--output", out.to_str().unwrap(), "--limit", "0"]);
+    assert_eq!(bad_lim.status.code(), Some(2));
+    let missing_state_dir = dir.join("no_state");
+    fs::create_dir_all(&missing_state_dir).unwrap();
+    let missing_state = run(&["status", "--output", missing_state_dir.to_str().unwrap()]);
+    assert_eq!(missing_state.status.code(), Some(2));
+
+    // MCP stdio `status` tool call
+    let out_slash = out.to_string_lossy().replace('\\', "/");
+    let mcp_input = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"status\",\"arguments\":{{\"output\":\"{out_slash}\",\"limit\":2}}}}}}\n"
+    );
+    let mut child = Command::new(bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(mcp_input.as_bytes())
+        .unwrap();
+    let mcp_out = child.wait_with_output().unwrap();
+    assert_eq!(mcp_out.status.code(), Some(0));
+    let mcp_stdout = String::from_utf8(mcp_out.stdout).unwrap();
+    let mv = rustport::json::parse(mcp_stdout.trim()).expect("valid MCP JSON-RPC");
+    let sc = mv
+        .get("result")
+        .and_then(|r| r.get("structuredContent"))
+        .expect("status structuredContent");
+    assert!(matches!(sc.get("schema_version"), Some(Value::Number(n)) if *n == 1.0));
+    assert!(matches!(sc.get("next_batch"), Some(Value::Array(a)) if a.len() == 2));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v022_update_cli_json_and_mcp_end_to_end() {
+    use rustport::json::Value;
+
+    // Offline metadata mode
+    let offline = run(&["update", "--json"]);
+    assert_eq!(offline.status.code(), Some(0));
+    let ov = parse_stdout_json(&offline);
+    assert!(matches!(ov.get("schema_version"), Some(Value::Number(n)) if *n == 1.0));
+    assert_eq!(ov.get("status").and_then(|s| s.as_str()), Some("check_required"));
+
+    // Slash alias `/update` + `--latest` comparison
+    let newer = run(&["/update", "--latest", "v9.9.9", "--json"]);
+    assert_eq!(newer.status.code(), Some(0));
+    let nv = parse_stdout_json(&newer);
+    assert_eq!(nv.get("status").and_then(|s| s.as_str()), Some("update_available"));
+    assert_eq!(nv.get("update_available").and_then(|b| b.as_bool()), Some(true));
+
+    // Piped GitHub release JSON via `--release-json -`
+    let mut child = Command::new(bin())
+        .args(["update", "--release-json", "-", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(br#"{"tag_name":"v9.9.9"}"#)
+        .unwrap();
+    let piped = child.wait_with_output().unwrap();
+    assert_eq!(piped.status.code(), Some(0));
+    let pv = parse_stdout_json(&piped);
+    assert_eq!(pv.get("latest_version").and_then(|s| s.as_str()), Some("9.9.9"));
+    assert_eq!(pv.get("status").and_then(|s| s.as_str()), Some("update_available"));
+
+    // Conflicting flags exit 2
+    let conflict = run(&["update", "--latest", "1.0.0", "--release-json", "-"]);
+    assert_eq!(conflict.status.code(), Some(2));
+
+    // Invalid SemVer exits 2
+    let bad = run(&["update", "--latest", "not-a-version"]);
+    assert_eq!(bad.status.code(), Some(2));
+}
+
+#[test]
+fn v022_selective_port_only_file_and_update_hardening_e2e() {
+    use rustport::json::Value;
+
+    // Duplicate --latest flag on `update` exits 2
+    let dup = run(&["update", "--latest", "0.2.2", "--latest", "0.2.3"]);
+    assert_eq!(dup.status.code(), Some(2));
+
+    let dir = temp_root("v022_only_e2e");
+    let src = dir.join("src_app");
+    let out = dir.join("out_app");
+    fs::create_dir_all(src.join("src/pages")).unwrap();
+    fs::create_dir_all(src.join("src/components")).unwrap();
+    fs::write(
+        src.join("package.json"),
+        r#"{"dependencies":{"react":"18.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(src.join("src/pages/Home.tsx"), "export default function Home() { return <p>Home</p>; }").unwrap();
+    fs::write(src.join("src/components/Nav.tsx"), "export default function Nav() { return <nav>Nav</nav>; }").unwrap();
+
+    // CLI --only converts only matching page
+    let p1 = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--only",
+        "src/pages/*.tsx",
+        "--json",
+    ]);
+    assert_eq!(p1.status.code(), Some(0));
+    let v1 = parse_stdout_json(&p1);
+    assert!(matches!(v1.get("converted_jsx_count"), Some(Value::Number(n)) if *n == 1.0));
+
+    // Hostile --only traversal exits 2
+    let bad = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--only",
+        "../secret.tsx",
+        "--dry-run",
+    ]);
+    assert_eq!(bad.status.code(), Some(2));
+
+    // MCP `port` with `file` and `resume: true`, dry-run preview
+    let src_s = src.to_string_lossy().replace('\\', "/");
+    let out_s = out.to_string_lossy().replace('\\', "/");
+    let mcp_input = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"port\",\"arguments\":{{\"source\":\"{src_s}\",\"output\":\"{out_s}\",\"framework\":\"dioxus\",\"resume\":true,\"file\":\"src/components/Nav.tsx\",\"dry_run\":true}}}}}}\n"
+    );
+    let mut child = Command::new(bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(mcp_input.as_bytes())
+        .unwrap();
+    let mcp_out = child.wait_with_output().unwrap();
+    assert_eq!(mcp_out.status.code(), Some(0));
+    let mv = rustport::json::parse(String::from_utf8(mcp_out.stdout).unwrap().trim()).unwrap();
+    let sc = mv.get("result").and_then(|r| r.get("structuredContent")).unwrap();
+    assert!(matches!(sc.get("already_done"), Some(Value::Number(n)) if *n == 1.0));
+    assert!(matches!(sc.get("newly_converted"), Some(Value::Number(n)) if *n == 1.0));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v022_mcp_prompts_list_and_get_end_to_end() {
+    let input = concat!(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"prompts/list\"}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"prompts/get\",\"params\":{\"name\":\"port-project\",\"arguments\":{\"source\":\"./src\",\"output\":\"./out\",\"framework\":\"dioxus\"}}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"prompts/get\",\"params\":{\"name\":\"continue-port\",\"arguments\":{\"source\":\"./src\",\"output\":\"./out\",\"limit\":\"3\"}}}\n"
+    );
+    let mut child = Command::new(bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let lines: Vec<String> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[0].contains("\"port-project\"") && lines[0].contains("\"continue-port\""));
+    assert!(lines[1].contains("dry_run: true") && lines[1].contains("dioxus"));
+    assert!(lines[2].contains("resume: true") && lines[2].contains("limit") && lines[2].contains("3"));
+}
+
+#[test]
+fn v022_adaptive_ui_tree_hints_and_no_color_e2e() {
+    let dir = temp_root("adaptive_ui");
+    let src_dir = dir.join("src_app");
+    let out_dir = dir.join("out_app");
+    fs::create_dir_all(src_dir.join("pages")).unwrap();
+    fs::write(src_dir.join("index.html"), "<html><body><h1>Home</h1></body></html>").unwrap();
+    fs::write(src_dir.join("pages").join("about.html"), "<main><p>About</p></main>").unwrap();
+
+    // 1. `scan` renders grouped ASCII tree and emits zero ANSI escapes when piped / NO_COLOR=1
+    let scan_out = Command::new(bin())
+        .env("NO_COLOR", "1")
+        .args(["scan", "--source"])
+        .arg(&src_dir)
+        .output()
+        .unwrap();
+    assert_eq!(scan_out.status.code(), Some(0));
+    let scan_stdout = String::from_utf8(scan_out.stdout).unwrap();
+    let scan_stderr = String::from_utf8(scan_out.stderr).unwrap();
+    assert!(scan_stdout.contains("Tree preview:"));
+    assert!(scan_stdout.contains("|-- ") || scan_stdout.contains("`-- "));
+    assert!(!scan_stdout.contains("\x1b["), "piped/NO_COLOR stdout must not contain ANSI escapes");
+    assert!(!scan_stderr.contains("\x1b["), "piped stderr must not emit TTY progress escapes");
+
+    // 2. `port --dry-run` renders grouped Dry-run tree and zero ANSI escapes when piped
+    let dry_out = Command::new(bin())
+        .env("NO_COLOR", "1")
+        .args(["port", "--source"])
+        .arg(&src_dir)
+        .arg("--output")
+        .arg(&out_dir)
+        .args(["--framework", "dioxus", "--dry-run"])
+        .output()
+        .unwrap();
+    assert_eq!(dry_out.status.code(), Some(0));
+    let dry_stdout = String::from_utf8(dry_out.stdout).unwrap();
+    assert!(dry_stdout.contains("Dry-run tree:"));
+    assert!(dry_stdout.contains("src/"));
+    assert!(dry_stdout.contains("[+]"));
+    assert!(!dry_stdout.contains("\x1b["));
+
+    // 3. `--json` outputs stay pure JSON with zero ANSI escapes and silent stderr
+    let json_out = Command::new(bin())
+        .args(["port", "--source"])
+        .arg(&src_dir)
+        .arg("--output")
+        .arg(&out_dir)
+        .args(["--framework", "dioxus", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(json_out.status.code(), Some(0));
+    let json_stdout = String::from_utf8(json_out.stdout).unwrap();
+    assert!(!json_stdout.contains("\x1b["));
+    assert!(rustport::json::parse(json_stdout.trim()).is_ok());
+
+    // 4. Exit-code-2 errors emit actionable `hint:` lines on stderr
+    let overlap_out = Command::new(bin())
+        .args(["port", "--source"])
+        .arg(&src_dir)
+        .arg("--output")
+        .arg(src_dir.join("nested_out"))
+        .args(["--framework", "dioxus", "--dry-run"])
+        .output()
+        .unwrap();
+    assert_eq!(overlap_out.status.code(), Some(2));
+    let overlap_err = String::from_utf8(overlap_out.stderr).unwrap();
+    assert!(overlap_err.contains("safety/error:"));
+    assert!(overlap_err.contains("hint:"));
+    assert!(overlap_err.contains("--output"));
+
+    let unknown_flag = Command::new(bin())
+        .args(["scan", "--bogus-flag"])
+        .output()
+        .unwrap();
+    assert_eq!(unknown_flag.status.code(), Some(2));
+    let unknown_err = String::from_utf8(unknown_flag.stderr).unwrap();
+    assert!(unknown_err.contains("hint:"));
+    assert!(unknown_err.contains("--help"));
+
+    fs::create_dir_all(&out_dir).unwrap();
+    let missing_state = Command::new(bin())
+        .args(["status", "--output"])
+        .arg(&out_dir)
+        .output()
+        .unwrap();
+    assert_eq!(missing_state.status.code(), Some(2));
+    let missing_err = String::from_utf8(missing_state.stderr).unwrap();
+    assert!(missing_err.contains("hint:"));
+    assert!(missing_err.contains("rustport port"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

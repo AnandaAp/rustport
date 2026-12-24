@@ -72,14 +72,16 @@ $BIN port --source /path/to/source --output /path/to/output \
 # Optional: convert one JSX/TSX or Vue/Svelte/Astro SFC component, self-check, shell completions
 $BIN convert-jsx --input /path/to/App.tsx --target dioxus --component App
 $BIN convert-sfc --input /path/to/App.vue --target dioxus --component App
+$BIN status --output /path/to/output --json   # read-only progress summary & next_batch from PORTING_STATE.json
+$BIN update --json   # offline-safe version metadata & SemVer check (also supports --latest, --release-json -, /update)
 $BIN doctor --json
 $BIN completions bash
-$BIN mcp   # MCP server over stdio (tools: scan, frameworks, doctor, convert_*, port dry-run by default)
+$BIN mcp   # MCP server over stdio (tools: scan, frameworks, doctor, convert_*, port dry-run by default, status, update; prompts: port-project, continue-port)
 ```
 
 Optional `rustport.toml` in the source root or cwd sets `framework`, `copy_assets`, `max_files`, and `exclude` glob patterns; CLI flags override it (`--no-copy-assets` overrides config `copy_assets = true`), `--no-config` disables lookup, unknown keys warn in the output, malformed config exits `2`, and excluded files are reported (`excluded_files` / `excluded_by_config`), never silently dropped. With `--copy-assets`, referenced images/fonts/media and unreferenced public assets are copied under `assets/` with relative structure preserved, portable sanitized names, and simple-string reference rewrites in generated code; mappings land in `PORTING_STATE.json` `assets` with `referenced_by`.
 
-After Step 4: read `<output>/PORTING_MANIFEST.json`, `<output>/PORTING_STATE.json` (modules actually written, pre-existing modules, module-to-source mapping, styles/assets mappings, warnings, pending/skipped files with reasons), and `<output>/PORTING_PLAN.md`, port logic/state/API calls module by module, then run `cargo check` / `cargo test` inside `<output>`. To continue a previous port (retry skipped files, pick up new sources, leave converted modules untouched), re-run with `--resume`; the JSON report gains `resumed`, `already_done`, `retried`, and `newly_converted`. `--resume` cannot combine with `--files-only`.
+After Step 4: read `<output>/PORTING_MANIFEST.json`, `<output>/PORTING_STATE.json` (modules actually written, pre-existing modules, module-to-source mapping, styles/assets mappings, warnings, pending/skipped files with reasons), and `<output>/PORTING_PLAN.md`, port logic/state/API calls module by module, then run `cargo check` / `cargo test` inside `<output>`. To port selectively in small batches, pass repeatable `--only <GLOB>` or `--file <PATH>` (non-matching UI files are recorded as `filtered_by_only`). To continue a previous port (retry skipped files, pick up new sources, leave converted modules untouched), re-run with `--resume`; the JSON report gains `resumed`, `already_done`, `retried`, and `newly_converted`. `--resume` cannot combine with `--files-only`.
 
 ## 4. CLI Contract & Exit Codes
 
@@ -97,6 +99,7 @@ Safety blocks in [src/safety.rs](src/safety.rs):
 - Skips generated/dependency dirs (`.git`, `.hg`, `.svn`, `node_modules`, `target`, `dist`, `build`, `.output`, `.next`, `.nuxt`, `.svelte-kit`, `__pycache__`, `.venv`, `venv`, `.cache`, `coverage`).
 - Enforces `--max-files` (default `5000`, range 1..=1000000) and `--max-bytes` (default `256 MiB`, range 1..=16 GiB, one cumulative budget across converted HTML/JSX/SFC sources and copied assets, enforced during reads/copies); `convert-html`/`convert-jsx`/`convert-sfc` input is capped at 8 MiB (exit `2`) and must be a regular non-symlink file.
 - Generated filenames are portable on every OS: Windows reserved names (any extension), invalid/control characters, and trailing dots/spaces are sanitized, components are length-capped, and case-insensitive collisions are deduped deterministically. JSON/state paths use forward slashes.
+- Adaptive human CLI UI (`src/ui.rs`) respects `IsTerminal`, `NO_COLOR`, and `TERM=dumb`, sanitizes terminal control characters on human output, emits actionable `hint:` lines on exit code `2` stderr, and never injects ANSI codes into pipes or `--json` stdout. MCP `prompts/list` and `prompts/get` expose `port-project` and `continue-port` with strict parameter validation.
 
 ## 5. Developing / Testing `rustport`
 

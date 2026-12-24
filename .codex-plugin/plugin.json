@@ -1,6 +1,6 @@
 {
   "name": "rustport",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Agent-safe CLI + MCP server: scan React, Next.js, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Node, Python, Go, C/C++ and C# projects, convert HTML/JSX/SFC UI, scaffold resumable ports to 8 Rust frameworks (dioxus, leptos, yew, egui, iced, slint, tauri, axum). Std-only.",
   "author": {
     "name": "AnandaAp",
@@ -32,7 +32,8 @@
     "defaultPrompt": [
       "Scan ./my-app and recommend a Rust framework.",
       "Port ./my-app to dioxus with a dry run first.",
-      "Convert this HTML page into a Leptos component."
+      "Convert this HTML page into a Leptos component.",
+      "Check if a newer rustport version is available (/update)"
     ],
     "logo": "./assets/logo.png"
   },

@@ -51,9 +51,11 @@ Only `dioxus`, `leptos`, and `yew` get HTML/JSX/SFC converted automatically. For
 `$BIN convert-html --input page.html --target dioxus --component Page`,
 `$BIN convert-jsx --input App.tsx --target dioxus --component App`, or
 `$BIN convert-sfc --input App.vue --target dioxus --component App` (directives/expressions become placeholders; stdin needs `--format <vue|svelte|astro>`).
+Check read-only progress and next batch suggestions with `$BIN status --output <OUT> [--limit N] --json`.
+To port selectively in small batches, pass repeatable `--only <GLOB>` or `--file <PATH>` (non-matching UI files are recorded as `filtered_by_only`).
 To continue a previous port without touching converted modules, re-run `port` with `--resume` and check `already_done`/`retried`/`newly_converted` in the JSON.
 Self-check with `$BIN doctor --json`; shell completions via `$BIN completions <bash|zsh|fish|powershell>`.
-MCP clients can run `$BIN mcp` (stdio JSON-RPC) for native `scan`/`frameworks`/`doctor`/`convert_html`/`convert_jsx`/`convert_sfc`/`port` tools; MCP `port` is dry-run by default and writes only with `dry_run: false` plus `confirm: true`.
+MCP clients can run `$BIN mcp` (stdio JSON-RPC) for native `scan`/`frameworks`/`doctor`/`convert_html`/`convert_jsx`/`convert_sfc`/`port`/`status`/`update` tools plus `prompts/list` & `prompts/get` (`port-project`, `continue-port`); MCP `port` is dry-run by default and writes only with `dry_run: false` plus `confirm: true`.
 For standalone `.rs` file(s) from a folder (no `Cargo.toml`, `assets/`, manifest, state, or plan):
 `$BIN port --source <SRC> --output <OUT> --framework <id> --files-only --json` (cannot combine with `--copy-assets` or `--resume`).
 
@@ -69,3 +71,7 @@ release versions**, update the matching docs/manifests in the same change before
 3. `Cargo.toml` version bumped → sync `"version"` in `plugin.json`, `gemini-extension.json`, `.claude-plugin/plugin.json`, and `.codex-plugin/plugin.json`, plus literal version strings in the `README.md` download example and `docs/TEST_EVIDENCE.md` (help text reads the Cargo version via a const).
 4. Porting workflow or agent contract changed → update this `SKILL.md` (keep facts pointed at `AGENTS.md`, never copied).
 5. Run `python3 _tools/sync_check.py` (also enforced in CI). If it fails, fix the drift before committing.
+
+## Checking for Updates (`/update`)
+
+Use the `/update` slash command (or call the `update` MCP tool / `rustport update --json`) to inspect `current_version` and `releases_api_url`, fetch the latest release JSON, and pipe it into `rustport update --release-json - --json` to compare versions safely without auto-modifying binaries.

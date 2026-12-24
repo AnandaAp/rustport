@@ -6,7 +6,7 @@
 //!   2 = usage or agent-safety violation
 
 use std::env;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -21,6 +21,8 @@ use rustport::porter::{self, PortOptions};
 use rustport::safety::{ErrorKind, SafetyError, SafetyLimits};
 use rustport::scanner;
 use rustport::sfc_convert::{self, SfcFormat};
+use rustport::ui;
+use rustport::update;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -40,9 +42,11 @@ USAGE:
   rustport convert-jsx [--input <FILE>] --target <dioxus|leptos|yew> [--component <NAME>]
   rustport convert-sfc [--input <FILE>] --target <dioxus|leptos|yew> [--format <vue|svelte|astro>] [--component <NAME>]
   rustport port --source <DIR> --output <DIR> [--framework <ID>]
-                [--files-only] [--copy-assets] [--no-copy-assets] [--resume]
+                [--only <GLOB>] [--file <PATH>] [--files-only] [--copy-assets] [--no-copy-assets] [--resume]
                 [--dry-run] [--force] [--max-files N] [--max-bytes N]
                 [--no-config] [--json]
+  rustport status --output <DIR> [--limit N] [--json]
+  rustport update [--latest <VERSION>] [--release-json <FILE|->] [--json]
   rustport completions <bash|zsh|fish|powershell>
   rustport doctor [--json]
   rustport mcp   (MCP server over stdio for coding agents)
@@ -81,13 +85,14 @@ fn main() -> ExitCode {
         "convert-jsx" => cmd_convert(rest, ConvertCmd::Jsx),
         "convert-sfc" => cmd_convert(rest, ConvertCmd::Sfc),
         "port" => cmd_port(rest),
+        "status" => cmd_status(rest),
+        "update" | "/update" => cmd_update(rest),
         "completions" => cmd_completions(rest),
         "doctor" => cmd_doctor(rest),
         "mcp" => cmd_mcp(rest),
-        other => {
-            eprintln!("error: unknown command '{other}' (try `rustport --help`)");
-            ExitCode::from(2)
-        }
+        other => usage_err(&format!(
+            "unknown command '{other}' (try `rustport --help`)"
+        )),
     }
 }
 
@@ -188,12 +193,19 @@ fn cmd_scan(args: &[String]) -> ExitCode {
     if let Err(e) = limits.validate() {
         return handle_err(&e);
     }
-    match scanner::scan_project_with_config(&source, &limits, &cfg.exclude, &cfg.warnings) {
+    let progress = ui::ProgressCounter::new("scanning", as_json);
+    progress.start(&source.display().to_string());
+    let res = scanner::scan_project_with_config(&source, &limits, &cfg.exclude, &cfg.warnings);
+    progress.finish();
+    match res {
         Ok(scan) => {
             if as_json {
                 write_stdout(&format!("{}\n", scan.to_json()))
             } else {
-                write_stdout(&scan.format_human())
+                write_stdout(&ui::highlight_human_output(
+                    &scan.format_human(),
+                    ui::Style::stdout(),
+                ))
             }
         }
         Err(e) => handle_err(&e),
@@ -357,6 +369,7 @@ fn cmd_port(args: &[String]) -> ExitCode {
     let mut files_only = false;
     let mut resume = false;
     let mut as_json = false;
+    let mut only: Vec<String> = Vec::new();
     let mut limits = SafetyLimits::default();
 
     let mut i = 0;
@@ -375,6 +388,14 @@ fn cmd_port(args: &[String]) -> ExitCode {
             },
             "--framework" | "-f" => match next_val(args, &mut i, "--framework") {
                 Ok(v) => fw_id = Some(v.to_string()),
+                Err(code) => return code,
+            },
+            "--only" => match next_val(args, &mut i, "--only") {
+                Ok(v) => only.push(v.to_string()),
+                Err(code) => return code,
+            },
+            "--file" => match next_val(args, &mut i, "--file") {
+                Ok(v) => only.push(v.to_string()),
                 Err(code) => return code,
             },
             "--copy-assets" => copy_assets_cli = Some(true),
@@ -451,12 +472,173 @@ fn cmd_port(args: &[String]) -> ExitCode {
         limits,
     };
 
-    match porter::run_port(&opts, fw) {
+    let progress = ui::ProgressCounter::new(
+        if opts.limits.dry_run { "planning" } else { "porting" },
+        as_json,
+    );
+    progress.start(&opts.source.display().to_string());
+    let res = porter::run_port_with_only(&opts, fw, &only);
+    progress.finish();
+    match res {
         Ok(report) => {
             if as_json {
                 write_stdout(&format!("{}\n", report.to_json()))
             } else {
-                write_stdout(&report.format_human())
+                write_stdout(&ui::highlight_human_output(
+                    &report.format_human(),
+                    ui::Style::stdout(),
+                ))
+            }
+        }
+        Err(e) => handle_err(&e),
+    }
+}
+
+fn cmd_status(args: &[String]) -> ExitCode {
+    let mut output: Option<PathBuf> = None;
+    let mut limit: usize = porter::DEFAULT_STATUS_BATCH_LIMIT;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => return print_help(),
+            "-o" | "--output" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return usage_err("--output requires a directory path");
+                };
+                output = Some(PathBuf::from(val));
+            }
+            "--limit" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return usage_err("--limit requires a positive integer");
+                };
+                match val.parse::<usize>() {
+                    Ok(n) if (1..=porter::MAX_STATUS_BATCH_LIMIT).contains(&n) => limit = n,
+                    _ => {
+                        return usage_err(&format!(
+                            "--limit must be an integer between 1 and {} (got '{val}')",
+                            porter::MAX_STATUS_BATCH_LIMIT
+                        ));
+                    }
+                }
+            }
+            "--json" => as_json = true,
+            flag => return usage_err(&format!("unknown flag '{flag}' for status")),
+        }
+        i += 1;
+    }
+
+    let Some(output_dir) = output else {
+        return usage_err("status requires --output <DIR>");
+    };
+
+    match porter::read_port_status(&output_dir, limit) {
+        Ok(status) => {
+            if as_json {
+                write_stdout(&status.to_json())
+            } else {
+                write_stdout(&ui::highlight_human_output(
+                    &status.to_human(),
+                    ui::Style::stdout(),
+                ))
+            }
+        }
+        Err(e) => handle_err(&e),
+    }
+}
+
+fn cmd_update(args: &[String]) -> ExitCode {
+    let mut latest: Option<String> = None;
+    let mut release_json: Option<String> = None;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => return print_help(),
+            "--latest" => {
+                if latest.is_some() {
+                    return usage_err("--latest may only be specified once");
+                }
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return usage_err("--latest requires a SemVer string (e.g. 0.2.2)");
+                };
+                latest = Some(val.clone());
+            }
+            "--release-json" => {
+                if release_json.is_some() {
+                    return usage_err("--release-json may only be specified once");
+                }
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return usage_err("--release-json requires a file path or '-' for stdin");
+                };
+                release_json = Some(val.clone());
+            }
+            "--json" => as_json = true,
+            flag => return usage_err(&format!("unknown flag '{flag}' for update")),
+        }
+        i += 1;
+    }
+
+    if latest.is_some() && release_json.is_some() {
+        return usage_err("cannot combine --latest and --release-json");
+    }
+
+    let report_res = if let Some(ref src) = release_json {
+        let raw_json = if src == "-" {
+            if io::stdin().is_terminal() {
+                return usage_err(
+                    "--release-json - requires piped stdin (refusing to block on interactive TTY)",
+                );
+            }
+            let mut bytes = Vec::new();
+            let mut limited = io::stdin().take(update::MAX_RELEASE_JSON_BYTES + 1);
+            if let Err(e) = limited.read_to_end(&mut bytes) {
+                return handle_err(&SafetyError::runtime(format!(
+                    "cannot read release JSON from stdin: {e}"
+                )));
+            }
+            if bytes.len() as u64 > update::MAX_RELEASE_JSON_BYTES {
+                return handle_err(&SafetyError::new(
+                    "safety block: stdin release JSON exceeds 1 MiB limit",
+                ));
+            }
+            match String::from_utf8(bytes) {
+                Ok(s) => s,
+                Err(_) => {
+                    return handle_err(&SafetyError::new(
+                        "safety block: stdin release JSON must be valid UTF-8",
+                    ));
+                }
+            }
+        } else {
+            match update::read_release_json_file(std::path::Path::new(src)) {
+                Ok(s) => s,
+                Err(e) => return handle_err(&e),
+            }
+        };
+        match update::extract_latest_from_release_json(&raw_json) {
+            Ok((ver, url)) => update::build_update_report(Some(&ver), url),
+            Err(e) => Err(e),
+        }
+    } else {
+        update::build_update_report(latest.as_deref(), None)
+    };
+
+    match report_res {
+        Ok(report) => {
+            if as_json {
+                write_stdout(&report.to_json())
+            } else {
+                write_stdout(&ui::highlight_human_output(
+                    &report.to_human(),
+                    ui::Style::stdout(),
+                ))
             }
         }
         Err(e) => handle_err(&e),
@@ -508,18 +690,26 @@ fn cmd_mcp(args: &[String]) -> ExitCode {
 }
 
 fn usage_err(msg: &str) -> ExitCode {
-    eprintln!("error: {msg}");
+    let st = ui::Style::stderr();
+    eprintln!("{} {msg}", st.err("error:"));
+    if let Some(hint) = ui::actionable_hint(msg) {
+        eprintln!("{} {hint}", st.info("hint:"));
+    }
     ExitCode::from(2)
 }
 
 fn handle_err(err: &SafetyError) -> ExitCode {
+    let st = ui::Style::stderr();
     match err.kind {
         ErrorKind::Safety => {
-            eprintln!("safety/error: {}", err.message);
+            eprintln!("{} {}", st.err("safety/error:"), err.message);
+            if let Some(hint) = ui::actionable_hint(&err.message) {
+                eprintln!("{} {hint}", st.info("hint:"));
+            }
             ExitCode::from(2)
         }
         ErrorKind::Runtime => {
-            eprintln!("error: {}", err.message);
+            eprintln!("{} {}", st.err("error:"), err.message);
             ExitCode::from(1)
         }
     }
