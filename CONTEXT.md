@@ -1,6 +1,6 @@
 # rustport → System Map & Context
 
-Single-file map of `rustport` (sized intentionally for a 22-module crate; no `objects/`/`processes/`/`effects/` split needed). Source of truth is always the code in `src/`.
+Single-file map of `rustport` (sized intentionally for a 27-module crate; no `objects/`/`processes/`/`effects/` split needed). Source of truth is always the code in `src/`.
 
 ## CLI Flow
 
@@ -26,8 +26,8 @@ Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 9 commands; exit cod
 | [src/paths.rs](src/paths.rs) | 284 | Cross-platform generated-name rules: Windows reserved names/invalid chars/trailing dots-spaces, component length cap, case-insensitive (NTFS/APFS) dedupe, display normalization | *(leaf)* | yes |
 | [src/completions.rs](src/completions.rs) | 247 | Static shell completion scripts (bash/zsh/fish/PowerShell) | *(leaf)* | yes |
 | [src/doctor.rs](src/doctor.rs) | 265 | `doctor` self-check: catalog + live guardrail checks in a temp dir | `frameworks`, `json`, `porter`, `safety` | yes |
-| [src/frameworks.rs](src/frameworks.rs) | 325 | `HtmlTarget`, `FrameworkInfo`, `FRAMEWORKS`, human/JSON render, interactive prompt | `json`, `templates` | yes |
-| [src/templates.rs](src/templates.rs) | 322 | `cargo_toml()` and `main_rs()` scaffold templates (escaped `app_title`) | `safety` | yes |
+| [src/frameworks.rs](src/frameworks.rs) | 495 | `HtmlTarget`, `FrameworkInfo`, `FRAMEWORKS`, human/JSON render, interactive TTY wizard (`prompt_interactive_wizard`, `prompt_confirm_write`) | `json`, `templates` | yes |
+| [src/templates.rs](src/templates.rs) | 410 | `cargo_toml_with_routes()`, `index_html()`, and `main_rs_with_styles()` scaffold templates | `safety` | yes |
 - `src/update.rs`: Std-only SemVer 2.0.0 comparator, GitHub/crates.io release JSON parser, and `rustport update` / MCP `update` report builder.
 - `src/ui.rs`: Adaptive `std`-only CLI UI/UX helpers (`NO_COLOR`/`IsTerminal` ANSI styling, grouped ASCII tree renderer, actionable exit-2 hints, TTY progress counter).
 | [src/html_parser.rs](src/html_parser.rs) | 350 | Pure-Rust bounded-depth (`MAX_HTML_DEPTH = 64`) HTML tokenizer/parser, zero-alloc lookahead, `Node`, `is_void_tag` | *(leaf)* | yes (incl. seeded-LCG mutation test) |

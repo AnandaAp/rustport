@@ -1,5 +1,8 @@
 # Ported SvelteKit + Tailwind v4 App Example
 
+
+![Before and After Preview](preview.png)
+
 A hand-written SvelteKit (Svelte 5 runes + Tailwind CSS v4 + multi-page
 file-based routing) operations dashboard and the **Leptos** scaffold
 `rustport` generated from it, committed so the full `v0.2.1` output

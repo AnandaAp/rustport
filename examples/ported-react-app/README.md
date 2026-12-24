@@ -1,5 +1,8 @@
 # Ported React App Example
 
+
+![Before and After Preview](preview.png)
+
 A small hand-written React source and the Dioxus scaffold `rustport`
 generated from it, committed so the output shape can be inspected
 without running anything.
