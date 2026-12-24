@@ -784,9 +784,11 @@ fn run_interactive_setup_flow(
         Ok(v) => v,
         Err(e) => return handle_err(&e),
     };
-    if let Some(dir) = marker_config_dir {
-        if let Err(e) = setup::mark_onboarding_seen(dir) {
-            eprintln!("warning: could not save onboarding marker: {}", e.message);
+    if !dry_run {
+        if let Some(dir) = marker_config_dir {
+            if let Err(e) = setup::mark_onboarding_seen(dir) {
+                eprintln!("warning: could not save onboarding marker: {}", e.message);
+            }
         }
     }
     let Some((targets, components)) = choice else {
@@ -822,7 +824,7 @@ fn maybe_run_bare_first_run_setup() -> Option<ExitCode> {
     let marker_exists = setup::has_onboarding_seen(&config_dir);
     let disabled = setup::onboarding_disabled_by_env();
     let should = setup::should_auto_setup_bare_command(marker_exists, disabled, || {
-        io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal()
+        io::stdin().is_terminal() && io::stderr().is_terminal()
     });
     if !should {
         return None;
@@ -842,7 +844,7 @@ fn maybe_run_first_run_onboarding(cmd: &str, args: &[String]) {
     let marker_exists = setup::has_onboarding_seen(&config_dir);
     let disabled = setup::onboarding_disabled_by_env();
     let should = setup::should_prompt_onboarding(cmd, args, marker_exists, disabled, || {
-        io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal()
+        io::stdin().is_terminal() && io::stderr().is_terminal()
     });
     if !should {
         return;
@@ -933,6 +935,7 @@ fn cmd_setup(args: &[String]) -> ExitCode {
 
     let interactive_allowed = !assume_yes
         && !no_prompt
+        && !dry_run
         && !as_json
         && !all_agents
         && agent_specs.is_empty()
@@ -941,7 +944,6 @@ fn cmd_setup(args: &[String]) -> ExitCode {
         && !skip_mcp
         && !skip_plugin
         && io::stdin().is_terminal()
-        && io::stdout().is_terminal()
         && io::stderr().is_terminal();
 
     if interactive_allowed {

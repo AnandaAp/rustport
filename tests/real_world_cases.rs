@@ -1461,7 +1461,7 @@ fn v025_beta01_setup_onboarding_and_env_guard_e2e() {
         fs::create_dir_all(&real_dir).unwrap();
         std::os::unix::fs::symlink(&real_dir, &sym_dir).unwrap();
         let sym_run = Command::new(bin())
-            .args(["setup", "--agent", "claude", "--json"])
+            .args(["setup", "-g", "--agent", "claude", "--mcp", "--json"])
             .env("XDG_CONFIG_HOME", &sym_dir)
             .output()
             .unwrap();

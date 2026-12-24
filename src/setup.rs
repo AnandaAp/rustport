@@ -438,7 +438,17 @@ pub fn detect_installed_agents(scope: SetupScope, base_dir: &Path) -> Vec<AgentT
     for target in AgentTarget::ALL {
         let detected = target.detect_markers(scope).iter().any(|marker| {
             let candidate = base_dir.join(marker);
-            fs::symlink_metadata(&candidate).is_ok()
+            let expects_file = marker.ends_with(".json");
+            match fs::symlink_metadata(&candidate) {
+                Ok(meta) if !meta.file_type().is_symlink() => {
+                    if expects_file {
+                        meta.is_file()
+                    } else {
+                        meta.is_dir()
+                    }
+                }
+                _ => false,
+            }
         });
         if detected {
             found.push(*target);
@@ -577,13 +587,14 @@ pub fn onboarding_disabled_by_env() -> bool {
 /// unverified ancestor path. Walks up to the nearest existing ancestor,
 /// verifies it is a real directory (not a symlink), then creates remaining
 /// segments via `safety::create_dir_all_no_symlink`.
-fn ensure_config_dir_no_symlink(config_dir: &Path) -> Result<PathBuf, SafetyError> {
+/// Read-only validation verifying `config_dir` is safe and has no symlink or
+/// non-directory ancestors. Returns the nearest existing safe ancestor root.
+fn validate_config_dir_no_symlink(config_dir: &Path) -> Result<&Path, SafetyError> {
     if !is_safe_base_dir(config_dir) {
         return Err(SafetyError::new(
             "safety block: config directory must be an absolute path without traversal or control chars",
         ));
     }
-    let mut existing_ancestor: Option<&Path> = None;
     for ancestor in config_dir.ancestors() {
         match fs::symlink_metadata(ancestor) {
             Ok(meta) => {
@@ -592,8 +603,7 @@ fn ensure_config_dir_no_symlink(config_dir: &Path) -> Result<PathBuf, SafetyErro
                         "safety block: config directory ancestor must be a real directory, not a symlink",
                     ));
                 }
-                existing_ancestor = Some(ancestor);
-                break;
+                return Ok(ancestor);
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             // POSIX returns ENOTDIR (20 on Linux/macOS/Android) when a path segment
@@ -611,9 +621,13 @@ fn ensure_config_dir_no_symlink(config_dir: &Path) -> Result<PathBuf, SafetyErro
             }
         }
     }
-    let root = existing_ancestor.ok_or_else(|| {
-        SafetyError::new("safety block: could not locate an existing safe config directory root")
-    })?;
+    Err(SafetyError::new(
+        "safety block: could not locate an existing safe config directory root",
+    ))
+}
+
+fn ensure_config_dir_no_symlink(config_dir: &Path) -> Result<PathBuf, SafetyError> {
+    let root = validate_config_dir_no_symlink(config_dir)?;
     let rel = config_dir.strip_prefix(root).map_err(|_| {
         SafetyError::new("safety block: failed to compute relative config directory path")
     })?;
@@ -806,7 +820,7 @@ fn parse_wizard_agent_selection(raw: &str) -> Result<Vec<AgentTarget>, SafetyErr
 /// Run the interactive first-run onboarding prompt on an interactive TTY.
 /// Returns `Ok(true)` if the user wants to generate MCP/plugin snippets now.
 pub fn prompt_onboarding() -> Result<bool, SafetyError> {
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() || !io::stderr().is_terminal() {
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return Ok(false);
     }
     let stdin = io::stdin();
@@ -820,7 +834,7 @@ pub fn prompt_setup_wizard(
     scope: SetupScope,
     detected: &[AgentTarget],
 ) -> Result<Option<(Vec<AgentTarget>, SetupComponents)>, SafetyError> {
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() || !io::stderr().is_terminal() {
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return Ok(None);
     }
     let stdin = io::stdin();
@@ -898,10 +912,15 @@ pub fn run_setup_with_options(
     }
 
     let detected = detect_installed_agents(scope, &scope_root);
-    let root = if dry_run || !components.mcp {
-        config_dir.clone()
+    let root = if components.mcp {
+        if dry_run {
+            validate_config_dir_no_symlink(&config_dir)?;
+            config_dir.clone()
+        } else {
+            ensure_config_dir_no_symlink(&config_dir)?
+        }
     } else {
-        ensure_config_dir_no_symlink(&config_dir)?
+        config_dir.clone()
     };
 
     let mut items = Vec::with_capacity(
@@ -928,6 +947,7 @@ pub fn run_setup_with_options(
         if components.plugin {
             let skill_dir = scope_root.join(target.skill_rel_dir(scope));
             let safe_dir = if dry_run {
+                validate_config_dir_no_symlink(&skill_dir)?;
                 skill_dir.clone()
             } else {
                 ensure_config_dir_no_symlink(&skill_dir)?
@@ -947,7 +967,9 @@ pub fn run_setup_with_options(
         }
     }
 
-    let marker_path = resolve_config_dir()
+    let marker_path = override_config_dir
+        .map(Path::to_path_buf)
+        .or_else(resolve_config_dir)
         .unwrap_or_else(|| root.clone())
         .join(ONBOARDING_MARKER_NAME)
         .to_string_lossy()
