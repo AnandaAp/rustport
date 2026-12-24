@@ -332,6 +332,14 @@ fn ensure_config_dir_no_symlink(config_dir: &Path) -> Result<PathBuf, SafetyErro
                 break;
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            // POSIX returns ENOTDIR (20 on Linux/macOS/Android) when a path segment
+            // beneath a regular file is probed. Kept as raw_os_error for MSRV 1.70
+            // (ErrorKind::NotADirectory stabilized in Rust 1.83).
+            Err(e) if cfg!(unix) && e.raw_os_error() == Some(20) => {
+                return Err(SafetyError::new(
+                    "safety block: config directory ancestor must be a real directory, not a symlink",
+                ));
+            }
             Err(e) => {
                 return Err(SafetyError::runtime(format!(
                     "failed to inspect config directory ancestor: {e}"
