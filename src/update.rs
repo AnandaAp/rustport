@@ -8,6 +8,7 @@
 
 use std::cmp::Ordering;
 use std::fs;
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
 
 use crate::json;
@@ -492,6 +493,143 @@ impl UpdateReport {
         }
         out
     }
+
+    /// Compact pre-confirmation header printed before prompting on an interactive TTY.
+    pub fn to_human_header(&self) -> String {
+        match &self.latest_version {
+            Some(latest) => format!(
+                "rustport update -> update available: v{} -> v{}\n  release: {}\n",
+                self.current_version, latest, self.release_url
+            ),
+            None => self.to_human(),
+        }
+    }
+
+    /// Ready-to-run upgrade steps printed after the user confirms updating on a TTY.
+    /// Preserves rustport's zero-subprocess (`std`-only) safety invariant.
+    pub fn format_upgrade_instructions(&self) -> String {
+        let mut out = String::new();
+        out.push_str("Confirmed. Run one of these commands in your shell to upgrade:\n");
+        out.push_str("  - cargo install rustport --locked --force\n");
+        out.push_str(&format!(
+            "  - Download prebuilt binary + SHA256SUMS.txt from {}\n",
+            self.release_url
+        ));
+        out.push_str(
+            "  (rustport is std-only and never spawns subprocesses automatically.)\n",
+        );
+        out
+    }
+}
+
+const MAX_UPDATE_PROMPT_BYTES: usize = 1024;
+const MAX_UPDATE_ECHO_CHARS: usize = 64;
+
+fn sanitize_update_echo(raw: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut truncated = false;
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for ch in chars.by_ref() {
+                        if ('@'..='~').contains(&ch) {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(ch) = chars.next() {
+                        if ch == '\x07' {
+                            break;
+                        }
+                        if ch == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
+            }
+        }
+        if c.is_control()
+            || matches!(
+                c,
+                '\u{061C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+        {
+            continue;
+        }
+        if count >= MAX_UPDATE_ECHO_CHARS {
+            truncated = true;
+            break;
+        }
+        out.push(c);
+        count += 1;
+    }
+    if truncated {
+        out.push_str("...");
+    }
+    out
+}
+
+fn run_confirm_update_io<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    current: &str,
+    latest: &str,
+) -> Result<bool, String> {
+    write!(
+        writer,
+        "Update rustport from v{current} to v{latest}? [y/N]: "
+    )
+    .map_err(|e| format!("failed to write confirmation prompt: {e}"))?;
+    writer.flush().map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    let n = io::Read::take(reader, MAX_UPDATE_PROMPT_BYTES as u64 + 1)
+        .read_until(b'\n', &mut buf)
+        .map_err(|e| format!("failed to read confirmation: {e}"))?;
+    if n == 0 {
+        let _ = writeln!(writer);
+        return Err("unexpected EOF on stdin".to_string());
+    }
+    if buf.len() > MAX_UPDATE_PROMPT_BYTES {
+        return Err(format!(
+            "input line exceeds {MAX_UPDATE_PROMPT_BYTES}-byte limit"
+        ));
+    }
+    let trimmed = String::from_utf8_lossy(&buf).trim().to_ascii_lowercase();
+    match trimmed.as_str() {
+        "" | "n" | "no" => Ok(false),
+        "y" | "yes" => Ok(true),
+        other => {
+            let safe = sanitize_update_echo(other);
+            Err(format!("invalid yes/no response: '{safe}' (expected y or n)"))
+        }
+    }
+}
+
+/// Prompt the user on an interactive TTY to confirm whether to upgrade `rustport`.
+/// Prompts are written to `stderr`; defaults to `false` on empty Enter.
+/// Strictly fails fast on non-TTY stdin (agent-safety: never hangs).
+pub fn prompt_confirm_update(current: &str, latest: &str) -> Result<bool, String> {
+    if !io::stdin().is_terminal() {
+        return Err("non-interactive stdin detected: cannot prompt for update confirmation".to_string());
+    }
+    let stdin = io::stdin();
+    let mut reader = stdin.lock();
+    let mut stderr = io::stderr().lock();
+    run_confirm_update_io(&mut reader, &mut stderr, current, latest)
 }
 
 #[cfg(test)]
@@ -573,5 +711,51 @@ mod tests {
 
         // Recommended curl pipeline enforces HTTPS + TLS 1.2+
         assert!(check_command().contains("--proto '=https' --tlsv1.2"));
+    }
+
+    #[test]
+    fn confirm_update_prompt_parses_yes_no_defaults_and_sanitizes_hostile_input() {
+        let mut out = Vec::new();
+        let mut r_yes = io::Cursor::new(&b"yes\n"[..]);
+        assert!(run_confirm_update_io(&mut r_yes, &mut out, "0.2.2", "0.2.3").unwrap());
+        let prompt_text = String::from_utf8(out.clone()).unwrap();
+        assert!(prompt_text.contains("Update rustport from v0.2.2 to v0.2.3? [y/N]: "));
+
+        let mut r_enter = io::Cursor::new(&b"\n"[..]);
+        assert!(!run_confirm_update_io(&mut r_enter, &mut out, "0.2.2", "0.2.3").unwrap());
+
+        let mut r_no = io::Cursor::new(&b"n\n"[..]);
+        assert!(!run_confirm_update_io(&mut r_no, &mut out, "0.2.2", "0.2.3").unwrap());
+
+        let mut eof_out = Vec::new();
+        let mut r_eof = io::Cursor::new(&b""[..]);
+        assert!(run_confirm_update_io(&mut r_eof, &mut eof_out, "0.2.2", "0.2.3").is_err());
+        assert!(eof_out.ends_with(b"\n"));
+
+        // Exactly MAX_UPDATE_PROMPT_BYTES without newline is within the byte limit (invalid yes/no, not oversize).
+        let exact = vec![b'x'; MAX_UPDATE_PROMPT_BYTES];
+        let mut r_exact = io::Cursor::new(exact);
+        let err_exact = run_confirm_update_io(&mut r_exact, &mut out, "0.2.2", "0.2.3").unwrap_err();
+        assert!(err_exact.contains("invalid yes/no response"), "{err_exact}");
+
+        // MAX_UPDATE_PROMPT_BYTES + 1 triggers the explicit byte-limit error.
+        let big = vec![b'y'; MAX_UPDATE_PROMPT_BYTES + 1];
+        let mut r_big = io::Cursor::new(big);
+        let err_big = run_confirm_update_io(&mut r_big, &mut out, "0.2.2", "0.2.3").unwrap_err();
+        assert!(err_big.contains("exceeds"), "{err_big}");
+
+        let hostile = b"\x1b[31m\x1b]52;c;bad\x07\xE2\x80\xAEwat\n";
+        let mut r_bad = io::Cursor::new(&hostile[..]);
+        let err = run_confirm_update_io(&mut r_bad, &mut out, "0.2.2", "0.2.3").unwrap_err();
+        assert!(!err.contains('\x1b'), "{err}");
+        assert!(!err.contains("[31m"), "{err}");
+        assert!(!err.contains("52;c;bad"), "{err}");
+        assert!(!err.contains('\u{202E}'), "{err}");
+        assert!(err.contains("'wat'"), "{err}");
+
+        let report = build_update_report(Some("9.9.9"), None).unwrap();
+        let instr = report.format_upgrade_instructions();
+        assert!(instr.contains("cargo install rustport --locked --force"));
+        assert!(instr.contains("SHA256SUMS.txt"));
     }
 }

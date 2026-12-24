@@ -46,7 +46,7 @@ USAGE:
                 [--dry-run] [--force] [--max-files N] [--max-bytes N]
                 [--no-config] [--json]
   rustport status --output <DIR> [--limit N] [--json]
-  rustport update [--latest <VERSION>] [--release-json <FILE|->] [--json]
+  rustport update [--latest <VERSION>] [--release-json <FILE|->] [--no-prompt] [--json]
   rustport completions <bash|zsh|fish|powershell>
   rustport doctor [--json]
   rustport mcp   (MCP server over stdio for coding agents)
@@ -597,6 +597,7 @@ fn cmd_status(args: &[String]) -> ExitCode {
 fn cmd_update(args: &[String]) -> ExitCode {
     let mut latest: Option<String> = None;
     let mut release_json: Option<String> = None;
+    let mut no_prompt = false;
     let mut as_json = false;
 
     let mut i = 0;
@@ -623,6 +624,7 @@ fn cmd_update(args: &[String]) -> ExitCode {
                 };
                 release_json = Some(val.clone());
             }
+            "--no-prompt" => no_prompt = true,
             "--json" => as_json = true,
             flag => return usage_err(&format!("unknown flag '{flag}' for update")),
         }
@@ -677,13 +679,38 @@ fn cmd_update(args: &[String]) -> ExitCode {
     match report_res {
         Ok(report) => {
             if as_json {
-                write_stdout(&report.to_json())
-            } else {
-                write_stdout(&ui::highlight_human_output(
-                    &report.to_human(),
-                    ui::Style::stdout(),
-                ))
+                return write_stdout(&report.to_json());
             }
+            if report.update_available
+                && !no_prompt
+                && io::stdin().is_terminal()
+                && io::stdout().is_terminal()
+                && io::stderr().is_terminal()
+            {
+                let code = write_stdout(&ui::highlight_human_output(
+                    &report.to_human_header(),
+                    ui::Style::stdout(),
+                ));
+                if code != ExitCode::SUCCESS {
+                    return code;
+                }
+                let latest_ver = report.latest_version.as_deref().unwrap_or("latest");
+                return match update::prompt_confirm_update(&report.current_version, latest_ver) {
+                    Ok(true) => write_stdout(&ui::highlight_human_output(
+                        &report.format_upgrade_instructions(),
+                        ui::Style::stdout(),
+                    )),
+                    Ok(false) => write_stdout(&format!(
+                        "Update skipped (staying on v{}).\n",
+                        report.current_version
+                    )),
+                    Err(msg) => usage_err(&msg),
+                };
+            }
+            write_stdout(&ui::highlight_human_output(
+                &report.to_human(),
+                ui::Style::stdout(),
+            ))
         }
         Err(e) => handle_err(&e),
     }

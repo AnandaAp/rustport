@@ -274,9 +274,10 @@ fn skip_optional_ts_generic(s: &str) -> &str {
 fn extract_ipc_from_source(source: &str) -> Vec<(String, IpcKind)> {
     let mut out = Vec::new();
     let mut in_block_comment = false;
+    let mut in_backtick = false;
 
     for raw_line in source.lines() {
-        let cleaned = strip_c_comments_line(raw_line, &mut in_block_comment, true);
+        let cleaned = strip_c_comments_line(raw_line, &mut in_block_comment, &mut in_backtick, true);
         let line = cleaned.trim();
         if line.is_empty() {
             continue;
@@ -461,6 +462,12 @@ mod tests {
         assert!(!stub.contains("fake:comment"), "{stub}");
 
         let _ = fs::remove_dir_all(&dir);
+
+        // Multi-line template literal: opening-line fake IPC, `/*`, and escaped `\`` must not leak or swallow real calls.
+        let ml_ipc = "const tpl = `ipcMain.handle('fake:open', () => {})\n/* unclosed\n\\`ipcMain.handle('fake:multiline', () => {})\n`;\nipcMain.handle('real:after_tpl', () => {});\n";
+        let extracted = extract_ipc_from_source(ml_ipc);
+        assert_eq!(extracted.len(), 1, "{extracted:?}");
+        assert_eq!(extracted[0].0, "real:after_tpl");
     }
 
     #[test]

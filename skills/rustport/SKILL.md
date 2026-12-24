@@ -74,4 +74,4 @@ release versions**, update the matching docs/manifests in the same change before
 
 ## Checking for Updates (`/update`)
 
-Use the `/update` slash command (or call the `update` MCP tool / `rustport update --json`) to inspect `current_version` and `releases_api_url`, fetch the latest release JSON, and pipe it into `rustport update --release-json - --json` to compare versions safely without auto-modifying binaries.
+Use the `/update` slash command (or call the `update` MCP tool / `rustport update --json`) to inspect `current_version` and `releases_api_url`, fetch the latest release JSON, and pipe it into `rustport update --release-json - --json` (use `curl.exe` on Windows PowerShell). When `update_available` is `true`, explicitly ask the user to confirm whether to update (Yes / No) before running `cargo install rustport --locked --force` (or downloading a prebuilt archive with `SHA256SUMS.txt` verification), refreshing local plugin files if installed, and verifying `rustport --version`.
