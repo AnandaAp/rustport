@@ -276,6 +276,41 @@ pub struct InteractiveWizardChoice {
     pub dry_run_preview: bool,
 }
 
+const MAX_ECHO_CHARS: usize = 64;
+
+/// Sanitize untrusted stdin text before reflecting it in terminal error messages:
+/// strips C0/DEL/C1 control chars (including ANSI ESC/OSC/CSI) and Unicode bidi/invisible chars,
+/// and caps output length.
+fn sanitize_prompt_echo(raw: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut truncated = false;
+    for c in raw.chars() {
+        if c.is_control()
+            || matches!(
+                c,
+                '\u{061C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+        {
+            continue;
+        }
+        if count >= MAX_ECHO_CHARS {
+            truncated = true;
+            break;
+        }
+        out.push(c);
+        count += 1;
+    }
+    if truncated {
+        out.push_str("...");
+    }
+    out
+}
+
 fn parse_framework_selection(raw: &str) -> Result<&'static FrameworkInfo, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -286,7 +321,10 @@ fn parse_framework_selection(raw: &str) -> Result<&'static FrameworkInfo, String
             return Ok(&FRAMEWORKS[num - 1]);
         }
     }
-    find(trimmed).ok_or_else(|| format!("unknown framework selection: '{trimmed}'"))
+    find(trimmed).ok_or_else(|| {
+        let safe = sanitize_prompt_echo(trimmed);
+        format!("unknown framework selection: '{safe}'")
+    })
 }
 
 fn parse_yes_no(raw: &str, default: bool) -> Result<bool, String> {
@@ -295,7 +333,10 @@ fn parse_yes_no(raw: &str, default: bool) -> Result<bool, String> {
         "" => Ok(default),
         "y" | "yes" => Ok(true),
         "n" | "no" => Ok(false),
-        other => Err(format!("invalid yes/no response: '{other}' (expected y or n)")),
+        other => {
+            let safe = sanitize_prompt_echo(other);
+            Err(format!("invalid yes/no response: '{safe}' (expected y or n)"))
+        }
     }
 }
 
@@ -495,5 +536,17 @@ mod tests {
         assert!(run_confirm_write_io(&mut r_yes, &mut out).unwrap());
         let mut r_empty = io::Cursor::new(&b""[..]);
         assert!(run_confirm_write_io(&mut r_empty, &mut out).is_err());
+
+        // Reflected error messages must strip ANSI escapes, control chars, bidi overrides, and cap length.
+        let hostile_fw = format!("\x1b[31m\u{202E}{}\n", "x".repeat(120));
+        let err_fw = parse_framework_selection(&hostile_fw).unwrap_err();
+        assert!(!err_fw.contains('\x1b'), "{err_fw}");
+        assert!(!err_fw.contains('\u{202E}'), "{err_fw}");
+        assert!(err_fw.contains("..."), "{err_fw}");
+
+        let err_yn = parse_yes_no("\x1b]52;c;bad\x07\u{202E}nope", false).unwrap_err();
+        assert!(!err_yn.contains('\x1b'), "{err_yn}");
+        assert!(!err_yn.contains('\x07'), "{err_yn}");
+        assert!(!err_yn.contains('\u{202E}'), "{err_yn}");
     }
 }

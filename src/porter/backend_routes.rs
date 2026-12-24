@@ -1,6 +1,7 @@
 //! Backend HTTP route & endpoint extraction (Express, FastAPI, Flask, Go, Next.js API)
 //! and starter `axum::Router` + async handler stub generation (`src/routes.rs`).
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -18,6 +19,102 @@ const MAX_TOTAL_ROUTE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_TUPLE_PARAMS: usize = 16;
 /// Maximum lines buffered for a multi-line Python decorator or Next.js export block.
 const MAX_MULTILINE_LOOKAHEAD: usize = 16;
+/// Maximum raw byte length accepted for a single extracted route path.
+const MAX_ROUTE_PATH_LEN: usize = 512;
+/// Maximum dynamic parameter segments accepted in a single route path.
+const MAX_ROUTE_PARAMS: usize = 32;
+/// Maximum byte length for a generated Rust handler identifier base name.
+const MAX_HANDLER_NAME_LEN: usize = 96;
+
+/// Prefix-segment trie mirroring Axum 0.8 / `matchit` 0.8 routing invariants so
+/// distinct routes sharing a dynamic prefix (e.g. `/users/{id}/posts` and
+/// `/users/{user_id}/comments`) canonicalize to one parameter name instead of
+/// panicking at router construction time.
+#[derive(Default)]
+struct RouteTrieNode {
+    static_children: Vec<(String, RouteTrieNode)>,
+    param_child: Option<(String, Box<RouteTrieNode>)>,
+    catchall_name: Option<String>,
+}
+
+impl RouteTrieNode {
+    fn canonicalize_and_insert(
+        &mut self,
+        axum_path: &str,
+    ) -> Option<(String, Vec<String>)> {
+        if axum_path == "/" {
+            return Some(("/".to_string(), Vec::new()));
+        }
+        let segs: Vec<&str> = axum_path.split('/').filter(|s| !s.is_empty()).collect();
+        let mut node = self;
+        let mut out_segs: Vec<String> = Vec::with_capacity(segs.len());
+        let mut out_params: Vec<String> = Vec::new();
+        let mut seen_params: HashSet<String> = HashSet::new();
+
+        for seg in segs {
+            if let Some(rest) = seg
+                .strip_prefix("{*")
+                .and_then(|s| s.strip_suffix('}'))
+                .filter(|_| !seg.starts_with("{{"))
+            {
+                let canon_name = match &node.catchall_name {
+                    Some(existing) => existing.clone(),
+                    None => {
+                        node.catchall_name = Some(rest.to_string());
+                        rest.to_string()
+                    }
+                };
+                if !seen_params.insert(canon_name.clone()) {
+                    return None;
+                }
+                out_params.push(canon_name.clone());
+                out_segs.push(format!("{{*{canon_name}}}"));
+                break;
+            } else if let Some(param_name) = seg
+                .strip_prefix('{')
+                .and_then(|s| s.strip_suffix('}'))
+                .filter(|_| !seg.starts_with("{{"))
+            {
+                let (canon_name, child) = match node.param_child {
+                    Some((ref existing, ref mut child_box)) => {
+                        (existing.clone(), child_box.as_mut())
+                    }
+                    None => {
+                        node.param_child = Some((
+                            param_name.to_string(),
+                            Box::new(RouteTrieNode::default()),
+                        ));
+                        let (existing, child_box) = node.param_child.as_mut().unwrap();
+                        (existing.clone(), child_box.as_mut())
+                    }
+                };
+                if !seen_params.insert(canon_name.clone()) {
+                    return None;
+                }
+                out_params.push(canon_name.clone());
+                out_segs.push(format!("{{{canon_name}}}"));
+                node = child;
+            } else {
+                let pos = node
+                    .static_children
+                    .iter()
+                    .position(|(k, _)| k == seg);
+                let idx = match pos {
+                    Some(i) => i,
+                    None => {
+                        node.static_children
+                            .push((seg.to_string(), RouteTrieNode::default()));
+                        node.static_children.len() - 1
+                    }
+                };
+                out_segs.push(seg.to_string());
+                node = &mut node.static_children[idx].1;
+            }
+        }
+
+        Some((format!("/{}", out_segs.join("/")), out_params))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BackendRoute {
@@ -67,8 +164,8 @@ where
     // Canonical (axum_path, params) per structural skeleton so different methods
     // on structurally identical paths (e.g. GET /users/:id + POST /users/:userId)
     // merge cleanly onto one `.route("/users/{id}", ...)` call without matchit panic.
-    let mut canonical_paths: Vec<(String, String, Vec<String>)> = Vec::new();
-    let mut used_handlers: Vec<String> = vec!["api_router".to_string()];
+    let mut route_trie = RouteTrieNode::default();
+    let mut used_handlers: HashSet<String> = HashSet::from(["api_router".to_string()]);
 
     let candidates = scan.code_files.iter().chain(scan.jsx_files.iter());
 
@@ -136,22 +233,25 @@ where
             if routes.len() >= MAX_BACKEND_ROUTES {
                 break;
             }
-            let (mut axum_path, mut params) = normalize_axum_path(&raw.raw_path);
-            let skeleton = route_skeleton(&axum_path);
+            if raw.raw_path.len() > MAX_ROUTE_PATH_LEN {
+                continue;
+            }
+            let Some((raw_axum_path, raw_params)) = normalize_axum_path(&raw.raw_path) else {
+                continue;
+            };
+            if raw_params.len() > MAX_ROUTE_PARAMS {
+                continue;
+            }
+            let skeleton = route_skeleton(&raw_axum_path);
             let key = (raw.method, skeleton.clone());
             if seen_keys.contains(&key) {
                 continue;
             }
+            let Some((axum_path, params)) = route_trie.canonicalize_and_insert(&raw_axum_path)
+            else {
+                continue;
+            };
             seen_keys.push(key);
-
-            if let Some((_, canon_path, canon_params)) =
-                canonical_paths.iter().find(|(sk, _, _)| sk == &skeleton)
-            {
-                axum_path = canon_path.clone();
-                params = canon_params.clone();
-            } else {
-                canonical_paths.push((skeleton.clone(), axum_path.clone(), params.clone()));
-            }
 
             let base_handler = route_to_handler_name(raw.method, &axum_path);
             let handler_name = unique_handler(&base_handler, &mut used_handlers);
@@ -345,7 +445,7 @@ fn has_ident_token(haystack: &str, needle: &str) -> bool {
     false
 }
 
-/// Strip trailing `//` comment outside string literals on a single line.
+/// Strip trailing `//` comment outside string literals on a single line (JS/TS rules).
 pub(crate) fn strip_line_comment(line: &str) -> &str {
     let bytes = line.as_bytes();
     let mut in_quote: Option<u8> = None;
@@ -356,7 +456,7 @@ pub(crate) fn strip_line_comment(line: &str) -> &str {
         if let Some(q) = in_quote {
             if escaped {
                 escaped = false;
-            } else if b == b'\\' && q != b'`' {
+            } else if b == b'\\' {
                 escaped = true;
             } else if b == q {
                 in_quote = None;
@@ -371,21 +471,82 @@ pub(crate) fn strip_line_comment(line: &str) -> &str {
     line
 }
 
+/// Strip `//` line comments and multi-line/inline `/* ... */` block comments
+/// while preserving string/template literals. Set `backtick_escapes = true`
+/// for JS/TS template literals (where `` \` `` is escaped) and `false` for Go raw strings.
+pub(crate) fn strip_c_comments_line(
+    line: &str,
+    in_block_comment: &mut bool,
+    backtick_escapes: bool,
+) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut in_quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if *in_block_comment {
+            if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                *in_block_comment = false;
+                out.push(' ');
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if let Some(q) = in_quote {
+            let ch = line[i..].chars().next().unwrap();
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' && (q != b'`' || backtick_escapes) {
+                escaped = true;
+            } else if ch as u32 == q as u32 {
+                in_quote = None;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+        if bytes[i] == b'/' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'/' {
+                break;
+            }
+            if bytes[i + 1] == b'*' {
+                *in_block_comment = true;
+                out.push(' ');
+                i += 2;
+                continue;
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        let is_quote = if backtick_escapes {
+            matches!(bytes[i], b'\'' | b'"' | b'`')
+        } else {
+            matches!(bytes[i], b'"' | b'`')
+        };
+        if is_quote {
+            in_quote = Some(bytes[i]);
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// Extract Express / Koa / Fastify / Hono style route calls:
 /// `app.get('/users/:id', handler)`, `router.post("/items", ...)`.
 /// Ignores dots inside string literals and after `//` comments.
 fn extract_express_routes(source: &str) -> Vec<RawRoute> {
     let mut out = Vec::new();
+    let mut in_block_comment = false;
     for raw_line in source.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with("//")
-            || trimmed.starts_with("/*")
-            || trimmed.starts_with('*')
-        {
+        let cleaned = strip_c_comments_line(raw_line, &mut in_block_comment, true);
+        let line = cleaned.trim();
+        if line.is_empty() {
             continue;
         }
-        let line = strip_line_comment(trimmed);
         let bytes = line.as_bytes();
         let mut in_quote: Option<u8> = None;
         let mut escaped = false;
@@ -395,7 +556,7 @@ fn extract_express_routes(source: &str) -> Vec<RawRoute> {
             if let Some(q) = in_quote {
                 if escaped {
                     escaped = false;
-                } else if b == b'\\' && q != b'`' {
+                } else if b == b'\\' {
                     escaped = true;
                 } else if b == q {
                     in_quote = None;
@@ -679,16 +840,13 @@ fn extract_python_methods_kwarg(args_tail: &str) -> Vec<&'static str> {
 /// Skips string literals, trailing `//` comments, and known non-router receivers.
 fn extract_go_routes(source: &str) -> Vec<RawRoute> {
     let mut out = Vec::new();
+    let mut in_block_comment = false;
     for raw_line in source.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with("//")
-            || trimmed.starts_with("/*")
-            || trimmed.starts_with('*')
-        {
+        let cleaned = strip_c_comments_line(raw_line, &mut in_block_comment, false);
+        let line = cleaned.trim();
+        if line.is_empty() {
             continue;
         }
-        let line = strip_line_comment(trimmed);
         let bytes = line.as_bytes();
         let mut in_quote: Option<u8> = None;
         let mut escaped = false;
@@ -839,6 +997,10 @@ pub(crate) fn read_ident_forwards(s: &str, start: usize) -> (&str, usize) {
 
 /// Parse a single-quoted, double-quoted, or simple backtick string literal at the start of `s`.
 pub(crate) fn parse_quoted_string(s: &str) -> Option<(String, &str)> {
+    parse_quoted_string_ex(s, true)
+}
+
+fn parse_quoted_string_ex(s: &str, backtick_escapes: bool) -> Option<(String, &str)> {
     let quote = s.as_bytes().first().copied()?;
     if !matches!(quote, b'\'' | b'"' | b'`') {
         return None;
@@ -851,13 +1013,13 @@ pub(crate) fn parse_quoted_string(s: &str) -> Option<(String, &str)> {
             escaped = false;
             continue;
         }
-        if ch == '\\' && quote != b'`' {
+        if ch == '\\' && (quote != b'`' || backtick_escapes) {
             escaped = true;
             continue;
         }
         if ch as u32 == quote as u32 {
             // Skip JS template literals containing `${...}` interpolation.
-            if quote == b'`' && out.contains("${") {
+            if quote == b'`' && backtick_escapes && out.contains("${") {
                 return None;
             }
             let tail = &s[1 + offset + ch.len_utf8()..];
@@ -874,7 +1036,7 @@ fn parse_go_string(s: &str) -> Option<(String, &str)> {
     if !matches!(first, b'"' | b'`') {
         return None;
     }
-    parse_quoted_string(s)
+    parse_quoted_string_ex(s, false)
 }
 
 /// Normalize Express (`:id`), Flask (`<int:id>`), FastAPI/Chi/Go (`{id}`, `{rest...}`),
@@ -883,17 +1045,21 @@ fn parse_go_string(s: &str) -> Option<(String, &str)> {
 /// Guarantees Axum 0.8 / `matchit` invariants:
 /// - `{*rest}` catch-all wildcards only appear in the final segment (mid-path wildcards downgrade to `{rest}`).
 /// - Literal `{` and `}` in static segments are escaped as `{{` and `}}`.
-fn normalize_axum_path(raw: &str) -> (String, Vec<String>) {
+fn normalize_axum_path(raw: &str) -> Option<(String, Vec<String>)> {
     let clean = raw.split(['?', '#']).next().unwrap_or(raw).trim();
     let raw_segs: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
     let last_idx = raw_segs.len().saturating_sub(1);
     let mut segments: Vec<String> = Vec::with_capacity(raw_segs.len());
     let mut params: Vec<String> = Vec::new();
+    let mut seen_params: HashSet<String> = HashSet::new();
 
     for (idx, seg) in raw_segs.iter().enumerate() {
+        if params.len() > MAX_ROUTE_PARAMS {
+            return None;
+        }
         let is_last = idx == last_idx;
-        let emit_wildcard = |name: &str, params: &mut Vec<String>| -> String {
-            let p = unique_param(name, params);
+        let emit_wildcard = |name: &str, params: &mut Vec<String>, seen: &mut HashSet<String>| -> String {
+            let p = unique_param(name, params, seen);
             if is_last {
                 format!("{{*{p}}}")
             } else {
@@ -907,12 +1073,12 @@ fn normalize_axum_path(raw: &str) -> (String, Vec<String>) {
             .and_then(|s| s.strip_suffix("]]"))
             .or_else(|| seg.strip_prefix("[...").and_then(|s| s.strip_suffix(']')))
         {
-            segments.push(emit_wildcard(inner, &mut params));
+            segments.push(emit_wildcard(inner, &mut params, &mut seen_params));
             continue;
         }
         // Next.js dynamic `[id]`
         if let Some(inner) = seg.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            let p = unique_param(inner, &mut params);
+            let p = unique_param(inner, &mut params, &mut seen_params);
             segments.push(format!("{{{p}}}"));
             continue;
         }
@@ -920,13 +1086,13 @@ fn normalize_axum_path(raw: &str) -> (String, Vec<String>) {
         if let Some(inner) = seg.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
             if let Some((conv, name)) = inner.split_once(':') {
                 if conv.trim() == "path" {
-                    segments.push(emit_wildcard(name, &mut params));
+                    segments.push(emit_wildcard(name, &mut params, &mut seen_params));
                 } else {
-                    let p = unique_param(name, &mut params);
+                    let p = unique_param(name, &mut params, &mut seen_params);
                     segments.push(format!("{{{p}}}"));
                 }
             } else {
-                let p = unique_param(inner, &mut params);
+                let p = unique_param(inner, &mut params, &mut seen_params);
                 segments.push(format!("{{{p}}}"));
             }
             continue;
@@ -937,16 +1103,16 @@ fn normalize_axum_path(raw: &str) -> (String, Vec<String>) {
                 .strip_prefix('*')
                 .or_else(|| inner.strip_suffix("..."))
             {
-                segments.push(emit_wildcard(rest_name, &mut params));
+                segments.push(emit_wildcard(rest_name, &mut params, &mut seen_params));
             } else if let Some((name, kind)) = inner.split_once(':') {
                 if kind.trim() == "path" {
-                    segments.push(emit_wildcard(name, &mut params));
+                    segments.push(emit_wildcard(name, &mut params, &mut seen_params));
                 } else {
-                    let p = unique_param(name, &mut params);
+                    let p = unique_param(name, &mut params, &mut seen_params);
                     segments.push(format!("{{{p}}}"));
                 }
             } else {
-                let p = unique_param(inner, &mut params);
+                let p = unique_param(inner, &mut params, &mut seen_params);
                 segments.push(format!("{{{p}}}"));
             }
             continue;
@@ -954,23 +1120,26 @@ fn normalize_axum_path(raw: &str) -> (String, Vec<String>) {
         // Express / Gin / Echo `:id` (strip optional `?` or regex suffix)
         if let Some(rest) = seg.strip_prefix(':') {
             let raw_name = rest.split(['(', '?']).next().unwrap_or(rest);
-            let p = unique_param(raw_name, &mut params);
+            let p = unique_param(raw_name, &mut params, &mut seen_params);
             segments.push(format!("{{{p}}}"));
             continue;
         }
         // Express / Gin wildcard `*rest` or `*`
         if let Some(rest) = seg.strip_prefix('*') {
             let raw_name = if rest.is_empty() { "path" } else { rest };
-            segments.push(emit_wildcard(raw_name, &mut params));
+            segments.push(emit_wildcard(raw_name, &mut params, &mut seen_params));
             continue;
         }
         segments.push(escape_static_segment(seg));
     }
 
+    if params.len() > MAX_ROUTE_PARAMS {
+        return None;
+    }
     if segments.is_empty() {
-        ("/".to_string(), params)
+        Some(("/".to_string(), params))
     } else {
-        (format!("/{}", segments.join("/")), params)
+        Some((format!("/{}", segments.join("/")), params))
     }
 }
 
@@ -1011,11 +1180,11 @@ fn route_skeleton(axum_path: &str) -> String {
     format!("/{}", segs.join("/"))
 }
 
-fn unique_param(raw: &str, params: &mut Vec<String>) -> String {
+fn unique_param(raw: &str, params: &mut Vec<String>, seen: &mut HashSet<String>) -> String {
     let base = safety::sanitize_ident(raw);
     let mut cand = base.clone();
     let mut n = 2usize;
-    while params.contains(&cand) {
+    while !seen.insert(cand.clone()) {
         cand = format!("{base}_{n}");
         n += 1;
     }
@@ -1037,17 +1206,26 @@ fn route_to_handler_name(method: &str, axum_path: &str) -> String {
         let ident = safety::sanitize_ident(cleaned);
         parts.push(ident);
     }
-    safety::sanitize_ident(&parts.join("_"))
+    let mut full = safety::sanitize_ident(&parts.join("_"));
+    if full.len() > MAX_HANDLER_NAME_LEN {
+        full.truncate(MAX_HANDLER_NAME_LEN);
+        while full.ends_with('_') {
+            full.pop();
+        }
+        if full.is_empty() {
+            full = "route_handler".to_string();
+        }
+    }
+    full
 }
 
-fn unique_handler(base: &str, used: &mut Vec<String>) -> String {
+fn unique_handler(base: &str, used: &mut HashSet<String>) -> String {
     let mut cand = base.to_string();
     let mut n = 2usize;
-    while used.contains(&cand) {
+    while !used.insert(cand.clone()) {
         cand = format!("{base}_{n}");
         n += 1;
     }
-    used.push(cand.clone());
     cand
 }
 
@@ -1373,21 +1551,21 @@ func main() {
     #[test]
     fn normalizes_axum_08_invariants_wildcards_braces_go122_and_injection() {
         // Mid-path wildcard downgrades to single-segment `{path}` so matchit does not panic.
-        let (p_mid, params_mid) = normalize_axum_path("/mid/*/end");
+        let (p_mid, params_mid) = normalize_axum_path("/mid/*/end").unwrap();
         assert_eq!(p_mid, "/mid/{path}/end");
         assert_eq!(params_mid, vec!["path"]);
 
         // Terminal Go 1.22 `{rest...}` becomes `{*rest}`.
-        let (p_go, params_go) = normalize_axum_path("/files/{rest...}");
+        let (p_go, params_go) = normalize_axum_path("/files/{rest...}").unwrap();
         assert_eq!(p_go, "/files/{*rest}");
         assert_eq!(params_go, vec!["rest"]);
 
         // Literal `{` / `}` in static segments are doubled.
-        let (p_brace, _) = normalize_axum_path("/v1/weird{foo/a}b");
+        let (p_brace, _) = normalize_axum_path("/v1/weird{foo/a}b").unwrap();
         assert_eq!(p_brace, "/v1/weird{{foo/a}}b");
 
         // Hostile code-injection payload in param name is sanitized to safe ASCII ident.
-        let (p_inj, params_inj) = normalize_axum_path("/:x):(),a:String){/*p*/}//");
+        let (p_inj, params_inj) = normalize_axum_path("/:x):(),a:String){/*p*/}//").unwrap();
         assert!(!p_inj.contains("String"));
         assert!(params_inj[0]
             .bytes()
@@ -1443,5 +1621,45 @@ func main() {
         assert_eq!(py_routes[0].method, "POST");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mutated_backend_routes_never_panics_and_enforces_caps_seeded_lcg() {
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let tokens = [
+            "app.get('/users/:id/posts', h);\n",
+            "app.post('/users/:userId/comments', h);\n",
+            "/* block\napp.get('/fake', h);\n*/\n",
+            "const s = `escaped \\` ; app.get('/in-tpl', h); \\``;\n",
+            "@app.route('/<path:rest>', methods=['GET','POST'])\n",
+            "mux.HandleFunc(\"GET /files/{rest...}\", h)\n",
+            "/:a/:b/:c/:d\n",
+            "{*wild}/tail",
+            "\u{202E}\u{200B}\r\n\"'\\",
+        ];
+        for iter in 0..64 {
+            let mut src = String::new();
+            for _ in 0..12 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let idx = (seed as usize) % tokens.len();
+                src.push_str(tokens[idx]);
+            }
+            let ext = match iter % 3 {
+                0 => "js",
+                1 => "py",
+                _ => "go",
+            };
+            let extracted = extract_routes_from_source("src/fuzz.js", ext, &src);
+            let mut trie = RouteTrieNode::default();
+            for raw in extracted {
+                if raw.raw_path.len() > MAX_ROUTE_PATH_LEN {
+                    continue;
+                }
+                if let Some((p, params)) = normalize_axum_path(&raw.raw_path) {
+                    assert!(params.len() <= MAX_ROUTE_PARAMS);
+                    let _ = trie.canonicalize_and_insert(&p);
+                }
+            }
+        }
     }
 }

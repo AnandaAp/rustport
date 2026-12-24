@@ -315,3 +315,42 @@ Cumulative audit across `status`, `update`, selective `--only`/`--file`, MCP
    globs, and `limit` bounds (`1..=100`), rejects backticks/quotes/control
    characters in `source`/`output`/`only` with `-32602`, and JSON-escapes
    embedded path snippets.
+
+## `v0.2.3` Security Audit & Hardening (`alpha01`–`beta02`)
+
+Cumulative security & adversarial audit across Axum 0.8 backend route
+extraction (`src/porter/backend_routes.rs`), Electron -> Tauri v2 IPC stub
+extraction (`src/porter/tauri_ipc.rs`), the enhanced interactive CLI wizard
+(`src/frameworks.rs`, `src/main.rs`), router dependency sync (`src/templates.rs`),
+and Markdown plan escaping (`src/porter/plan.rs`):
+
+1. **Axum 0.8 / `matchit` prefix-param & catch-all trie canonicalization (`src/porter/backend_routes.rs`):**
+   Added a segment-trie canonicalizer (`RouteTrieNode`) that unifies conflicting
+   parameter names across distinct route skeletons sharing a dynamic prefix
+   (e.g., `/users/{id}/posts` and `/users/{user_id}/comments`) and conflicting
+   catch-all names under the same parent prefix, preventing `matchit` 0.8
+   startup panics. Mid-path wildcards downgrade to single-segment params,
+   `any(...)` is always ordered first in chained `MethodRouter`s, tuple arity
+   caps at 16 (`Path<Vec<(String, String)>>` fallback), and only head routing
+   constructors are imported.
+2. **Bounded route/IPC extraction & comment/lexer hardening (`src/porter/backend_routes.rs`, `src/porter/tauri_ipc.rs`):**
+   Enforces `MAX_ROUTE_PATH_LEN = 512`, `MAX_ROUTE_PARAMS = 32`,
+   `MAX_HANDLER_NAME_LEN = 96`, `MAX_BACKEND_ROUTES = 512`, `MAX_IPC_COMMANDS = 256`,
+   `MAX_CHANNEL_LEN = 128`, `MAX_SOURCES_PER_CMD = 8`, per-file (`256 KiB`) and
+   cumulative (`4 MiB`) byte caps via `open_file_nofollow` + post-open `fstat`.
+   Shares `strip_c_comments_line` across Express, Go, and Electron IPC scanners
+   with language-accurate backtick escape handling (`true` for JS/TS template
+   literals, `false` for Go raw strings) and guards `__cmd__*` Tauri macro
+   collisions. Both extractors are covered by seeded-LCG mutation/fuzz tests.
+3. **Interactive wizard stdin & terminal reflection hardening (`src/frameworks.rs`, `src/main.rs`):**
+   Strict fail-fast exit `2` on non-TTY stdin and `--json` without `--framework`,
+   bounded `1024`-byte line reads rejecting EOF and oversize lines, prompts
+   written to `stderr`, and `sanitize_prompt_echo` stripping C0/DEL/C1 control
+   characters (including ANSI ESC/OSC/CSI) and Unicode bidi overrides (capped at
+   64 chars) before reflecting invalid input in error messages.
+4. **Porter byte-budget accounting & `--resume` consistency (`src/porter/mod.rs`, `src/porter/plan.rs`):**
+   Debits `tauri_ipc` read bytes from the shared `byte_budget_used` ceiling,
+   emits explicit warnings when `--resume` without `--force` creates
+   `src/routes.rs` or `src/commands.rs` alongside preserved `Cargo.toml`/`src/main.rs`,
+   and strips control/bidi/line-separator characters plus escapes `\`, `|`, and
+   backticks in `PORTING_PLAN.md`.

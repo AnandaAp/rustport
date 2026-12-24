@@ -827,7 +827,8 @@ pub fn run_port_with_only(
     } else {
         routes::render_router_stub(fw.id, &page_routes)
     };
-    if let Some(ref stub) = router_stub {
+    let routes_written = if let Some(ref stub) = router_stub {
+        let before_created = report.written_files.len();
         write_guarded(
             &out_root,
             Path::new("src/routes.rs"),
@@ -835,24 +836,30 @@ pub fn run_port_with_only(
             &opts.limits,
             &mut report,
         )?;
-    }
+        report.written_files.len() > before_created
+    } else {
+        false
+    };
 
     let tauri_commands = if fw.id == "tauri" {
         let remaining = opts.limits.max_bytes.saturating_sub(byte_budget_used);
-        let (extracted, _used) =
+        let (extracted, used) =
             tauri_ipc::extract_tauri_ipc_commands(&scan, remaining, |rel| {
                 matches_only_filter(rel, &only_patterns)
             });
+        byte_budget_used = byte_budget_used.saturating_add(used);
         extracted
     } else {
         Vec::new()
     };
+    let _ = byte_budget_used;
     let tauri_ipc_stub = if fw.id == "tauri" {
         tauri_ipc::render_tauri_ipc_stub(&tauri_commands)
     } else {
         None
     };
-    if let Some(ref stub) = tauri_ipc_stub {
+    let commands_written = if let Some(ref stub) = tauri_ipc_stub {
+        let before_created = report.written_files.len();
         write_guarded(
             &out_root,
             Path::new("src/commands.rs"),
@@ -860,7 +867,10 @@ pub fn run_port_with_only(
             &opts.limits,
             &mut report,
         )?;
-    }
+        report.written_files.len() > before_created
+    } else {
+        false
+    };
 
     let mut main_mod_list = Vec::new();
     if !all_mods.is_empty() {
@@ -872,6 +882,7 @@ pub fn run_port_with_only(
     if tauri_ipc_stub.is_some() {
         main_mod_list.push("commands".to_string());
     }
+    let before_cargo_skip = report.skipped_files.len();
     write_guarded(
         &out_root,
         Path::new("Cargo.toml"),
@@ -880,7 +891,9 @@ pub fn run_port_with_only(
         &opts.limits,
         &mut report,
     )?;
+    let cargo_skipped = report.skipped_files.len() > before_cargo_skip;
     let wired_styles = select_wired_stylesheets(&styles);
+    let before_main_skip = report.skipped_files.len();
     write_guarded(
         &out_root,
         Path::new("src/main.rs"),
@@ -894,6 +907,21 @@ pub fn run_port_with_only(
         &opts.limits,
         &mut report,
     )?;
+    let main_skipped = report.skipped_files.len() > before_main_skip;
+    if opts.resume && !opts.limits.allow_overwrite {
+        if routes_written && (cargo_skipped || main_skipped) {
+            report.warnings.push(
+                "src/routes.rs was generated during --resume while existing Cargo.toml/src/main.rs was preserved; re-run with --force or wire `pub mod routes;` and router dependencies manually."
+                    .to_string(),
+            );
+        }
+        if commands_written && main_skipped {
+            report.warnings.push(
+                "src/commands.rs was generated during --resume while existing src/main.rs was preserved; re-run with --force or wire `pub mod commands;` and `commands::invoke_handler()` manually."
+                    .to_string(),
+            );
+        }
+    }
     if let Some(html) = crate::templates::index_html(fw.id, &scan.project_name, &wired_styles) {
         write_guarded(
             &out_root,

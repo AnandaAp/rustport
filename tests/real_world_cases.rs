@@ -1074,3 +1074,141 @@ fn v022_beta02_security_and_regression_suite() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn v023_beta02_security_and_regression_suite() {
+    use rustport::porter::run_port_with_only;
+
+    let base = temp_dir("v023_beta02_sec");
+
+    // 1. Axum 0.8 matchit prefix-param conflict + catch-all conflict + oversized path + block comment DoS + JS template literal escape
+    let axum_src = base.join("axum_src");
+    let axum_out = base.join("axum_out");
+    fs::create_dir_all(axum_src.join("src")).unwrap();
+    fs::write(
+        axum_src.join("package.json"),
+        r#"{"name":"sec-api","dependencies":{"express":"^4.21.0"}}"#,
+    )
+    .unwrap();
+    let mut hostile_js = String::from("const app = express();\n/*\n");
+    for i in 0..600 {
+        hostile_js.push_str(&format!("app.get('/fake/block/{i}', h);\n"));
+    }
+    hostile_js.push_str("*/\n");
+    hostile_js.push_str("const tpl = `escaped \\` ; app.get('/fake/tpl', h); \\``;\n");
+    hostile_js.push_str(&format!("app.get('/{}', huge);\n", "a".repeat(600)));
+    hostile_js.push_str(&format!(
+        "app.get('{}', tooMany);\n",
+        (0..40).map(|i| format!("/:p{i}")).collect::<String>()
+    ));
+    hostile_js.push_str("app.get('/users/:id/posts', listPosts);\n");
+    hostile_js.push_str("app.post('/users/:userId/comments', addComment);\n");
+    hostile_js.push_str("app.get('/files/*alpha', f1);\n");
+    hostile_js.push_str("app.post('/files/*beta', f2);\n");
+    fs::write(axum_src.join("src/server.js"), &hostile_js).unwrap();
+
+    let axum_fw = frameworks::find("axum").unwrap();
+    let axum_rep = run_port_with_only(
+        &PortOptions {
+            source: axum_src.clone(),
+            output: axum_out.clone(),
+            copy_assets: false,
+            files_only: false,
+            resume: false,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        axum_fw,
+        &[],
+    )
+    .unwrap();
+    assert!(!axum_rep.dry_run);
+    let routes_rs = fs::read_to_string(axum_out.join("src/routes.rs")).unwrap();
+    assert_balanced_rust("v023_beta02/routes.rs", &routes_rs);
+    assert!(!routes_rs.contains("/fake/block/"), "multi-line block comment leaked:\n{routes_rs}");
+    assert!(!routes_rs.contains("/fake/tpl"), "escaped backtick template leaked:\n{routes_rs}");
+    assert!(!routes_rs.contains(&"a".repeat(550)), "oversized path leaked:\n{routes_rs}");
+    assert!(!routes_rs.contains("p35"), "over-param route leaked:\n{routes_rs}");
+    // Conflicting prefix param names canonicalize to `{id}` so matchit 0.8 never panics.
+    assert!(routes_rs.contains("/users/{id}/posts"), "{routes_rs}");
+    assert!(routes_rs.contains("/users/{id}/comments"), "{routes_rs}");
+    assert!(!routes_rs.contains("{user_id}"), "{routes_rs}");
+    // Conflicting catch-all names canonicalize to `{*alpha}`.
+    assert!(routes_rs.contains("/files/{*alpha}"), "{routes_rs}");
+    assert!(!routes_rs.contains("{*beta}"), "{routes_rs}");
+
+    // 2. --resume without --force warns when src/routes.rs is newly generated while existing Cargo.toml/src/main.rs is preserved
+    let resume_out = base.join("resume_warn_out");
+    fs::create_dir_all(resume_out.join("src")).unwrap();
+    fs::write(resume_out.join("Cargo.toml"), "[package]\nname = \"old\"\n").unwrap();
+    fs::write(resume_out.join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(
+        resume_out.join("PORTING_STATE.json"),
+        "{\"schema_version\":1,\"framework\":\"axum\",\"truncated\":false,\"converted_modules\":[],\"preexisting_modules\":[],\"warnings\":[],\"pending\":[]}",
+    )
+    .unwrap();
+    let resume_rep = run_port_with_only(
+        &PortOptions {
+            source: axum_src.clone(),
+            output: resume_out.clone(),
+            copy_assets: false,
+            files_only: false,
+            resume: true,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        axum_fw,
+        &[],
+    )
+    .unwrap();
+    assert!(
+        resume_rep
+            .warnings
+            .iter()
+            .any(|w| w.contains("src/routes.rs") && w.contains("--force")),
+        "expected resume split-brain warning, got: {:?}",
+        resume_rep.warnings
+    );
+
+    // 3. Tauri IPC: escaped backtick template, bidi/injection neutralization, and balanced Rust
+    let tauri_src = base.join("tauri_src");
+    let tauri_out = base.join("tauri_out");
+    fs::create_dir_all(tauri_src.join("src")).unwrap();
+    fs::write(
+        tauri_src.join("package.json"),
+        r#"{"name":"sec-desk","dependencies":{"electron":"33.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        tauri_src.join("src/main.ts"),
+        "const s = `foo \\` ipcMain.handle('fake:tpl', () => {}); \\``;\n\
+         ipcMain.handle('notes:open', () => {});\n\
+         ipcMain.handle('evil\u{202E}channel', () => {});\n",
+    )
+    .unwrap();
+    let tauri_fw = frameworks::find("tauri").unwrap();
+    run_port_with_only(
+        &PortOptions {
+            source: tauri_src.clone(),
+            output: tauri_out.clone(),
+            copy_assets: false,
+            files_only: false,
+            resume: false,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        tauri_fw,
+        &[],
+    )
+    .unwrap();
+    let cmds_rs = fs::read_to_string(tauri_out.join("src/commands.rs")).unwrap();
+    assert_balanced_rust("v023_beta02/commands.rs", &cmds_rs);
+    assert!(cmds_rs.contains("pub async fn notes_open("), "{cmds_rs}");
+    assert!(!cmds_rs.contains("fake_tpl"), "{cmds_rs}");
+    assert!(!cmds_rs.contains('\u{202E}'), "{cmds_rs}");
+
+    let _ = fs::remove_dir_all(&base);
+}

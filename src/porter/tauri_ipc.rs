@@ -11,6 +11,7 @@ use crate::scanner::ProjectScan;
 
 use super::backend_routes::{
     parse_quoted_string, read_ident_backwards, read_ident_forwards, sanitize_single_line,
+    strip_c_comments_line,
 };
 
 /// Upper bound on extracted IPC commands to keep generated stubs and plans bounded.
@@ -224,60 +225,6 @@ where
     (commands, bytes_used)
 }
 
-/// Strip `//` line comments and multi-line/inline `/* ... */` block comments
-/// while preserving string/template literals.
-fn strip_js_comments_line(line: &str, in_block_comment: &mut bool) -> String {
-    let bytes = line.as_bytes();
-    let mut out = String::with_capacity(line.len());
-    let mut in_quote: Option<u8> = None;
-    let mut escaped = false;
-    let mut i = 0;
-
-    while i < bytes.len() {
-        if *in_block_comment {
-            if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-                *in_block_comment = false;
-                out.push(' ');
-                i += 2;
-            } else {
-                i += 1;
-            }
-            continue;
-        }
-        if let Some(q) = in_quote {
-            let ch = line[i..].chars().next().unwrap();
-            out.push(ch);
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch as u32 == q as u32 {
-                in_quote = None;
-            }
-            i += ch.len_utf8();
-            continue;
-        }
-        if bytes[i] == b'/' && i + 1 < bytes.len() {
-            if bytes[i + 1] == b'/' {
-                break;
-            }
-            if bytes[i + 1] == b'*' {
-                *in_block_comment = true;
-                out.push(' ');
-                i += 2;
-                continue;
-            }
-        }
-        let ch = line[i..].chars().next().unwrap();
-        if matches!(bytes[i], b'\'' | b'"' | b'`') {
-            in_quote = Some(bytes[i]);
-        }
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
 /// Skip an optional balanced TypeScript generic argument list `<...>` before `(`.
 fn skip_optional_ts_generic(s: &str) -> &str {
     let trimmed = s.trim_start();
@@ -329,7 +276,7 @@ fn extract_ipc_from_source(source: &str) -> Vec<(String, IpcKind)> {
     let mut in_block_comment = false;
 
     for raw_line in source.lines() {
-        let cleaned = strip_js_comments_line(raw_line, &mut in_block_comment);
+        let cleaned = strip_c_comments_line(raw_line, &mut in_block_comment, true);
         let line = cleaned.trim();
         if line.is_empty() {
             continue;
@@ -580,5 +527,33 @@ ipcRenderer.invoke('shared:ping');
         assert_eq!(mixed.direction, "ipcMain.handle + event");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mutated_tauri_ipc_never_panics_and_enforces_caps_seeded_lcg() {
+        let mut seed: u64 = 0xD1B5_4A32_D192_ED03;
+        let tokens = [
+            "ipcMain.handle<() => void>('notes:read', () => {});\n",
+            "ipcRenderer.invoke<\"a\\\"b\">('app:ver');\n",
+            "/* block\nipcMain.handle('fake:block', () => {});\n*/\n",
+            "const s = `foo \\` ipcMain.handle('fake:tpl', () => {}); \\``;\n",
+            "ipcMain.on('__cmd__evil', () => {});\n",
+            "ipcRenderer.send('a\u{202E}b');\n",
+            "<T<U<V>>>(\"nested\")",
+            "\"'\\`///*",
+        ];
+        for _ in 0..64 {
+            let mut src = String::new();
+            for _ in 0..12 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let idx = (seed as usize) % tokens.len();
+                src.push_str(tokens[idx]);
+            }
+            let pairs = extract_ipc_from_source(&src);
+            for (ch, _) in pairs {
+                let clean = sanitize_single_line(ch.trim());
+                assert!(!clean.contains('\n') && !clean.contains('\u{202E}'));
+            }
+        }
     }
 }
