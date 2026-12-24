@@ -1056,3 +1056,96 @@ fn v022_mcp_prompts_list_and_get_end_to_end() {
     assert!(lines[1].contains("dry_run: true") && lines[1].contains("dioxus"));
     assert!(lines[2].contains("resume: true") && lines[2].contains("limit") && lines[2].contains("3"));
 }
+
+#[test]
+fn v022_adaptive_ui_tree_hints_and_no_color_e2e() {
+    let dir = temp_root("adaptive_ui");
+    let src_dir = dir.join("src_app");
+    let out_dir = dir.join("out_app");
+    fs::create_dir_all(src_dir.join("pages")).unwrap();
+    fs::write(src_dir.join("index.html"), "<html><body><h1>Home</h1></body></html>").unwrap();
+    fs::write(src_dir.join("pages").join("about.html"), "<main><p>About</p></main>").unwrap();
+
+    // 1. `scan` renders grouped ASCII tree and emits zero ANSI escapes when piped / NO_COLOR=1
+    let scan_out = Command::new(bin())
+        .env("NO_COLOR", "1")
+        .args(["scan", "--source"])
+        .arg(&src_dir)
+        .output()
+        .unwrap();
+    assert_eq!(scan_out.status.code(), Some(0));
+    let scan_stdout = String::from_utf8(scan_out.stdout).unwrap();
+    let scan_stderr = String::from_utf8(scan_out.stderr).unwrap();
+    assert!(scan_stdout.contains("Tree preview:"));
+    assert!(scan_stdout.contains("|-- ") || scan_stdout.contains("`-- "));
+    assert!(!scan_stdout.contains("\x1b["), "piped/NO_COLOR stdout must not contain ANSI escapes");
+    assert!(!scan_stderr.contains("\x1b["), "piped stderr must not emit TTY progress escapes");
+
+    // 2. `port --dry-run` renders grouped Dry-run tree and zero ANSI escapes when piped
+    let dry_out = Command::new(bin())
+        .env("NO_COLOR", "1")
+        .args(["port", "--source"])
+        .arg(&src_dir)
+        .arg("--output")
+        .arg(&out_dir)
+        .args(["--framework", "dioxus", "--dry-run"])
+        .output()
+        .unwrap();
+    assert_eq!(dry_out.status.code(), Some(0));
+    let dry_stdout = String::from_utf8(dry_out.stdout).unwrap();
+    assert!(dry_stdout.contains("Dry-run tree:"));
+    assert!(dry_stdout.contains("src/"));
+    assert!(dry_stdout.contains("[+]"));
+    assert!(!dry_stdout.contains("\x1b["));
+
+    // 3. `--json` outputs stay pure JSON with zero ANSI escapes and silent stderr
+    let json_out = Command::new(bin())
+        .args(["port", "--source"])
+        .arg(&src_dir)
+        .arg("--output")
+        .arg(&out_dir)
+        .args(["--framework", "dioxus", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(json_out.status.code(), Some(0));
+    let json_stdout = String::from_utf8(json_out.stdout).unwrap();
+    assert!(!json_stdout.contains("\x1b["));
+    assert!(rustport::json::parse(json_stdout.trim()).is_ok());
+
+    // 4. Exit-code-2 errors emit actionable `hint:` lines on stderr
+    let overlap_out = Command::new(bin())
+        .args(["port", "--source"])
+        .arg(&src_dir)
+        .arg("--output")
+        .arg(src_dir.join("nested_out"))
+        .args(["--framework", "dioxus", "--dry-run"])
+        .output()
+        .unwrap();
+    assert_eq!(overlap_out.status.code(), Some(2));
+    let overlap_err = String::from_utf8(overlap_out.stderr).unwrap();
+    assert!(overlap_err.contains("safety/error:"));
+    assert!(overlap_err.contains("hint:"));
+    assert!(overlap_err.contains("--output"));
+
+    let unknown_flag = Command::new(bin())
+        .args(["scan", "--bogus-flag"])
+        .output()
+        .unwrap();
+    assert_eq!(unknown_flag.status.code(), Some(2));
+    let unknown_err = String::from_utf8(unknown_flag.stderr).unwrap();
+    assert!(unknown_err.contains("hint:"));
+    assert!(unknown_err.contains("--help"));
+
+    fs::create_dir_all(&out_dir).unwrap();
+    let missing_state = Command::new(bin())
+        .args(["status", "--output"])
+        .arg(&out_dir)
+        .output()
+        .unwrap();
+    assert_eq!(missing_state.status.code(), Some(2));
+    let missing_err = String::from_utf8(missing_state.stderr).unwrap();
+    assert!(missing_err.contains("hint:"));
+    assert!(missing_err.contains("rustport port"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

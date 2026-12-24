@@ -29,6 +29,7 @@ Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 9 commands; exit cod
 | [src/frameworks.rs](src/frameworks.rs) | 325 | `HtmlTarget`, `FrameworkInfo`, `FRAMEWORKS`, human/JSON render, interactive prompt | `json`, `templates` | yes |
 | [src/templates.rs](src/templates.rs) | 322 | `cargo_toml()` and `main_rs()` scaffold templates (escaped `app_title`) | `safety` | yes |
 - `src/update.rs`: Std-only SemVer 2.0.0 comparator, GitHub/crates.io release JSON parser, and `rustport update` / MCP `update` report builder.
+- `src/ui.rs`: Adaptive `std`-only CLI UI/UX helpers (`NO_COLOR`/`IsTerminal` ANSI styling, grouped ASCII tree renderer, actionable exit-2 hints, TTY progress counter).
 | [src/html_parser.rs](src/html_parser.rs) | 350 | Pure-Rust bounded-depth (`MAX_HTML_DEPTH = 64`) HTML tokenizer/parser, zero-alloc lookahead, `Node`, `is_void_tag` | *(leaf)* | yes (incl. seeded-LCG mutation test) |
 | [src/html_convert.rs](src/html_convert.rs) | 1100 | `convert_html`/`convert_nodes` for `dioxus` / `leptos` / `yew`, semantic conditional/list/handler/children/spread/conditional-class rendering, SVG attr mapping, component props, dynamic attrs, sentinel/URL/raw-HTML security guardrails | `frameworks::HtmlTarget`, `html_parser`, `safety` | yes |
 | [src/jsx_convert.rs](src/jsx_convert.rs) | 2248 | JSX/TSX extraction to shared `Node` tree, TS props extraction, semantic `useState`/`useEffect`/`useRef`/`useMemo`/`useCallback`/handler/list/conditional/dynamic-attr/`{children}`/spread/conditional-class mapping, expression placeholders, seeded mutation fuzz test | `frameworks::HtmlTarget`, `html_convert`, `html_parser` | yes |
@@ -74,6 +75,7 @@ First-order only. Check outside referrers before renaming root docs or CLI flags
 - CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)): tests on Linux, Windows, macOS (all `--locked`, least-privilege permissions, SHA-pinned actions); `cargo check --release` on Android arm64 and iOS arm64; CLI smoke test runs `frameworks --json`, `scan --source . --json`, and `port --dry-run --json` on Linux.
 - Known test gap: `src/main.rs` has no inline `#[cfg(test)]` unit tests (covered via `tests/cli_instrumentation.rs`). `src/templates.rs` has inline unit tests; `src/html_parser.rs` has a seeded-LCG mutation robustness test.
 - `src/update.rs`: Std-only SemVer 2.0.0 comparator, GitHub/crates.io release JSON parser, and `rustport update` / MCP `update` report builder.
+- `src/ui.rs`: Adaptive `std`-only CLI UI/UX helpers (`NO_COLOR`/`IsTerminal` ANSI styling, grouped ASCII tree renderer, actionable exit-2 hints, TTY progress counter).
 
 ## Outside Consumers
 

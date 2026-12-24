@@ -224,6 +224,26 @@ impl PortReport {
                 out.push_str(&format!("  ! {f} ({reason})\n"));
             }
         }
+        if self.dry_run {
+            let mut tree_items: Vec<(&str, &str, Option<&str>)> = Vec::new();
+            for f in &self.written_files {
+                tree_items.push((f.as_str(), "+", None));
+            }
+            for f in &self.skipped_files {
+                tree_items.push((f.as_str(), "~", Some("exists")));
+            }
+            for (f, reason) in &self.skipped_with_reason {
+                tree_items.push((f.as_str(), "!", Some(reason.as_str())));
+            }
+            if !tree_items.is_empty() {
+                out.push_str("Dry-run tree:\n");
+                out.push_str(&crate::ui::render_grouped_tree(
+                    &tree_items,
+                    40,
+                    crate::ui::Style::plain(),
+                ));
+            }
+        }
         out
     }
 }

@@ -21,6 +21,7 @@ use rustport::porter::{self, PortOptions};
 use rustport::safety::{ErrorKind, SafetyError, SafetyLimits};
 use rustport::scanner;
 use rustport::sfc_convert::{self, SfcFormat};
+use rustport::ui;
 use rustport::update;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -89,10 +90,9 @@ fn main() -> ExitCode {
         "completions" => cmd_completions(rest),
         "doctor" => cmd_doctor(rest),
         "mcp" => cmd_mcp(rest),
-        other => {
-            eprintln!("error: unknown command '{other}' (try `rustport --help`)");
-            ExitCode::from(2)
-        }
+        other => usage_err(&format!(
+            "unknown command '{other}' (try `rustport --help`)"
+        )),
     }
 }
 
@@ -193,12 +193,19 @@ fn cmd_scan(args: &[String]) -> ExitCode {
     if let Err(e) = limits.validate() {
         return handle_err(&e);
     }
-    match scanner::scan_project_with_config(&source, &limits, &cfg.exclude, &cfg.warnings) {
+    let progress = ui::ProgressCounter::new("scanning", as_json);
+    progress.start(&source.display().to_string());
+    let res = scanner::scan_project_with_config(&source, &limits, &cfg.exclude, &cfg.warnings);
+    progress.finish();
+    match res {
         Ok(scan) => {
             if as_json {
                 write_stdout(&format!("{}\n", scan.to_json()))
             } else {
-                write_stdout(&scan.format_human())
+                write_stdout(&ui::highlight_human_output(
+                    &scan.format_human(),
+                    ui::Style::stdout(),
+                ))
             }
         }
         Err(e) => handle_err(&e),
@@ -465,12 +472,22 @@ fn cmd_port(args: &[String]) -> ExitCode {
         limits,
     };
 
-    match porter::run_port_with_only(&opts, fw, &only) {
+    let progress = ui::ProgressCounter::new(
+        if opts.limits.dry_run { "planning" } else { "porting" },
+        as_json,
+    );
+    progress.start(&opts.source.display().to_string());
+    let res = porter::run_port_with_only(&opts, fw, &only);
+    progress.finish();
+    match res {
         Ok(report) => {
             if as_json {
                 write_stdout(&format!("{}\n", report.to_json()))
             } else {
-                write_stdout(&report.format_human())
+                write_stdout(&ui::highlight_human_output(
+                    &report.format_human(),
+                    ui::Style::stdout(),
+                ))
             }
         }
         Err(e) => handle_err(&e),
@@ -523,7 +540,10 @@ fn cmd_status(args: &[String]) -> ExitCode {
             if as_json {
                 write_stdout(&status.to_json())
             } else {
-                write_stdout(&status.to_human())
+                write_stdout(&ui::highlight_human_output(
+                    &status.to_human(),
+                    ui::Style::stdout(),
+                ))
             }
         }
         Err(e) => handle_err(&e),
@@ -615,7 +635,10 @@ fn cmd_update(args: &[String]) -> ExitCode {
             if as_json {
                 write_stdout(&report.to_json())
             } else {
-                write_stdout(&report.to_human())
+                write_stdout(&ui::highlight_human_output(
+                    &report.to_human(),
+                    ui::Style::stdout(),
+                ))
             }
         }
         Err(e) => handle_err(&e),
@@ -667,18 +690,26 @@ fn cmd_mcp(args: &[String]) -> ExitCode {
 }
 
 fn usage_err(msg: &str) -> ExitCode {
-    eprintln!("error: {msg}");
+    let st = ui::Style::stderr();
+    eprintln!("{} {msg}", st.err("error:"));
+    if let Some(hint) = ui::actionable_hint(msg) {
+        eprintln!("{} {hint}", st.info("hint:"));
+    }
     ExitCode::from(2)
 }
 
 fn handle_err(err: &SafetyError) -> ExitCode {
+    let st = ui::Style::stderr();
     match err.kind {
         ErrorKind::Safety => {
-            eprintln!("safety/error: {}", err.message);
+            eprintln!("{} {}", st.err("safety/error:"), err.message);
+            if let Some(hint) = ui::actionable_hint(&err.message) {
+                eprintln!("{} {hint}", st.info("hint:"));
+            }
             ExitCode::from(2)
         }
         ErrorKind::Runtime => {
-            eprintln!("error: {}", err.message);
+            eprintln!("{} {}", st.err("error:"), err.message);
             ExitCode::from(1)
         }
     }

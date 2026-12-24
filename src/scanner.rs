@@ -129,6 +129,33 @@ impl ProjectScan {
                 out.push_str(&format!("  {ext}: {count}\n"));
             }
         }
+        let mut tree_items: Vec<(&str, &str, Option<&str>)> = Vec::new();
+        for f in &self.html_files {
+            tree_items.push((f.as_str(), "H", Some("html")));
+        }
+        for f in &self.jsx_files {
+            tree_items.push((f.as_str(), "J", Some("jsx")));
+        }
+        for f in &self.sfc_files {
+            tree_items.push((f.as_str(), "S", Some("sfc")));
+        }
+        for f in &self.css_files {
+            tree_items.push((f.as_str(), "C", Some("css")));
+        }
+        for f in &self.asset_files {
+            tree_items.push((f.as_str(), "A", Some("asset")));
+        }
+        for f in &self.code_files {
+            tree_items.push((f.as_str(), "*", Some("code")));
+        }
+        if !tree_items.is_empty() {
+            out.push_str("Tree preview:\n");
+            out.push_str(&crate::ui::render_grouped_tree(
+                &tree_items,
+                24,
+                crate::ui::Style::plain(),
+            ));
+        }
         out
     }
 
