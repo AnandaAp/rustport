@@ -609,7 +609,11 @@ fn validate_config_dir_no_symlink(config_dir: &Path) -> Result<&Path, SafetyErro
             // POSIX returns ENOTDIR (20 on Linux/macOS/Android) when a path segment
             // beneath a regular file is probed. Kept as raw_os_error for MSRV 1.70
             // (ErrorKind::NotADirectory stabilized in Rust 1.83).
-            Err(e) if cfg!(unix) && e.raw_os_error() == Some(20) => {
+            // Windows returns ERROR_DIRECTORY (267) when traversing beneath a file.
+            Err(e)
+                if (cfg!(unix) && e.raw_os_error() == Some(20))
+                    || (cfg!(windows) && e.raw_os_error() == Some(267)) =>
+            {
                 return Err(SafetyError::new(
                     "safety block: config directory ancestor must be a real directory, not a symlink",
                 ));
@@ -851,7 +855,14 @@ fn write_or_plan_file(
     label: &str,
 ) -> Result<&'static str, SafetyError> {
     let exists = match fs::symlink_metadata(dest) {
-        Ok(_) => true,
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || meta.is_dir() {
+                return Err(SafetyError::new(format!(
+                    "safety block: refusing to write setup file '{label}': destination is a symlink or directory"
+                )));
+            }
+            true
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(e) => {
             return Err(SafetyError::runtime(format!(
@@ -903,7 +914,11 @@ pub fn run_setup_with_options(
 
     let scope_root = match override_scope_root {
         Some(p) => p.to_path_buf(),
-        None => resolve_scope_root(scope).unwrap_or_else(|| config_dir.clone()),
+        None => resolve_scope_root(scope).ok_or_else(|| {
+            SafetyError::runtime(
+                "could not resolve a safe scope root directory (check current directory or HOME/USERPROFILE)",
+            )
+        })?,
     };
     if !is_safe_base_dir(&scope_root) {
         return Err(SafetyError::new(
@@ -912,13 +927,19 @@ pub fn run_setup_with_options(
     }
 
     let detected = detect_installed_agents(scope, &scope_root);
-    let root = if components.mcp {
-        if dry_run {
-            validate_config_dir_no_symlink(&config_dir)?;
-            config_dir.clone()
-        } else {
-            ensure_config_dir_no_symlink(&config_dir)?
+    // Pre-validate all target directories before creating or writing any files
+    // so a safety block on a later target never leaves partial setup artifacts.
+    if components.mcp {
+        validate_config_dir_no_symlink(&config_dir)?;
+    }
+    if components.plugin {
+        for target in targets {
+            let skill_dir = scope_root.join(target.skill_rel_dir(scope));
+            validate_config_dir_no_symlink(&skill_dir)?;
         }
+    }
+    let root = if components.mcp && !dry_run {
+        ensure_config_dir_no_symlink(&config_dir)?
     } else {
         config_dir.clone()
     };
@@ -1273,5 +1294,82 @@ mod tests {
         assert!(err.to_string().contains("real directory"), "{err}");
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn write_or_plan_file_rejects_dir_and_prevalidation_prevents_partial_writes() {
+        let base = std::env::temp_dir().join(format!(
+            "rustport_setup_dir_guard_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let cfg = base.join("cfg");
+        let scope_root = base.join("proj");
+        fs::create_dir_all(&cfg).unwrap();
+        fs::create_dir_all(&scope_root).unwrap();
+
+        // 1) Existing directory at snippet destination must be blocked even on --dry-run / --force.
+        let dir_dest = cfg.join("mcp.claude.json");
+        fs::create_dir_all(&dir_dest).unwrap();
+        let err_dry = run_setup_with_options(
+            &[AgentTarget::Claude],
+            SetupScope::Project,
+            SetupComponents {
+                mcp: true,
+                plugin: false,
+            },
+            true,
+            true,
+            Some(&cfg),
+            Some(&scope_root),
+        )
+        .unwrap_err();
+        assert_eq!(err_dry.kind, crate::safety::ErrorKind::Safety);
+        assert!(
+            err_dry.message.contains("symlink or directory"),
+            "{}",
+            err_dry.message
+        );
+        let err_skip = run_setup_with_options(
+            &[AgentTarget::Claude],
+            SetupScope::Project,
+            SetupComponents {
+                mcp: true,
+                plugin: false,
+            },
+            true,
+            false,
+            Some(&cfg),
+            Some(&scope_root),
+        )
+        .unwrap_err();
+        assert_eq!(err_skip.kind, crate::safety::ErrorKind::Safety);
+
+        // 2) Pre-validation: regular file blocking second target (.cursor) prevents
+        //    writing first target (.claude/skills/rustport/SKILL.md).
+        fs::write(scope_root.join(".cursor"), b"not a dir").unwrap();
+        let err_partial = run_setup_with_options(
+            &[AgentTarget::Claude, AgentTarget::Cursor],
+            SetupScope::Project,
+            SetupComponents {
+                mcp: false,
+                plugin: true,
+            },
+            false,
+            false,
+            Some(&cfg),
+            Some(&scope_root),
+        )
+        .unwrap_err();
+        assert_eq!(err_partial.kind, crate::safety::ErrorKind::Safety);
+        assert!(
+            !scope_root.join(".claude/skills/rustport/SKILL.md").exists(),
+            "first target must not be partially written when a later target fails validation"
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

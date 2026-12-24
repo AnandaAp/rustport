@@ -829,12 +829,19 @@ fn maybe_run_bare_first_run_setup() -> Option<ExitCode> {
     if !should {
         return None;
     }
-    Some(run_interactive_setup_flow(
+    let code = run_interactive_setup_flow(
         setup::SetupScope::Project,
         false,
         false,
         Some(&config_dir),
-    ))
+    );
+    if code == ExitCode::SUCCESS {
+        let mut err = io::stderr().lock();
+        let _ = err
+            .write_all(b"Run `rustport --help` to see available commands.\n")
+            .and_then(|_| err.flush());
+    }
+    Some(code)
 }
 
 fn maybe_run_first_run_onboarding(cmd: &str, args: &[String]) {
@@ -978,6 +985,13 @@ fn cmd_setup(args: &[String]) -> ExitCode {
         scope_root.as_deref(),
     ) {
         Ok(report) => {
+            if !dry_run {
+                if let Some(marker_dir) = setup::resolve_config_dir() {
+                    if let Err(e) = setup::mark_onboarding_seen(&marker_dir) {
+                        eprintln!("warning: could not save onboarding marker: {}", e.message);
+                    }
+                }
+            }
             if as_json {
                 write_stdout(&report.to_json())
             } else {

@@ -88,9 +88,13 @@
 //!   `2` = usage or safety violation.
 //! - **Machine-readable output**: `--json` (`schema_version: 1`) on `frameworks`,
 //!   `scan`, `port`, `status`, `update`, `setup`, and `doctor`.
-//! - **First-run onboarding (`setup`)**: prompts once on an interactive TTY to
-//!   write standalone MCP snippets (never modifies existing user agent configs);
-//!   suppressed on non-TTY, `--json`, `--no-prompt`, or `RUSTPORT_NO_ONBOARD=1`.
+//! - **First-run onboarding (`setup`)**: bare `rustport` auto-launches the
+//!   interactive setup wizard on first TTY run, and human subcommands prompt
+//!   once (`[y/N]` on `stderr`); defaults to **project-level** scope (global
+//!   via `-g`/`--global`) with optional `--mcp` snippets and `--plugin`
+//!   (`SKILL.md`) files (never modifies existing user agent configs); suppressed
+//!   on non-TTY, `mcp`, `--json`, `--no-prompt`, `CI=true`, or
+//!   `RUSTPORT_NO_ONBOARD=1`.
 //!
 //! ## Supported Target Frameworks
 //!

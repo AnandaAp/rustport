@@ -1,8 +1,9 @@
 # JSON Schema -> Stable Machine-Readable Output (schema_version 1)
 
 Every JSON object `rustport` emits carries `"schema_version": 1` as its
-first key: `scan --json`, `port --json`, `doctor --json`,
-`frameworks --json`, `setup --json`, `PORTING_MANIFEST.json`, `PORTING_STATE.json`, and MCP
+first key: `scan --json`, `port --json`, `status --json`, `update --json`,
+`doctor --json`, `frameworks --json`, `setup --json`, `setup --list --json`,
+`PORTING_MANIFEST.json`, `PORTING_STATE.json`, and MCP
 `structuredContent` (the parsed form of the same JSON text). Agents can
 pin to this version: within `schema_version: 1`, fields are only added,
 never removed, renamed, or retyped; a breaking change bumps the version.
