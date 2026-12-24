@@ -681,14 +681,18 @@ fn cmd_update(args: &[String]) -> ExitCode {
             if as_json {
                 return write_stdout(&report.to_json());
             }
-            if should_prompt_update(
-                report.update_available,
-                no_prompt,
-                release_json.as_deref(),
-                io::stdin().is_terminal(),
-                io::stdout().is_terminal(),
-                io::stderr().is_terminal(),
-            ) {
+            if report.update_available
+                && !no_prompt
+                && release_json.as_deref() != Some("-")
+                && should_prompt_update(
+                    report.update_available,
+                    no_prompt,
+                    release_json.as_deref(),
+                    io::stdin().is_terminal(),
+                    io::stdout().is_terminal(),
+                    io::stderr().is_terminal(),
+                )
+            {
                 let code = write_stdout(&ui::highlight_human_output(
                     &report.to_human_header(),
                     ui::Style::stdout(),

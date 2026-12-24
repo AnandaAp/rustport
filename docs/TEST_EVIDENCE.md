@@ -267,6 +267,7 @@ built on the `v0.2.3` baseline (`Cargo.toml` remains `0.2.3` until `release/v0.2
 
 - **Test totals (`cargo test --locked`):** **214 passed, 0 failed**
   - `src/lib.rs` unit tests: **168 passed** (adds CLI TTY update confirmation & ANSI/BiDi echo sanitization, multi-line JS/Go backtick lexing in `strip_c_comments_line`, BiDi/C1/zero-width path neutralization, plus seeded-LCG fuzz suites across **9** core surfaces: HTML, JSX, SFC, backend routes, Tauri IPC, glob/exclude ReDoS, `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization)
+  - `src/main.rs` unit tests: **1 passed** (`should_prompt_update_matrix`)
   - `tests/cli_instrumentation.rs`: **23 passed** (adds `v024_alpha01_update_confirm_and_no_prompt_e2e`)
   - `tests/fixture_corpus.rs`: **6 passed** (6 web starter fixtures + `express-api` -> Axum 0.8 + `electron-app` -> Tauri v2 with Rust balanced-syntax guardrail and `read_port_status` verification)
   - `tests/porting_matrix.rs`: **4 passed**

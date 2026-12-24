@@ -788,7 +788,7 @@ mod tests {
         struct FailingReader;
         impl io::Read for FailingReader {
             fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-                Err(io::Error::new(io::ErrorKind::UnexpectedEof, "read io error"))
+                Err(io::Error::new(io::ErrorKind::Other, "read io error"))
             }
         }
         impl BufRead for FailingReader {
