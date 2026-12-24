@@ -354,3 +354,39 @@ and Markdown plan escaping (`src/porter/plan.rs`):
    `src/routes.rs` or `src/commands.rs` alongside preserved `Cargo.toml`/`src/main.rs`,
    and strips control/bidi/line-separator characters plus escapes `\`, `|`, and
    backticks in `PORTING_PLAN.md`.
+
+## `v0.2.4` Security Audit & Hardening (`alpha01`–`rc03`)
+
+Cumulative stabilization, update-confirmation safety, Unicode path filtering,
+and template-literal lexing hardening built on the `v0.2.3` baseline:
+
+1. **Interactive update confirmation & terminal escape hardening (`src/update.rs`, `src/main.rs`):**
+   Separates `ErrorKind::Runtime` (exit `1`) from `ErrorKind::Safety` (exit `2`)
+   on update prompt I/O failures vs. EOF/oversize/invalid responses, adds a
+   symmetric 3-stream TTY guard (`stdin`/`stdout`/`stderr`), guards
+   `--release-json -` against non-TTY hangs, and short-circuits TTY probing
+   lazily via `should_prompt_update<F>`. Expands `sanitize_update_echo` to strip
+   DCS/APC/PM/SOS sequences (terminated by 7-bit `ESC \` or 8-bit C1 `U+009C`
+   ST) and ISO-2022 charset designations (`(`, `)`, `*`, `+`, `-`, `.`, `/`),
+   sanitizes both `current` and `latest` version strings before writing the
+   prompt, and aligns `format_upgrade_instructions` with MCP `update` (local
+   plugin refresh + `rustport --version` verification).
+2. **Unicode BiDi, C1, `Cf` & Default Ignorable path neutralization (`src/paths.rs`):**
+   Extends `is_hidden_or_bidi` to neutralize C0/C1 controls, soft hyphens, BiDi
+   controls, zero-width characters, invisible fillers (`U+115F..=U+1160`,
+   `U+17B4..=U+17B5`, `U+2800`, `U+3164`, `U+FFA0`), remaining Unicode `Cf` /
+   Default Ignorable format controls (`U+0600..=U+0605`, `U+06DD`, `U+070F`,
+   `U+0890..=U+0891`, `U+08E2`, `U+110BD`, `U+110CD`, `U+13430..=U+1343F`,
+   `U+1BCA0..=U+1BCA3`, `U+1D173..=U+1D17A`, `U+FFF0..=U+FFF8`), and the full
+   Plane 14 tag/variation-selector-supplement block (`U+E0000..=U+E0FFF`).
+3. **Multi-line JS/TS template-literal lexing & depth capping (`src/porter/backend_routes.rs`, `src/porter/tauri_ipc.rs`):**
+   Tracks multi-line backtick strings across lines while keeping single-line
+   interpolated literals (e.g., ``app.get(`/users/${id}`, h)``) intact verbatim,
+   truncates unclosed template tails after closing `}` at EOL so embedded fake
+   routes cannot leak, and enforces `MAX_TPL_DEPTH = 256` on `tpl_expr_stack` to
+   prevent unbounded allocation on adversarial nested `${` inputs.
+4. **Expanded mutation fuzzing & fixture corpus (`src/config.rs`, `src/porter/routes.rs`, `src/porter/state.rs`, `src/paths.rs`, `tests/fixture_corpus.rs`):**
+   Extends seeded-LCG fuzz coverage to 9 core surfaces (glob/exclude ReDoS,
+   `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization) and
+   adds `express-api` (Axum 0.8) and `electron-app` (Tauri v2) end-to-end
+   fixtures with balanced-syntax guardrails.
