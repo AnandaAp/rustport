@@ -137,7 +137,7 @@ Safely reads `<output>/PORTING_STATE.json` (read-only, symlink-safe, 16 MiB cap)
 
 ## `update --json`
 
-Std-only, offline-safe version check and SemVer 2.0.0 comparator (`rustport update` / `rustport /update` / MCP `update`). Pass `--latest <VERSION>` or `--release-json <FILE|->` (GitHub Releases or crates.io JSON, max 1 MiB) to compare against the installed version; omit both to receive endpoint metadata (`status: "check_required"`).
+Std-only, offline-safe version check and SemVer 2.0.0 comparator (`rustport update` / `rustport /update` / MCP `update`). Pass `--latest <VERSION>` or `--release-json <FILE|->` (GitHub Releases or crates.io JSON, max 1 MiB) to compare against the installed version; omit both to receive endpoint metadata (`status: "check_required"`). Interactive TTY confirmation when `update_available` is `true` is automatically suppressed on `--json`, non-TTY streams, `--release-json -`, or `--no-prompt`.
 
 ```json
 {

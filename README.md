@@ -270,7 +270,7 @@ Unknown keys warn in scan/port output, malformed config exits `2`, and excluded 
 ```bash
 rustport doctor            # version, framework catalog, live guardrail checks
 rustport doctor --json
-rustport update --json     # offline-safe SemVer check (--latest / --release-json - / /update)
+rustport update --json     # offline-safe SemVer check (--latest / --release-json - / --no-prompt / /update)
 rustport completions bash  # also: zsh, fish, powershell
 ```
 

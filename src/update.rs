@@ -588,25 +588,27 @@ fn run_confirm_update_io<R: BufRead, W: Write>(
     writer: &mut W,
     current: &str,
     latest: &str,
-) -> Result<bool, String> {
+) -> Result<bool, SafetyError> {
     write!(
         writer,
         "Update rustport from v{current} to v{latest}? [y/N]: "
     )
-    .map_err(|e| format!("failed to write confirmation prompt: {e}"))?;
-    writer.flush().map_err(|e| e.to_string())?;
+    .map_err(|e| SafetyError::runtime(format!("failed to write confirmation prompt: {e}")))?;
+    writer
+        .flush()
+        .map_err(|e| SafetyError::runtime(format!("failed to flush confirmation prompt: {e}")))?;
     let mut buf = Vec::new();
     let n = io::Read::take(reader, MAX_UPDATE_PROMPT_BYTES as u64 + 1)
         .read_until(b'\n', &mut buf)
-        .map_err(|e| format!("failed to read confirmation: {e}"))?;
+        .map_err(|e| SafetyError::runtime(format!("failed to read confirmation: {e}")))?;
     if n == 0 {
         let _ = writeln!(writer);
-        return Err("unexpected EOF on stdin".to_string());
+        return Err(SafetyError::new("unexpected EOF on stdin"));
     }
     if buf.len() > MAX_UPDATE_PROMPT_BYTES {
-        return Err(format!(
+        return Err(SafetyError::new(format!(
             "input line exceeds {MAX_UPDATE_PROMPT_BYTES}-byte limit"
-        ));
+        )));
     }
     let trimmed = String::from_utf8_lossy(&buf).trim().to_ascii_lowercase();
     match trimmed.as_str() {
@@ -614,17 +616,21 @@ fn run_confirm_update_io<R: BufRead, W: Write>(
         "y" | "yes" => Ok(true),
         other => {
             let safe = sanitize_update_echo(other);
-            Err(format!("invalid yes/no response: '{safe}' (expected y or n)"))
+            Err(SafetyError::new(format!(
+                "invalid yes/no response: '{safe}' (expected y or n)"
+            )))
         }
     }
 }
 
 /// Prompt the user on an interactive TTY to confirm whether to upgrade `rustport`.
 /// Prompts are written to `stderr`; defaults to `false` on empty Enter.
-/// Strictly fails fast on non-TTY stdin (agent-safety: never hangs).
-pub fn prompt_confirm_update(current: &str, latest: &str) -> Result<bool, String> {
-    if !io::stdin().is_terminal() {
-        return Err("non-interactive stdin detected: cannot prompt for update confirmation".to_string());
+/// Strictly fails fast when stdin, stdout, or stderr is not a TTY (agent-safety: never hangs).
+pub fn prompt_confirm_update(current: &str, latest: &str) -> Result<bool, SafetyError> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() || !io::stderr().is_terminal() {
+        return Err(SafetyError::new(
+            "non-interactive terminal detected: cannot prompt for update confirmation",
+        ));
     }
     let stdin = io::stdin();
     let mut reader = stdin.lock();
@@ -736,22 +742,40 @@ mod tests {
         let exact = vec![b'x'; MAX_UPDATE_PROMPT_BYTES];
         let mut r_exact = io::Cursor::new(exact);
         let err_exact = run_confirm_update_io(&mut r_exact, &mut out, "0.2.2", "0.2.3").unwrap_err();
-        assert!(err_exact.contains("invalid yes/no response"), "{err_exact}");
+        assert_eq!(err_exact.kind, crate::safety::ErrorKind::Safety);
+        assert!(err_exact.to_string().contains("invalid yes/no response"), "{err_exact}");
 
-        // MAX_UPDATE_PROMPT_BYTES + 1 triggers the explicit byte-limit error.
+        // MAX_UPDATE_PROMPT_BYTES + 1 triggers the explicit byte-limit error (exit 2).
         let big = vec![b'y'; MAX_UPDATE_PROMPT_BYTES + 1];
         let mut r_big = io::Cursor::new(big);
         let err_big = run_confirm_update_io(&mut r_big, &mut out, "0.2.2", "0.2.3").unwrap_err();
-        assert!(err_big.contains("exceeds"), "{err_big}");
+        assert_eq!(err_big.kind, crate::safety::ErrorKind::Safety);
+        assert!(err_big.to_string().contains("exceeds"), "{err_big}");
+
+        // Writer I/O failure maps to runtime exit code 1 (not safety/usage exit 2).
+        struct FailingWriter;
+        impl Write for FailingWriter {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut r_ok = io::Cursor::new(&b"y\n"[..]);
+        let err_io = run_confirm_update_io(&mut r_ok, &mut FailingWriter, "0.2.2", "0.2.3").unwrap_err();
+        assert_eq!(err_io.kind, crate::safety::ErrorKind::Runtime);
 
         let hostile = b"\x1b[31m\x1b]52;c;bad\x07\xE2\x80\xAEwat\n";
         let mut r_bad = io::Cursor::new(&hostile[..]);
         let err = run_confirm_update_io(&mut r_bad, &mut out, "0.2.2", "0.2.3").unwrap_err();
-        assert!(!err.contains('\x1b'), "{err}");
-        assert!(!err.contains("[31m"), "{err}");
-        assert!(!err.contains("52;c;bad"), "{err}");
-        assert!(!err.contains('\u{202E}'), "{err}");
-        assert!(err.contains("'wat'"), "{err}");
+        let err_s = err.to_string();
+        assert_eq!(err.kind, crate::safety::ErrorKind::Safety);
+        assert!(!err_s.contains('\x1b'), "{err_s}");
+        assert!(!err_s.contains("[31m"), "{err_s}");
+        assert!(!err_s.contains("52;c;bad"), "{err_s}");
+        assert!(!err_s.contains('\u{202E}'), "{err_s}");
+        assert!(err_s.contains("'wat'"), "{err_s}");
 
         let report = build_update_report(Some("9.9.9"), None).unwrap();
         let instr = report.format_upgrade_instructions();

@@ -683,6 +683,7 @@ fn cmd_update(args: &[String]) -> ExitCode {
             }
             if report.update_available
                 && !no_prompt
+                && release_json.as_deref() != Some("-")
                 && io::stdin().is_terminal()
                 && io::stdout().is_terminal()
                 && io::stderr().is_terminal()
@@ -704,7 +705,7 @@ fn cmd_update(args: &[String]) -> ExitCode {
                         "Update skipped (staying on v{}).\n",
                         report.current_version
                     )),
-                    Err(msg) => usage_err(&msg),
+                    Err(e) => handle_err(&e),
                 };
             }
             write_stdout(&ui::highlight_human_output(

@@ -259,7 +259,7 @@ framework examples with visual previews, and `beta02` adversarial hardening):
 - **Rustdoc:** `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked` -> **0 warnings**.
 - **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (`version=0.2.3, 11 manifests, 27 modules, 8 frameworks`).
 - **Security & hygiene invariants:** 0 UTF-8 BOMs in `src/`, 0 `unsafe` blocks, 0 `std::process::Command` in `src/`, and 0 external crates in `Cargo.lock`.
-## v0.2.4 Stabilization Verification (v0.2.4-beta01)
+## v0.2.4 Stabilization Verification (v0.2.4-beta02)
 
 Stabilization, update confirmation UX, and adversarial regression/fuzz expansion
 built on the `v0.2.3` baseline (`Cargo.toml` remains `0.2.3` until `release/v0.2.4`):
@@ -273,4 +273,5 @@ built on the `v0.2.3` baseline (`Cargo.toml` remains `0.2.3` until `release/v0.2
 - **Lint & MSRV (`1.70`):** `cargo clippy --all-targets --locked -- -D warnings` -> **0 warnings, 0 errors**.
 - **Rustdoc:** `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked` -> **0 warnings**.
 - **Manifest & doc sync:** `python _tools/sync_check.py` -> **OK** (`version=0.2.3, 11 manifests, 27 modules, 8 frameworks`).
+- **Crate packaging (`cargo publish --dry-run --locked`):** passed (**101 files, 252.4 KiB compressed**; includes the 6 new `express-api` & `electron-app` fixture files).
 - **Security & hygiene invariants:** 0 UTF-8 BOMs, 0 `unsafe` blocks, 0 `std::process::Command` in `src/`, and 0 external crates in `Cargo.lock`.

@@ -656,7 +656,7 @@ fn tools_list() -> Value {
         ),
         tool(
             "update",
-            "Check rustport version status (std-only, offline-safe). Pass latest_version or release_json (from GitHub Releases or crates.io API) to compare against the installed version, or call with {} for release API URLs and upgrade commands. When update_available is true, ask the user to confirm (Yes / No) before running any upgrade command.",
+            "Check rustport version status (std-only, offline-safe). Pass latest_version or release_json (from GitHub Releases or crates.io API) to compare against the installed version, or call with {} for release API URLs and upgrade commands. When update_available is true, ask the user to confirm (Yes / No) before running `cargo install rustport --locked --force` (or prebuilt download + SHA256SUMS.txt verification), refreshing local plugin files if installed, and verifying `rustport --version`.",
             schema(
                 vec![
                     ("latest_version", "string", "Optional latest SemVer string to compare against the installed version (e.g. '0.2.2' or 'v0.2.2')"),
