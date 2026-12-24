@@ -517,6 +517,8 @@ pub(crate) fn strip_line_comment(line: &str) -> &str {
 /// backtick strings (`in_backtick`) across lines. Set `backtick_escapes = true`
 /// for JS/TS template literals (where `` \` `` is escaped and `${...}` interpolations
 /// resume code scanning via `tpl_expr_stack`) and `false` for Go raw strings.
+const MAX_TPL_DEPTH: usize = 256;
+
 pub(crate) fn strip_c_comments_line(
     line: &str,
     in_block_comment: &mut bool,
@@ -549,7 +551,9 @@ pub(crate) fn strip_c_comments_line(
             } else if ch == '\\' && backtick_escapes {
                 escaped = true;
             } else if backtick_escapes && ch == '$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
-                tpl_expr_stack.push(0);
+                if tpl_expr_stack.len() < MAX_TPL_DEPTH {
+                    tpl_expr_stack.push(0);
+                }
                 *in_backtick = false;
                 out.push(' ');
                 i += 2;
@@ -577,7 +581,9 @@ pub(crate) fn strip_c_comments_line(
             {
                 backtick_start_out_len = None;
                 out.push_str("${");
-                tpl_expr_stack.push(0);
+                if tpl_expr_stack.len() < MAX_TPL_DEPTH {
+                    tpl_expr_stack.push(0);
+                }
                 in_quote = None;
                 i += 2;
                 continue;
@@ -615,8 +621,8 @@ pub(crate) fn strip_c_comments_line(
                     if *top == 0 {
                         tpl_expr_stack.pop();
                         in_quote = Some(b'`');
-                        backtick_start_out_len = None;
                         out.push('}');
+                        backtick_start_out_len = Some(out.len());
                         i += 1;
                         continue;
                     }
@@ -1610,6 +1616,24 @@ mod tests {
         );
         assert_eq!(kept.trim_end(), "app.get(`/users/${id}`, h);");
         assert!(!bc && !bt && tpl_stack.is_empty());
+
+        // Unclosed template tail after `}` on a subsequent line must be truncated at EOL.
+        let ml_tail = "const s = `outer ${
+  x
+} app.get('/fake-tail', h)
+more`; app.get('/real-after-tail', h);
+";
+        let tail_routes = extract_express_routes(ml_tail);
+        assert_eq!(tail_routes.len(), 1, "{tail_routes:?}");
+        assert_eq!(tail_routes[0].raw_path, "/real-after-tail");
+
+        // Deeply nested `${` must respect MAX_TPL_DEPTH without unbounded stack growth.
+        let deep = format!("const s = {}", "`${".repeat(MAX_TPL_DEPTH + 40));
+        let mut bc_d = false;
+        let mut bt_d = false;
+        let mut stack_d = Vec::new();
+        let _ = strip_c_comments_line(&deep, &mut bc_d, &mut bt_d, &mut stack_d, true);
+        assert!(stack_d.len() <= MAX_TPL_DEPTH, "stack len {}", stack_d.len());
 
         // Multi-line Go raw string: opening-line fake route ignored, and `\`` closes raw string (Go has no escapes in backticks).
         let ml_go = "const sql = `r.GET(\"/fake-go-open\", h)\n/* comment\nr.GET(\"/fake-raw\", h)\n\\`\nr.GET(\"/real-after-raw\", h)\n";

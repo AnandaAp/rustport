@@ -515,6 +515,8 @@ impl UpdateReport {
             "  - Download prebuilt binary + SHA256SUMS.txt from {}\n",
             self.release_url
         ));
+        out.push_str("  - Refresh local plugin files if installed\n");
+        out.push_str("  - Verify installed version with: rustport --version\n");
         out.push_str(
             "  (rustport is std-only and never spawns subprocesses automatically.)\n",
         );
@@ -555,6 +557,21 @@ fn sanitize_update_echo(raw: &str) -> String {
                     }
                     continue;
                 }
+                Some('P' | '_' | '^' | 'X') => {
+                    chars.next();
+                    while let Some(ch) = chars.next() {
+                        if ch == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Some('(' | ')' | '*' | '+') => {
+                    chars.next();
+                    let _ = chars.next();
+                    continue;
+                }
                 _ => continue,
             }
         }
@@ -589,9 +606,10 @@ fn run_confirm_update_io<R: BufRead, W: Write>(
     current: &str,
     latest: &str,
 ) -> Result<bool, SafetyError> {
+    let safe_latest = sanitize_update_echo(latest);
     write!(
         writer,
-        "Update rustport from v{current} to v{latest}? [y/N]: "
+        "Update rustport from v{current} to v{safe_latest}? [y/N]: "
     )
     .map_err(|e| SafetyError::runtime(format!("failed to write confirmation prompt: {e}")))?;
     writer
@@ -812,9 +830,24 @@ mod tests {
         assert!(!err_s.contains('\u{202E}'), "{err_s}");
         assert!(err_s.contains("'wat'"), "{err_s}");
 
+        // DCS, APC, PM, SOS, and charset designations must be stripped without leaking payloads.
+        let esc_extra = "\x1bP1$qbad\x1b\\\x1b_apc\x1b\\\x1b^pm\x1b\\\x1bXsos\x1b\\\x1b(Bok";
+        assert_eq!(sanitize_update_echo(esc_extra), "ok");
+
+        // Defense-in-depth: latest version passed into prompt stderr is sanitized.
+        let mut s_out = Vec::new();
+        let mut r_s = io::Cursor::new(&b"n\n"[..]);
+        assert!(!run_confirm_update_io(&mut r_s, &mut s_out, "0.2.3", "\x1b[31m0.2.4\u{202E}").unwrap());
+        let s_text = String::from_utf8(s_out).unwrap();
+        assert!(!s_text.contains('\x1b'), "{s_text:?}");
+        assert!(!s_text.contains('\u{202E}'), "{s_text:?}");
+        assert!(s_text.contains("to v0.2.4? [y/N]: "), "{s_text:?}");
+
         let report = build_update_report(Some("9.9.9"), None).unwrap();
         let instr = report.format_upgrade_instructions();
         assert!(instr.contains("cargo install rustport --locked --force"));
         assert!(instr.contains("SHA256SUMS.txt"));
+        assert!(instr.contains("Refresh local plugin files if installed"));
+        assert!(instr.contains("rustport --version"));
     }
 }
