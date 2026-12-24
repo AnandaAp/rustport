@@ -278,3 +278,21 @@ built on the `v0.2.3` baseline (`Cargo.toml` and all 11 manifests bumped to `0.2
 - **Crate packaging (`cargo publish --dry-run --locked`):** passed (**101 files, 1.1 MiB (255.0 KiB compressed)**; includes the 6 new `express-api` & `electron-app` fixture files).
 - **RC hardening (`rc01`–`rc03`):** `U+2800` + remaining Unicode `Cf` / Default Ignorable & Plane 14 (`U+E0000..=U+E0FFF`) path neutralization; lazy `should_prompt_update<F>` TTY probe; JS/TS template-literal `${...}` depth tracking (`MAX_TPL_DEPTH = 256`), single-line literal preservation, and unclosed tail truncation; DCS/APC/PM/SOS (7-bit & C1 ST) and charset-designation escape stripping with symmetric `current`/`latest` prompt sanitization; CLI/MCP upgrade instruction parity (`format_upgrade_instructions`).
 - **Security & hygiene invariants:** 0 UTF-8 BOMs, 0 `unsafe` blocks, 0 `std::process::Command` in `src/`, and 0 external crates in `Cargo.lock`.
+
+## v0.2.5 Pre-Release Verification (v0.2.5-beta02)
+
+First-run interactive TTY onboarding, `rustport setup` command, shared terminal
+echo sanitization, full docs/schema/manifest parity, and E2E symlink/env-guard
+coverage on the `0.2.4` baseline (version bump reserved for `release/v0.2.5`):
+
+- **Test totals (`cargo test --locked`):** **222 passed, 0 failed**
+  - `src/lib.rs` unit tests: **174 passed** (adds `src/setup.rs` onboarding matrix, bounded prompt & DCS/BiDi sanitization, dry-run/skip/force/marker idempotency, mixed-case `AgentTarget::parse`, `is_safe_base_dir` edges, `ensure_config_dir_no_symlink` non-dir ancestor / POSIX `ENOTDIR` check, and `src/update.rs` casing-preservation assertion)
+  - `src/main.rs` unit tests: **1 passed** (`should_prompt_update_matrix`)
+  - `tests/cli_instrumentation.rs`: **24 passed** (adds `v025_alpha01_setup_dry_run_json_and_non_tty_no_hang`, `setup --help`, and `setup --json` key-order snapshot in `json_schema_key_sets_are_stable`)
+  - `tests/fixture_corpus.rs`: **6 passed**
+  - `tests/porting_matrix.rs`: **4 passed**
+  - `tests/real_world_cases.rs`: **13 passed** (adds `v025_beta01_setup_onboarding_and_env_guard_e2e`)
+- **Lint & MSRV (`1.70`):** `cargo clippy --all-targets --locked -- -D warnings` -> **0 warnings, 0 errors**.
+- **Rustdoc:** `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked` -> **0 warnings**.
+- **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (`version=0.2.4, 11 manifests, 28 modules, 8 frameworks`).
+- **Security & hygiene invariants (`src_rs_files=28`):** **0** UTF-8 BOMs, **0** `unsafe` blocks/items, **0** `std::process::Command` in `src/`, and `Cargo.lock` contains only `['rustport']`.
