@@ -1183,3 +1183,115 @@ fn axum_port_without_routes_keeps_default_root_main_rs() {
     assert!(main_rs.contains("Router::new().route(\"/\", get(root))"), "{main_rs}");
     let _ = fs::remove_dir_all(&base);
 }
+
+
+#[test]
+fn axum_port_respects_only_filter() {
+    let base = test_dir("axum_only_filter");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("allowed.js"), "app.get('/allowed', h);\n").unwrap();
+    fs::write(src.join("ignored.js"), "app.get('/ignored', h);\n").unwrap();
+
+    let fw = frameworks::find("axum").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    let report = run_port_with_only(&opts, fw, &["allowed.js".to_string()]).unwrap();
+    assert!(report.written_files.iter().any(|f| f == "src/routes.rs"));
+    let routes_rs = fs::read_to_string(out.join("src/routes.rs")).unwrap();
+    assert!(routes_rs.contains("/allowed"), "{routes_rs}");
+    assert!(!routes_rs.contains("/ignored"), "{routes_rs}");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn tauri_port_extracts_electron_ipc_into_commands_and_plan() {
+    let base = test_dir("tauri_electron_ipc");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(src.join("electron")).unwrap();
+    fs::write(
+        src.join("electron/main.ts"),
+        "const { ipcMain } = require('electron');\n\
+         ipcMain.handle('notes:save', async (_e, note) => save(note));\n\
+         ipcMain.on('window:close', () => win.close());\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("preload.ts"),
+        "const { ipcRenderer } = require('electron');\n\
+         export const saveNote = (n: unknown) => ipcRenderer.invoke('notes:save', n);\n",
+    )
+    .unwrap();
+
+    let fw = frameworks::find("tauri").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert!(
+        report.written_files.iter().any(|f| f == "src/commands.rs"),
+        "{:?}",
+        report.written_files
+    );
+
+    let cmds_rs = fs::read_to_string(out.join("src/commands.rs")).unwrap();
+    assert!(cmds_rs.contains("#[tauri::command]"), "{cmds_rs}");
+    assert!(cmds_rs.contains("pub async fn notes_save("), "{cmds_rs}");
+    assert!(cmds_rs.contains("pub async fn window_close("), "{cmds_rs}");
+    assert!(cmds_rs.contains("tauri::generate_handler!["), "{cmds_rs}");
+
+    let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
+    assert!(main_rs.contains("pub mod commands;"), "{main_rs}");
+    assert!(main_rs.contains(".invoke_handler(commands::invoke_handler())"), "{main_rs}");
+
+    let plan_md = fs::read_to_string(out.join("PORTING_PLAN.md")).unwrap();
+    assert!(plan_md.contains("## Tauri IPC Commands"), "{plan_md}");
+    assert!(plan_md.contains("`notes:save`"), "{plan_md}");
+    assert!(plan_md.contains("handle + invoke"), "{plan_md}");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn tauri_port_without_ipc_keeps_default_greet_main_rs() {
+    let base = test_dir("tauri_no_ipc");
+    let src = base.join("src");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("utils.ts"), "export const double = (x: number) => x * 2;\n").unwrap();
+
+    let fw = frameworks::find("tauri").unwrap();
+    let opts = PortOptions {
+        source: src,
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+        limits: SafetyLimits::default(),
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert!(!report.written_files.iter().any(|f| f == "src/commands.rs"));
+    let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
+    assert!(!main_rs.contains("pub mod commands;"), "{main_rs}");
+    assert!(main_rs.contains("fn greet(name: &str)"), "{main_rs}");
+    let _ = fs::remove_dir_all(&base);
+}

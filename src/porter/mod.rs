@@ -6,6 +6,7 @@ mod manifest;
 mod plan;
 mod routes;
 mod state;
+mod tauri_ipc;
 #[cfg(test)]
 mod tests;
 
@@ -819,7 +820,12 @@ pub fn run_port_with_only(
 
     let page_routes = routes::extract_page_routes(&scan, &module_sources);
     let backend_routes = if fw.id == "axum" {
-        backend_routes::extract_backend_routes(&scan, opts.limits.max_bytes)
+        let remaining = opts.limits.max_bytes.saturating_sub(byte_budget_used);
+        let (extracted, used) = backend_routes::extract_backend_routes(&scan, remaining, |rel| {
+            matches_only_filter(rel, &only_patterns)
+        });
+        byte_budget_used = byte_budget_used.saturating_add(used);
+        extracted
     } else {
         Vec::new()
     };
@@ -838,12 +844,40 @@ pub fn run_port_with_only(
         )?;
     }
 
+    let tauri_commands = if fw.id == "tauri" {
+        let remaining = opts.limits.max_bytes.saturating_sub(byte_budget_used);
+        let (extracted, _used) =
+            tauri_ipc::extract_tauri_ipc_commands(&scan, remaining, |rel| {
+                matches_only_filter(rel, &only_patterns)
+            });
+        extracted
+    } else {
+        Vec::new()
+    };
+    let tauri_ipc_stub = if fw.id == "tauri" {
+        tauri_ipc::render_tauri_ipc_stub(&tauri_commands)
+    } else {
+        None
+    };
+    if let Some(ref stub) = tauri_ipc_stub {
+        write_guarded(
+            &out_root,
+            Path::new("src/commands.rs"),
+            stub.as_bytes(),
+            &opts.limits,
+            &mut report,
+        )?;
+    }
+
     let mut main_mod_list = Vec::new();
     if !all_mods.is_empty() {
         main_mod_list.push("converted".to_string());
     }
     if router_stub.is_some() {
         main_mod_list.push("routes".to_string());
+    }
+    if tauri_ipc_stub.is_some() {
+        main_mod_list.push("commands".to_string());
     }
     let wired_styles = select_wired_stylesheets(&styles);
     write_guarded(
@@ -904,6 +938,7 @@ pub fn run_port_with_only(
         &styles,
         &page_routes,
         &backend_routes,
+        &tauri_commands,
         &report,
     );
     write_guarded(

@@ -3,8 +3,9 @@
 use crate::frameworks::FrameworkInfo;
 use crate::scanner::ProjectScan;
 
-use super::backend_routes::BackendRoute;
+use super::backend_routes::{is_bidi_or_invisible, BackendRoute};
 use super::routes::PageRoute;
+use super::tauri_ipc::TauriIpcCommand;
 use super::{PortReport, StyleMapping};
 
 #[allow(clippy::too_many_arguments)]
@@ -16,6 +17,7 @@ pub(super) fn build_porting_plan(
     styles: &[StyleMapping],
     routes: &[PageRoute],
     backend_routes: &[BackendRoute],
+    tauri_commands: &[TauriIpcCommand],
     report: &PortReport,
 ) -> String {
     let mut md = String::new();
@@ -97,6 +99,23 @@ pub(super) fn build_porting_plan(
         }
     }
 
+    if !tauri_commands.is_empty() {
+        md.push_str("\n## Tauri IPC Commands\n");
+        md.push_str("Detected Electron IPC channels (starter `#[tauri::command]` stubs generated at `src/commands.rs`):\n\n");
+        md.push_str("| Electron Channel | Tauri Command | Direction | Source Files |\n");
+        md.push_str("| --- | --- | --- | --- |\n");
+        for cmd in tauri_commands {
+            let sources = cmd.source_files.join(", ");
+            md.push_str(&format!(
+                "| `{}` | `{}` | {} | `{}` |\n",
+                escape_md_cell(&cmd.channel),
+                escape_md_cell(&cmd.command_name),
+                cmd.direction,
+                escape_md_cell(&sources)
+            ));
+        }
+    }
+
     if !styles.is_empty() {
         md.push_str("\n## Styles\n");
         md.push_str("Copied stylesheets and the converted modules whose source markup references classes (same directory tree heuristic):\n");
@@ -166,11 +185,35 @@ pub(super) fn build_porting_plan(
 }
 
 fn escape_md_inline(s: &str) -> String {
-    s.replace('`', "'").replace(['\r', '\n'], " ")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if is_bidi_or_invisible(c) {
+            continue;
+        }
+        match c {
+            '`' => out.push('\''),
+            '\r' | '\n' | '\u{2028}' | '\u{2029}' => out.push(' '),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn escape_md_cell(s: &str) -> String {
-    escape_md_inline(s).replace('|', "\\|")
+    let inline = escape_md_inline(s);
+    let mut out = String::with_capacity(inline.len());
+    for c in inline.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '|' => out.push_str("\\|"),
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -179,7 +222,10 @@ mod tests {
 
     #[test]
     fn escapes_markdown_inline_and_table_cells() {
-        assert_eq!(escape_md_inline("a`b\r\nc"), "a'b  c");
-        assert_eq!(escape_md_cell("a|b`c\nd"), "a\\|b'c d");
+        assert_eq!(escape_md_inline("a`b\r\nc\u{202E}d"), "a'b  cd");
+        assert_eq!(
+            escape_md_cell("a\\|b`c\n<script>&"),
+            "a\\\\\\|b'c &lt;script&gt;&amp;"
+        );
     }
 }

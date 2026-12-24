@@ -324,8 +324,23 @@ fn main() -> Result<(), slint::PlatformError> {{
 }}
 "#
         ),
-        "tauri" => format!(
-            r#"#[tauri::command]
+        "tauri" => {
+            if converted_mods.iter().any(|m| m == "commands") {
+                format!(
+                    r#"pub mod commands;
+
+// Ported with rustport ({safe_title}).
+fn main() {{
+    tauri::Builder::default()
+        .invoke_handler(commands::invoke_handler())
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}}
+"#
+                )
+            } else {
+                format!(
+                    r#"#[tauri::command]
 fn greet(name: &str) -> String {{
     format!("Hello, {{name}}! Ported with rustport ({safe_fmt_title}).")
 }}
@@ -337,7 +352,9 @@ fn main() {{
         .expect("error while running tauri application");
 }}
 "#
-        ),
+                )
+            }
+        }
         "axum" => {
             if converted_mods.iter().any(|m| m == "routes") {
                 format!(
