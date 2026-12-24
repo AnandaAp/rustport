@@ -7,5 +7,5 @@ A minimal Electron HTML desktop source ported to an **iced 0.13** native scaffol
 ```bash
 rustport port --source examples/ported-iced-app/source \
   --output examples/ported-iced-app/ported \
-  --framework iced --copy-assets --no-config --json
+  --framework iced --no-config --json
 ```

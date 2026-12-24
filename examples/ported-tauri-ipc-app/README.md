@@ -7,7 +7,7 @@ An Electron TypeScript `ipcMain` / `ipcRenderer` project ported to a **Tauri v2*
 ```bash
 rustport port --source examples/ported-tauri-ipc-app/source \
   --output examples/ported-tauri-ipc-app/ported \
-  --framework tauri --copy-assets --no-config --json
+  --framework tauri --no-config --json
 ```
 
 Extracts `notes:read` (`handle + invoke`), `window:minimize` (`on + send (event)`), and `app:getVersion` (`ipcRenderer.invoke`) into `ported/src/commands.rs` (`#[tauri::command]` + `invoke_handler`) and `ported/PORTING_PLAN.md`.

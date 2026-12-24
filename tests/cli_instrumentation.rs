@@ -1214,8 +1214,27 @@ app.all('/legacy/*', h3);
     // `post` is chained on `get(...).post(...)`, so it must not be imported as a free fn.
     assert!(!axum_routes.contains("routing::{any, get, post}"), "{axum_routes}");
     assert!(axum_routes.contains("routing::{any, get}"), "{axum_routes}");
+    assert!(axum_routes.contains(".post(post_items_id)"), "{axum_routes}");
+    assert!(axum_out.join("PORTING_MANIFEST.json").is_file());
+    assert!(axum_out.join("PORTING_STATE.json").is_file());
     let axum_plan = fs::read_to_string(axum_out.join("PORTING_PLAN.md")).unwrap();
     assert!(axum_plan.contains("## Backend Routes"), "{axum_plan}");
+
+    // Axum --only scoping: keep only routes from matched source file
+    fs::write(axum_src.join("src/admin.js"), "app.delete('/admin/reset', h4);\n").unwrap();
+    let axum_scoped_out = dir.join("axum_scoped_out");
+    let axum_scoped_run = Command::new(bin())
+        .args(["port", "--source"])
+        .arg(&axum_src)
+        .arg("--output")
+        .arg(&axum_scoped_out)
+        .args(["--framework", "axum", "--only", "src/server.js", "--no-config"])
+        .output()
+        .unwrap();
+    assert_eq!(axum_scoped_run.status.code(), Some(0));
+    let axum_scoped_routes = fs::read_to_string(axum_scoped_out.join("src/routes.rs")).unwrap();
+    assert!(axum_scoped_routes.contains("/items/{id}"), "{axum_scoped_routes}");
+    assert!(!axum_scoped_routes.contains("/admin/reset"), "{axum_scoped_routes}");
 
     // 3. Electron -> Tauri v2 IPC extraction E2E via CLI
     let tauri_src = dir.join("tauri_src");
@@ -1245,8 +1264,36 @@ ipcMain.handle('__cmd__notes_read', () => {});
     let tauri_cmds = fs::read_to_string(tauri_out.join("src/commands.rs")).unwrap();
     assert!(tauri_cmds.contains("pub async fn notes_read("), "{tauri_cmds}");
     assert!(!tauri_cmds.contains("pub async fn __cmd__notes_read("), "{tauri_cmds}");
+    let handler_idx = tauri_cmds
+        .find("generate_handler![")
+        .expect("generate_handler! macro");
+    let handler_slice = &tauri_cmds[handler_idx..];
+    assert!(handler_slice.contains("notes_read"), "{handler_slice}");
+    assert!(!handler_slice.contains("__cmd__notes_read"), "{handler_slice}");
+    assert!(tauri_out.join("PORTING_MANIFEST.json").is_file());
+    assert!(tauri_out.join("PORTING_STATE.json").is_file());
     let tauri_plan = fs::read_to_string(tauri_out.join("PORTING_PLAN.md")).unwrap();
     assert!(tauri_plan.contains("## Tauri IPC Commands"), "{tauri_plan}");
+
+    // Tauri --only scoping: keep only channels from matched file
+    fs::write(
+        tauri_src.join("src/extra.ts"),
+        "ipcMain.handle('secret:wipe', () => {});\n",
+    )
+    .unwrap();
+    let tauri_scoped_out = dir.join("tauri_scoped_out");
+    let tauri_scoped_run = Command::new(bin())
+        .args(["port", "--source"])
+        .arg(&tauri_src)
+        .arg("--output")
+        .arg(&tauri_scoped_out)
+        .args(["--framework", "tauri", "--only", "src/main.ts", "--no-config"])
+        .output()
+        .unwrap();
+    assert_eq!(tauri_scoped_run.status.code(), Some(0));
+    let tauri_scoped_cmds = fs::read_to_string(tauri_scoped_out.join("src/commands.rs")).unwrap();
+    assert!(tauri_scoped_cmds.contains("pub async fn notes_read("), "{tauri_scoped_cmds}");
+    assert!(!tauri_scoped_cmds.contains("secret_wipe"), "{tauri_scoped_cmds}");
 
     // 4. Leptos file-based routing syncs leptos_router into Cargo.toml + clean backticks in plan
     let svelte_src = dir.join("svelte_src");
@@ -1273,6 +1320,39 @@ ipcMain.handle('__cmd__notes_read', () => {});
     let leptos_plan = fs::read_to_string(svelte_out.join("PORTING_PLAN.md")).unwrap();
     assert!(leptos_plan.contains("`src/converted/page.rs`"), "{leptos_plan}");
     assert!(!leptos_plan.contains("'src/converted/page.rs'"), "{leptos_plan}");
+
+    // 5. Dioxus and Yew file-based routing also sync router dependencies into Cargo.toml
+    let dioxus_out = dir.join("dioxus_route_out");
+    let dioxus_run = Command::new(bin())
+        .args(["port", "--source"])
+        .arg(&svelte_src)
+        .arg("--output")
+        .arg(&dioxus_out)
+        .args(["--framework", "dioxus", "--no-config"])
+        .output()
+        .unwrap();
+    assert_eq!(dioxus_run.status.code(), Some(0));
+    let dioxus_cargo = fs::read_to_string(dioxus_out.join("Cargo.toml")).unwrap();
+    assert!(
+        dioxus_cargo.contains(r#"features = ["web", "router"]"#),
+        "{dioxus_cargo}"
+    );
+
+    let yew_out = dir.join("yew_route_out");
+    let yew_run = Command::new(bin())
+        .args(["port", "--source"])
+        .arg(&svelte_src)
+        .arg("--output")
+        .arg(&yew_out)
+        .args(["--framework", "yew", "--no-config"])
+        .output()
+        .unwrap();
+    assert_eq!(yew_run.status.code(), Some(0));
+    let yew_cargo = fs::read_to_string(yew_out.join("Cargo.toml")).unwrap();
+    assert!(
+        yew_cargo.contains(r#"yew-router = "0.18""#),
+        "{yew_cargo}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

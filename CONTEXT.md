@@ -4,7 +4,7 @@ Single-file map of `rustport` (sized intentionally for a 27-module crate; no `ob
 
 ## CLI Flow
 
-Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 9 commands; exit codes `0` ok / `1` runtime error / `2` usage or safety block):
+Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 11 commands; exit codes `0` ok / `1` runtime error / `2` usage or safety block):
 
 - `frameworks [--json]` → `cmd_frameworks` → `frameworks::render_json` / `format_table_human`
 - `scan --source <DIR> [--no-config] ...` → `cmd_scan` → `config::load_config` (source root, then cwd; CLI overrides) → `scanner::scan_project_with_config` → `safety::validate_source_dir`
@@ -14,7 +14,9 @@ Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 9 commands; exit cod
 - `port --source <DIR> --output <DIR> [--resume] [--no-config] ...` → `cmd_port` → `config::load_config` (`framework`/`copy_assets`/`max_files`/`exclude`; CLI overrides, `--no-copy-assets` overrides config true) → `frameworks::find` / `prompt_interactive` → `porter::run_port` (asset pipeline copies referenced + unreferenced assets under `assets/` with portable names and reference rewrites; `--resume` reads/validates existing `PORTING_STATE.json` before writing; malformed/traversal state exits `2` untouched)
 - `completions <bash|zsh|fish|powershell>` → `cmd_completions` → `completions::completion_script`
 - `doctor [--json]` → `cmd_doctor` → `doctor::run_doctor` (exit `1` if any check fails)
-- `mcp` → `cmd_mcp` → `mcp::run_mcp_stdio` (stdio JSON-RPC 2.0 MCP server; tools `scan`/`frameworks`/`doctor`/`convert_html`/`convert_jsx`/`convert_sfc`/`port`, port dry-run by default, writes need `dry_run:false` + `confirm:true`)
+- `status --output <DIR> [--limit <N>] [--json]` → `cmd_status` → `porter::state::summarize_status` (reads `PORTING_STATE.json` safely via `open_file_nofollow`)
+- `update [--latest <VER> | --release-json <FILE|->] [--json]` → `cmd_update` → `update::build_update_report` (std-only SemVer 2.0.0 comparator & release JSON parser)
+- `mcp` → `cmd_mcp` → `mcp::run_mcp_stdio` (stdio JSON-RPC 2.0 MCP server; tools `scan`/`frameworks`/`doctor`/`convert_html`/`convert_jsx`/`convert_sfc`/`port`/`status`/`update` + `prompts/list`/`prompts/get`, port dry-run by default, writes need `dry_run:false` + `confirm:true`)
 
 ## Modules
 
@@ -28,8 +30,8 @@ Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 9 commands; exit cod
 | [src/doctor.rs](src/doctor.rs) | 265 | `doctor` self-check: catalog + live guardrail checks in a temp dir | `frameworks`, `json`, `porter`, `safety` | yes |
 | [src/frameworks.rs](src/frameworks.rs) | 495 | `HtmlTarget`, `FrameworkInfo`, `FRAMEWORKS`, human/JSON render, interactive TTY wizard (`prompt_interactive_wizard`, `prompt_confirm_write`) | `json`, `templates` | yes |
 | [src/templates.rs](src/templates.rs) | 410 | `cargo_toml_with_routes()`, `index_html()`, and `main_rs_with_styles()` scaffold templates | `safety` | yes |
-- `src/update.rs`: Std-only SemVer 2.0.0 comparator, GitHub/crates.io release JSON parser, and `rustport update` / MCP `update` report builder.
-- `src/ui.rs`: Adaptive `std`-only CLI UI/UX helpers (`NO_COLOR`/`IsTerminal` ANSI styling, grouped ASCII tree renderer, actionable exit-2 hints, TTY progress counter).
+| [src/update.rs](src/update.rs) | 340 | Std-only SemVer 2.0.0 comparator, GitHub/crates.io release JSON parser, and `rustport update` / MCP `update` report builder | `json` | yes |
+| [src/ui.rs](src/ui.rs) | 260 | Adaptive `std`-only CLI UI/UX helpers (`NO_COLOR`/`IsTerminal` ANSI styling, grouped ASCII tree renderer, actionable exit-2 hints, TTY progress counter) | *(leaf)* | yes |
 | [src/html_parser.rs](src/html_parser.rs) | 350 | Pure-Rust bounded-depth (`MAX_HTML_DEPTH = 64`) HTML tokenizer/parser, zero-alloc lookahead, `Node`, `is_void_tag` | *(leaf)* | yes (incl. seeded-LCG mutation test) |
 | [src/html_convert.rs](src/html_convert.rs) | 1100 | `convert_html`/`convert_nodes` for `dioxus` / `leptos` / `yew`, semantic conditional/list/handler/children/spread/conditional-class rendering, SVG attr mapping, component props, dynamic attrs, sentinel/URL/raw-HTML security guardrails | `frameworks::HtmlTarget`, `html_parser`, `safety` | yes |
 | [src/jsx_convert.rs](src/jsx_convert.rs) | 2248 | JSX/TSX extraction to shared `Node` tree, TS props extraction, semantic `useState`/`useEffect`/`useRef`/`useMemo`/`useCallback`/handler/list/conditional/dynamic-attr/`{children}`/spread/conditional-class mapping, expression placeholders, seeded mutation fuzz test | `frameworks::HtmlTarget`, `html_convert`, `html_parser` | yes |
@@ -76,8 +78,6 @@ First-order only. Check outside referrers before renaming root docs or CLI flags
 - Integration & instrumentation suites: [tests/fixture_corpus.rs](tests/fixture_corpus.rs) (6 hand-written project trees under `tests/fixtures/`: Vite React TS, Next.js, Vue, SvelteKit, Astro, static site; scan stacks + full dry-run port accounting), [tests/porting_matrix.rs](tests/porting_matrix.rs) (12 supported stacks/languages, `--files-only` standalone `.rs` mode, HTML/JSX/SFC conversion for `dioxus`/`leptos`/`yew`, `PORTING_STATE.json`, and safety exit code `2` checks) [tests/real_world_cases.rs](tests/real_world_cases.rs) (E-Commerce TSX, SaaS XSS/security, Vue/Svelte/Astro SFCs, monorepo cross-OS portability, adversarial deep-nesting/Unicode stress, full `port` -> `resume` idempotency), and [tests/cli_instrumentation.rs](tests/cli_instrumentation.rs) (`--version`/`--help`, invalid usage/limits, JSON `schema_version` exact key-set snapshots (scan/port/doctor/frameworks, see [docs/JSON_SCHEMA.md](docs/JSON_SCHEMA.md)), stdin sanitization, symlink guards, bounded convert input, `doctor`, `completions`, malicious project-name escaping). Fixtures live under `target/` so macOS `/var/folders` does not trip the `/var` safety block. Recorded output: [docs/TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md).
 - CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)): tests on Linux, Windows, macOS (all `--locked`, least-privilege permissions, SHA-pinned actions); `cargo check --release` on Android arm64 and iOS arm64; CLI smoke test runs `frameworks --json`, `scan --source . --json`, and `port --dry-run --json` on Linux.
 - Known test gap: `src/main.rs` has no inline `#[cfg(test)]` unit tests (covered via `tests/cli_instrumentation.rs`). `src/templates.rs` has inline unit tests; `src/html_parser.rs` has a seeded-LCG mutation robustness test.
-- `src/update.rs`: Std-only SemVer 2.0.0 comparator, GitHub/crates.io release JSON parser, and `rustport update` / MCP `update` report builder.
-- `src/ui.rs`: Adaptive `std`-only CLI UI/UX helpers (`NO_COLOR`/`IsTerminal` ANSI styling, grouped ASCII tree renderer, actionable exit-2 hints, TTY progress counter).
 
 ## Outside Consumers
 

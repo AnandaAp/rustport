@@ -74,6 +74,8 @@ pub fn TaskCard() -> Element {
 }
 ```
 
+> **Explore all 8 framework examples (with before/after previews):** see [examples/README.md](./examples/README.md) (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum 0.8`).
+
 ---
 
 ## Why `rustport`?
