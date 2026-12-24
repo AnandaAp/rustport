@@ -221,7 +221,7 @@ GitHub Actions multi-OS CI + 7-platform release matrix (`v0.2.0-rc01` run):
   - `tests/fixture_corpus.rs`: **4 passed** (6 starter fixtures x 3 markup targets with balanced-syntax guardrail)
   - `tests/porting_matrix.rs`: **4 passed** (12 stacks/languages + `--files-only` + exit-code `2` safety blocks)
   - `tests/real_world_cases.rs`: **6 passed** (E-Commerce Checkout TSX, SaaS untrusted XSS/security, Vue 3/SvelteKit/Astro SFCs, monorepo cross-OS portability + `egui` non-HTML accounting, deep-nesting >140-level Unicode/regex stress, full-cycle `port` -> `resume` idempotency)
-- **Lint & MSRV (`1.70`):** `cargo clippy --all-targets --locked -- -D warnings` -> **0 warnings, 0 errors**.
+- **Lint:** `cargo clippy --all-targets --locked -- -D warnings` -> **0 warnings, 0 errors** (MSRV `1.70` verified via CI matrix).
 - **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (11 manifests, 22 modules, 8 frameworks).
 - **Cross-platform CI & release binaries (verified on `v0.2.0-rc01`):** Linux (`x86_64`, `aarch64`), Windows (`x86_64`, `aarch64`), macOS (`x86_64`, `aarch64`), and Android (`aarch64`, NDK API 24) all built and passed cleanly.
 ## v0.2.1 Release Verification (v0.2.1)
@@ -259,3 +259,18 @@ framework examples with visual previews, and `beta02` adversarial hardening):
 - **Rustdoc:** `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked` -> **0 warnings**.
 - **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (`version=0.2.3, 11 manifests, 27 modules, 8 frameworks`).
 - **Security & hygiene invariants:** 0 UTF-8 BOMs in `src/`, 0 `unsafe` blocks, 0 `std::process::Command` in `src/`, and 0 external crates in `Cargo.lock`.
+## v0.2.4 Stabilization Verification (v0.2.4-beta01)
+
+Stabilization, update confirmation UX, and adversarial regression/fuzz expansion
+built on the `v0.2.3` baseline (`Cargo.toml` remains `0.2.3` until `release/v0.2.4`):
+
+- **Test totals (`cargo test --locked`):** **213 passed, 0 failed**
+  - `src/lib.rs` unit tests: **168 passed** (adds CLI TTY update confirmation & ANSI/BiDi echo sanitization, multi-line JS/Go backtick lexing in `strip_c_comments_line`, BiDi/C1/zero-width path neutralization, plus seeded-LCG fuzz suites across **9** core surfaces: HTML, JSX, SFC, backend routes, Tauri IPC, glob/exclude ReDoS, `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization)
+  - `tests/cli_instrumentation.rs`: **23 passed** (adds `v024_alpha01_update_confirm_and_no_prompt_e2e`)
+  - `tests/fixture_corpus.rs`: **6 passed** (6 web starter fixtures + `express-api` -> Axum 0.8 + `electron-app` -> Tauri v2 with Rust balanced-syntax guardrail and `read_port_status` verification)
+  - `tests/porting_matrix.rs`: **4 passed**
+  - `tests/real_world_cases.rs`: **12 passed** (adds `v024_beta01_stabilization_edge_cases` covering TS generic arrow JSX, Vue 3 `<script setup lang="ts">`, Svelte 5 runes, Astro frontmatter, and BiDi Trojan filenames)
+- **Lint & MSRV (`1.70`):** `cargo clippy --all-targets --locked -- -D warnings` -> **0 warnings, 0 errors**.
+- **Rustdoc:** `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked` -> **0 warnings**.
+- **Manifest & doc sync:** `python _tools/sync_check.py` -> **OK** (`version=0.2.3, 11 manifests, 27 modules, 8 frameworks`).
+- **Security & hygiene invariants:** 0 UTF-8 BOMs, 0 `unsafe` blocks, 0 `std::process::Command` in `src/`, and 0 external crates in `Cargo.lock`.

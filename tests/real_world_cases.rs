@@ -1297,3 +1297,83 @@ fn v023_beta02_security_and_regression_suite() {
 
     let _ = fs::remove_dir_all(&base);
 }
+#[test]
+fn v024_beta01_stabilization_edge_cases() {
+    // 1. TypeScript generic arrow component converts with balanced Rust syntax across all 3 markup targets.
+    let ts_generic = r#"
+import React from 'react';
+type Props<T> = { items: T[]; title: string };
+export const GenericList = <T,>({ items, title }: Props<T>) => {
+  return (
+    <section className="list-box">
+      <h2>{title}</h2>
+      <ul>
+        {items.map((item) => <li key={item}>{item}</li>)}
+      </ul>
+    </section>
+  );
+};
+"#;
+    for fw in [HtmlTarget::DioxusRsx, HtmlTarget::LeptosView, HtmlTarget::YewHtml] {
+        let code = convert_jsx(ts_generic, fw, "GenericList");
+        assert_balanced_rust(&format!("ts_generic/{fw:?}"), &code);
+        assert!(code.contains("list-box"), "{fw:?}: missing class in {code}");
+        assert!(code.contains("h2"), "{fw:?}: missing heading in {code}");
+        assert!(code.contains("li"), "{fw:?}: missing list item in {code}");
+    }
+
+    // 2. Vue 3 <script setup lang="ts"> with defineProps + template directives.
+    let vue_ts = r#"
+<script setup lang="ts">
+const props = defineProps<{ title: string; count: number }>();
+</script>
+<template>
+  <article class="card">
+    <h3>{{ title }}</h3>
+    <span v-if="count > 0">{{ count }}</span>
+  </article>
+</template>
+"#;
+    for fw in [HtmlTarget::DioxusRsx, HtmlTarget::LeptosView, HtmlTarget::YewHtml] {
+        let code = convert_sfc(vue_ts, SfcFormat::Vue, fw, "Card");
+        assert_balanced_rust(&format!("vue_ts/{fw:?}"), &code);
+        assert!(code.contains("card"), "{fw:?}: {code}");
+        assert!(code.contains("h3"), "{fw:?}: {code}");
+    }
+
+    // 3. Svelte 5 runes ($state) + keyed {#each} block.
+    let svelte5 = r#"
+<script lang="ts">
+let tags = $state(['rust', 'wasm']);
+</script>
+<div class="tags">
+  {#each tags as tag (tag)}
+    <span class="pill">{tag}</span>
+  {/each}
+</div>
+"#;
+    for fw in [HtmlTarget::DioxusRsx, HtmlTarget::LeptosView, HtmlTarget::YewHtml] {
+        let code = convert_sfc(svelte5, SfcFormat::Svelte, fw, "Tags");
+        assert_balanced_rust(&format!("svelte5/{fw:?}"), &code);
+        assert!(code.contains("pill"), "{fw:?}: {code}");
+        assert!(code.contains("tags"), "{fw:?}: {code}");
+    }
+
+    // 4. Astro frontmatter block is stripped cleanly and body markup renders with balanced Rust syntax.
+    let astro = r#"---
+const title = "Release Notes";
+---
+<main class="notes"><h1>{title}</h1></main>
+"#;
+    for fw in [HtmlTarget::DioxusRsx, HtmlTarget::LeptosView, HtmlTarget::YewHtml] {
+        let code = convert_sfc(astro, SfcFormat::Astro, fw, "Notes");
+        assert_balanced_rust(&format!("astro/{fw:?}"), &code);
+        assert!(code.contains("notes"), "{fw:?}: {code}");
+        assert!(code.contains("h1"), "{fw:?}: {code}");
+    }
+
+    // 5. BiDi Trojan filename neutralization in portable path sanitizer.
+    let safe = rustport::paths::sanitize_rel_path("public/report_\u{202E}fdp.exe");
+    assert!(!safe.contains('\u{202E}'), "{safe:?}");
+    assert_eq!(safe, "public/report__fdp.exe");
+}
