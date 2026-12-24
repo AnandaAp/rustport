@@ -4,6 +4,23 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - 2026-12-24
+
+### Added
+- **Interactive update confirmation flow (`src/update.rs`, `src/main.rs`, `commands/update.{md,toml}`, `src/completions.rs`)**: Added opt-in Yes/No TTY confirmation for `rustport update` when `update_available` is `true`, plus `--no-prompt` for non-interactive/agent runs, and aligned `format_upgrade_instructions` with MCP `update` (local plugin refresh + `rustport --version` verification).
+- **Backend & desktop fixture corpus (`tests/fixture_corpus.rs`, `tests/fixtures/express-api/`, `tests/fixtures/electron-app/`)**: Expanded the fixture corpus from 6 to **8** end-to-end projects covering Express -> Axum 0.8 and Electron -> Tauri v2 with Rust balanced-syntax guardrails and `read_port_status` verification.
+- **Expanded mutation fuzzing & stabilization suites (`src/config.rs`, `src/porter/state.rs`, `src/porter/routes.rs`, `src/paths.rs`, `tests/real_world_cases.rs`)**: Added seeded-LCG fuzz suites for glob/exclude ReDoS, `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization (now **9** fuzz suites total), plus `v024_beta01_stabilization_edge_cases` and `should_prompt_update_matrix` unit test in `src/main.rs`.
+
+### Fixed
+- **Multi-line & interpolated JS/TS template-literal lexing (`src/porter/backend_routes.rs`, `src/porter/tauri_ipc.rs`)**: Tracked multi-line backtick strings across lines while keeping single-line interpolated template literals (e.g., ``app.get(`/users/${id}`, h)``) intact verbatim, truncated unclosed template tails after closing `}` at EOL so embedded fake routes cannot leak, and capped `tpl_expr_stack` nesting at `MAX_TPL_DEPTH = 256`.
+
+### Security
+- **Update prompt & terminal escape hardening (`src/update.rs`, `src/main.rs`)**: Separated `ErrorKind::Runtime` (exit `1`) from `ErrorKind::Safety` (exit `2`), added a symmetric 3-stream TTY guard (`stdin`/`stdout`/`stderr`), guarded `--release-json -` against non-TTY hangs, lazily probed TTY via `should_prompt_update<F>`, expanded `sanitize_update_echo` to strip DCS/APC/PM/SOS (7-bit `ESC \` and 8-bit C1 `U+009C` ST) plus ISO-2022 charset designations (`(`, `)`, `*`, `+`, `-`, `.`, `/`), and sanitized both `current` and `latest` version strings before writing prompts.
+- **Unicode BiDi, C1, `Cf` & Default Ignorable path neutralization (`src/paths.rs`)**: Extended `is_hidden_or_bidi` to neutralize invisible fillers (`U+115F..=U+1160`, `U+17B4..=U+17B5`, `U+2800`, `U+3164`, `U+FFA0`), remaining Unicode `Cf` / Default Ignorable format controls (`U+0600..=U+0605`, `U+06DD`, `U+070F`, `U+0890..=U+0891`, `U+08E2`, `U+110BD`, `U+110CD`, `U+13430..=U+1343F`, `U+1BCA0..=U+1BCA3`, `U+1D173..=U+1D17A`, `U+FFF0..=U+FFF8`), and Plane 14 (`U+E0000..=U+E0FFF`).
+
+### Documentation
+- **Pre-release docs parity (`CONTEXT.md`, `docs/TEST_EVIDENCE.md`, `docs/SECURITY_AUDIT.md`, `docs/ROADMAP.md`, `README.md`)**: Synced all live `src/**/*.rs` line counts, 8-fixture corpus notes, `src/main.rs` unit test coverage, `cargo publish --dry-run` size (`101 files, 1.1 MiB / 255.0 KiB compressed`), and `v0.2.4` security audit notes.
+
 ## [0.2.3] - 2026-12-24
 
 ### Added

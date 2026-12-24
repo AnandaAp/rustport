@@ -260,10 +260,10 @@ framework examples with visual previews, and `beta02` adversarial hardening):
 - **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (`version=0.2.3, 11 manifests, 27 modules, 8 frameworks`).
 - **Security & hygiene invariants:** 0 UTF-8 BOMs in `src/`, 0 `unsafe` blocks, 0 `std::process::Command` in `src/`, and 0 external crates in `Cargo.lock`.
 
-## v0.2.4 Stabilization Verification (v0.2.4-beta01–rc03)
+## v0.2.4 Release Verification (v0.2.4)
 
 Stabilization, update confirmation UX, and adversarial regression/fuzz expansion
-built on the `v0.2.3` baseline (`Cargo.toml` remains `0.2.3` until `release/v0.2.4`):
+built on the `v0.2.3` baseline (`Cargo.toml` and all 11 manifests bumped to `0.2.4` on `release/v0.2.4`):
 
 - **Test totals (`cargo test --locked`):** **214 passed, 0 failed**
   - `src/lib.rs` unit tests: **168 passed** (adds CLI TTY update confirmation & ANSI/BiDi echo sanitization, multi-line JS/Go backtick lexing in `strip_c_comments_line`, BiDi/C1/zero-width path neutralization, plus seeded-LCG fuzz suites across **9** core surfaces: HTML, JSX, SFC, backend routes, Tauri IPC, glob/exclude ReDoS, `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization)
@@ -274,7 +274,7 @@ built on the `v0.2.3` baseline (`Cargo.toml` remains `0.2.3` until `release/v0.2
   - `tests/real_world_cases.rs`: **12 passed** (adds `v024_beta01_stabilization_edge_cases` covering TS generic arrow JSX, Vue 3 `<script setup lang="ts">`, Svelte 5 runes, Astro frontmatter, and BiDi Trojan filenames)
 - **Lint & MSRV (`1.70`):** `cargo clippy --all-targets --locked -- -D warnings` -> **0 warnings, 0 errors**.
 - **Rustdoc:** `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked` -> **0 warnings**.
-- **Manifest & doc sync:** `python _tools/sync_check.py` -> **OK** (`version=0.2.3, 11 manifests, 27 modules, 8 frameworks`).
+- **Manifest & doc sync:** `python _tools/sync_check.py` -> **OK** (`version=0.2.4, 11 manifests, 27 modules, 8 frameworks`).
 - **Crate packaging (`cargo publish --dry-run --locked`):** passed (**101 files, 1.1 MiB (255.0 KiB compressed)**; includes the 6 new `express-api` & `electron-app` fixture files).
 - **RC hardening (`rc01`–`rc03`):** `U+2800` + remaining Unicode `Cf` / Default Ignorable & Plane 14 (`U+E0000..=U+E0FFF`) path neutralization; lazy `should_prompt_update<F>` TTY probe; JS/TS template-literal `${...}` depth tracking (`MAX_TPL_DEPTH = 256`), single-line literal preservation, and unclosed tail truncation; DCS/APC/PM/SOS (7-bit & C1 ST) and charset-designation escape stripping with symmetric `current`/`latest` prompt sanitization; CLI/MCP upgrade instruction parity (`format_upgrade_instructions`).
 - **Security & hygiene invariants:** 0 UTF-8 BOMs, 0 `unsafe` blocks, 0 `std::process::Command` in `src/`, and 0 external crates in `Cargo.lock`.
