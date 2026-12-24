@@ -8,6 +8,11 @@
 //! Preserves every `rustport` standing invariant: zero external dependencies,
 //! zero `unsafe`, zero subprocesses, symlink-safe atomic writes, non-TTY
 //! fail-fast behavior, and no destructive edits to existing agent configs.
+//!
+//! Note on platform TOCTOU: because `rustport` stays pure `std` with zero
+//! `unsafe`, directory checks and staged writes use path-based
+//! `create_dir_all_no_symlink` -> `open_staged_write_nofollow` rather than
+//! platform-specific `openat`/`dirfd` pinning.
 
 use std::env;
 use std::fs;
@@ -16,9 +21,9 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::json;
 use crate::safety::{self, SafetyError};
+use crate::update::sanitize_terminal_echo;
 
 const MAX_SETUP_PROMPT_BYTES: usize = 1024;
-const MAX_SETUP_ECHO_CHARS: usize = 64;
 const ONBOARDING_MARKER_NAME: &str = "onboarding_seen";
 const APP_DIR_NAME: &str = "rustport";
 
@@ -100,7 +105,9 @@ impl AgentTarget {
     }
 
     pub fn parse(raw: &str) -> Result<Vec<Self>, SafetyError> {
-        match raw.trim().to_ascii_lowercase().as_str() {
+        let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        match lower.as_str() {
             "all" => Ok(vec![
                 AgentTarget::Claude,
                 AgentTarget::Gemini,
@@ -113,9 +120,9 @@ impl AgentTarget {
             "codex" => Ok(vec![AgentTarget::Codex]),
             "opencode" => Ok(vec![AgentTarget::OpenCode]),
             "generic" => Ok(vec![AgentTarget::Generic]),
-            other => Err(SafetyError::new(format!(
+            _ => Err(SafetyError::new(format!(
                 "unknown --agent value '{}' (expected claude, gemini, codex, opencode, generic, or all)",
-                sanitize_setup_echo(other)
+                sanitize_terminal_echo(trimmed)
             ))),
         }
     }
@@ -201,82 +208,6 @@ impl SetupReport {
     }
 }
 
-fn sanitize_setup_echo(raw: &str) -> String {
-    let mut out = String::new();
-    let mut count = 0usize;
-    let mut truncated = false;
-    let mut chars = raw.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    chars.next();
-                    for ch in chars.by_ref() {
-                        if ('@'..='~').contains(&ch) {
-                            break;
-                        }
-                    }
-                    continue;
-                }
-                Some(']') => {
-                    chars.next();
-                    while let Some(ch) = chars.next() {
-                        if ch == '\x07' {
-                            break;
-                        }
-                        if ch == '\x1b' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                    continue;
-                }
-                Some('P' | '_' | '^' | 'X') => {
-                    chars.next();
-                    while let Some(ch) = chars.next() {
-                        if ch == '\u{009C}' {
-                            break;
-                        }
-                        if ch == '\x1b' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                    continue;
-                }
-                Some('(' | ')' | '*' | '+' | '-' | '.' | '/') => {
-                    chars.next();
-                    let _ = chars.next();
-                    continue;
-                }
-                _ => continue,
-            }
-        }
-        if c.is_control()
-            || matches!(
-                c,
-                '\u{061C}'
-                    | '\u{200B}'..='\u{200F}'
-                    | '\u{2028}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
-                    | '\u{FEFF}'
-            )
-        {
-            continue;
-        }
-        if count >= MAX_SETUP_ECHO_CHARS {
-            truncated = true;
-            break;
-        }
-        out.push(c);
-        count += 1;
-    }
-    if truncated {
-        out.push_str("...");
-    }
-    out
-}
-
 fn is_safe_base_dir(path: &Path) -> bool {
     let raw = path.to_string_lossy();
     if raw.trim().is_empty()
@@ -284,6 +215,8 @@ fn is_safe_base_dir(path: &Path) -> bool {
         || raw.chars().any(|c| c.is_control())
         || raw.starts_with("\\\\")
         || raw.starts_with("//")
+        || raw.starts_with("\\/")
+        || raw.starts_with("/\\")
     {
         return false;
     }
@@ -305,10 +238,12 @@ pub fn resolve_config_dir() -> Option<PathBuf> {
             return Some(p.join(APP_DIR_NAME));
         }
     }
-    if let Some(appdata) = env::var_os("APPDATA") {
-        let p = PathBuf::from(appdata);
-        if is_safe_base_dir(&p) {
-            return Some(p.join(APP_DIR_NAME));
+    if cfg!(windows) {
+        if let Some(appdata) = env::var_os("APPDATA") {
+            let p = PathBuf::from(appdata);
+            if is_safe_base_dir(&p) {
+                return Some(p.join(APP_DIR_NAME));
+            }
         }
     }
     if let Some(home) = env::var_os("HOME") {
@@ -317,10 +252,12 @@ pub fn resolve_config_dir() -> Option<PathBuf> {
             return Some(p.join(".config").join(APP_DIR_NAME));
         }
     }
-    if let Some(profile) = env::var_os("USERPROFILE") {
-        let p = PathBuf::from(profile);
-        if is_safe_base_dir(&p) {
-            return Some(p.join(".config").join(APP_DIR_NAME));
+    if cfg!(windows) {
+        if let Some(profile) = env::var_os("USERPROFILE") {
+            let p = PathBuf::from(profile);
+            if is_safe_base_dir(&p) {
+                return Some(p.join(".config").join(APP_DIR_NAME));
+            }
         }
     }
     None
@@ -329,6 +266,13 @@ pub fn resolve_config_dir() -> Option<PathBuf> {
 /// Return the path to the one-time first-run onboarding marker file.
 pub fn onboarding_marker_path() -> Option<PathBuf> {
     resolve_config_dir().map(|d| d.join(ONBOARDING_MARKER_NAME))
+}
+
+/// Return `true` if the onboarding marker entry already exists without
+/// following symlinks.
+pub fn has_onboarding_seen(config_dir: &Path) -> bool {
+    let marker = config_dir.join(ONBOARDING_MARKER_NAME);
+    fs::symlink_metadata(&marker).is_ok()
 }
 
 /// Decide lazily whether to prompt the user for first-run plugin/MCP onboarding.
@@ -365,38 +309,53 @@ pub fn onboarding_disabled_by_env() -> bool {
         .unwrap_or(false)
 }
 
-/// Write the one-time onboarding marker safely without following symlinks.
-pub fn mark_onboarding_seen(config_dir: &Path) -> Result<(), SafetyError> {
+/// Ensure `config_dir` exists without calling `fs::create_dir_all` on any
+/// unverified ancestor path. Walks up to the nearest existing ancestor,
+/// verifies it is a real directory (not a symlink), then creates remaining
+/// segments via `safety::create_dir_all_no_symlink`.
+fn ensure_config_dir_no_symlink(config_dir: &Path) -> Result<PathBuf, SafetyError> {
     if !is_safe_base_dir(config_dir) {
         return Err(SafetyError::new(
-            "safety block: refusing to create onboarding marker outside a safe absolute directory",
+            "safety block: config directory must be an absolute path without traversal or control chars",
         ));
     }
-    let parent = config_dir.parent().ok_or_else(|| {
-        SafetyError::new("safety block: invalid onboarding config directory parent")
-    })?;
-    let leaf = config_dir.file_name().ok_or_else(|| {
-        SafetyError::new("safety block: invalid onboarding config directory name")
-    })?;
-    if !parent.exists() {
-        fs::create_dir_all(parent).map_err(|e| {
-            SafetyError::runtime(format!("failed to create config parent dir: {e}"))
-        })?;
+    let mut existing_ancestor: Option<&Path> = None;
+    for ancestor in config_dir.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(SafetyError::new(
+                        "safety block: config directory ancestor must be a real directory, not a symlink",
+                    ));
+                }
+                existing_ancestor = Some(ancestor);
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(SafetyError::runtime(format!(
+                    "failed to inspect config directory ancestor: {e}"
+                )));
+            }
+        }
     }
-    let parent_meta = fs::symlink_metadata(parent).map_err(|e| {
-        SafetyError::runtime(format!("failed to inspect config parent dir: {e}"))
+    let root = existing_ancestor.ok_or_else(|| {
+        SafetyError::new("safety block: could not locate an existing safe config directory root")
     })?;
-    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
-        return Err(SafetyError::new(
-            "safety block: config parent directory must be a real directory, not a symlink",
-        ));
+    let rel = config_dir.strip_prefix(root).map_err(|_| {
+        SafetyError::new("safety block: failed to compute relative config directory path")
+    })?;
+    if rel.as_os_str().is_empty() {
+        return Ok(root.to_path_buf());
     }
-    let rel_dir = Path::new(leaf);
-    let root = safety::create_dir_all_no_symlink(parent, rel_dir)?;
+    safety::create_dir_all_no_symlink(root, rel)
+}
+
+/// Write the one-time onboarding marker safely without following symlinks.
+pub fn mark_onboarding_seen(config_dir: &Path) -> Result<(), SafetyError> {
+    let root = ensure_config_dir_no_symlink(config_dir)?;
     let marker = root.join(ONBOARDING_MARKER_NAME);
-    if marker.exists() {
-        return Ok(());
-    }
+    // Rely directly on atomic nofollow creation instead of a racy `marker.exists()` check.
     let Some(mut staged) = safety::open_staged_write_nofollow(&marker, false)? else {
         return Ok(());
     };
@@ -439,7 +398,7 @@ pub fn run_onboarding_prompt_io<R: BufRead, W: Write>(
         "" | "n" | "no" => Ok(false),
         "y" | "yes" => Ok(true),
         _ => {
-            let safe = sanitize_setup_echo(trimmed);
+            let safe = sanitize_terminal_echo(trimmed);
             Err(SafetyError::new(format!(
                 "invalid yes/no response: '{safe}' (expected y or n)"
             )))
@@ -481,52 +440,38 @@ pub fn run_setup(
         ));
     }
 
-    let parent = config_dir.parent().ok_or_else(|| {
-        SafetyError::new("safety block: invalid setup config directory parent")
-    })?;
-    let leaf = config_dir.file_name().ok_or_else(|| {
-        SafetyError::new("safety block: invalid setup config directory name")
-    })?;
-
     if !dry_run {
-        if !parent.exists() {
-            fs::create_dir_all(parent).map_err(|e| {
-                SafetyError::runtime(format!("failed to create config parent dir: {e}"))
-            })?;
-        }
-        let parent_meta = fs::symlink_metadata(parent).map_err(|e| {
-            SafetyError::runtime(format!("failed to inspect config parent dir: {e}"))
-        })?;
-        if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
-            return Err(SafetyError::new(
-                "safety block: config parent directory must be a real directory, not a symlink",
-            ));
-        }
-        let _ = safety::create_dir_all_no_symlink(parent, Path::new(leaf))?;
+        let _ = ensure_config_dir_no_symlink(&config_dir)?;
     }
 
     let mut items = Vec::with_capacity(targets.len());
     for target in targets {
         let fname = target.snippet_file_name();
         let dest = config_dir.join(fname);
-        let exists = fs::symlink_metadata(&dest).is_ok();
+        let exists = match fs::symlink_metadata(&dest) {
+            Ok(_) => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => {
+                return Err(SafetyError::runtime(format!(
+                    "failed to inspect setup snippet '{fname}': {e}"
+                )));
+            }
+        };
         let action = if exists && !force {
             "skip_exists"
         } else if dry_run {
             "would_write"
+        } else if let Some(mut staged) = safety::open_staged_write_nofollow(&dest, force)? {
+            staged
+                .file_mut()
+                .write_all(target.snippet().as_bytes())
+                .map_err(|e| {
+                    SafetyError::runtime(format!("failed to write setup snippet '{fname}': {e}"))
+                })?;
+            staged.commit()?;
+            "written"
         } else {
-            if let Some(mut staged) = safety::open_staged_write_nofollow(&dest, force)? {
-                staged
-                    .file_mut()
-                    .write_all(target.snippet().as_bytes())
-                    .map_err(|e| {
-                        SafetyError::runtime(format!("failed to write setup snippet '{fname}': {e}"))
-                    })?;
-                staged.commit()?;
-                "written"
-            } else {
-                "skip_exists"
-            }
+            "skip_exists"
         };
         items.push(SetupPlanItem {
             agent: target.as_str(),
@@ -617,29 +562,65 @@ mod tests {
         assert!(!tmp.exists());
         assert!(dry.to_json().contains("\"schema_version\": 1"));
 
-        // Real write creates snippets atomically.
-        let applied = run_setup(&targets, false, false, Some(&tmp)).unwrap();
+        // Real write creates snippets atomically (including nested missing parents).
+        let nested = tmp.join("nested").join("cfg");
+        let applied = run_setup(&targets, false, false, Some(&nested)).unwrap();
         assert!(applied.items.iter().all(|i| i.action == "written"));
-        assert!(tmp.join("mcp.claude.json").is_file());
-        assert!(tmp.join("mcp.codex.toml").is_file());
+        assert!(nested.join("mcp.claude.json").is_file());
+        assert!(nested.join("mcp.codex.toml").is_file());
 
         // Re-running without --force skips existing files.
-        let again = run_setup(&targets, false, false, Some(&tmp)).unwrap();
+        let again = run_setup(&targets, false, false, Some(&nested)).unwrap();
         assert!(again.items.iter().all(|i| i.action == "skip_exists"));
 
-        // Marker write succeeds once and is idempotent.
-        mark_onboarding_seen(&tmp).unwrap();
-        assert!(tmp.join(ONBOARDING_MARKER_NAME).is_file());
-        mark_onboarding_seen(&tmp).unwrap();
+        // Re-running with --force overwrites existing files.
+        let forced = run_setup(&targets, false, true, Some(&nested)).unwrap();
+        assert!(forced.items.iter().all(|i| i.action == "written"));
+
+        // Marker check & atomic creation are idempotent.
+        assert!(!has_onboarding_seen(&nested));
+        mark_onboarding_seen(&nested).unwrap();
+        assert!(has_onboarding_seen(&nested));
+        mark_onboarding_seen(&nested).unwrap();
 
         let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
-    fn agent_target_parse_and_safe_base_dir_validation() {
+    fn agent_target_parse_preserves_case_and_sanitizes_dcs() {
         assert_eq!(AgentTarget::parse("claude").unwrap(), vec![AgentTarget::Claude]);
-        assert!(AgentTarget::parse("unknown").is_err());
+        let err_case = AgentTarget::parse("MyAgent").unwrap_err().to_string();
+        assert!(err_case.contains("'MyAgent'"), "{err_case}");
+
+        let err_dcs = AgentTarget::parse("\x1bP1$qbad\x1b\\Nope")
+            .unwrap_err()
+            .to_string();
+        assert!(!err_dcs.contains('\x1b'), "{err_dcs}");
+        assert!(!err_dcs.contains("1$qbad"), "{err_dcs}");
+        assert!(err_dcs.contains("'Nope'"), "{err_dcs}");
+    }
+
+    #[test]
+    fn safe_base_dir_validation_edges() {
+        assert!(!is_safe_base_dir(Path::new("")));
         assert!(!is_safe_base_dir(Path::new("relative/path")));
         assert!(!is_safe_base_dir(Path::new("\\\\server\\share")));
+        assert!(!is_safe_base_dir(Path::new("//server/share")));
+        assert!(!is_safe_base_dir(Path::new("\\/server/share")));
+        assert!(!is_safe_base_dir(Path::new("/\\server/share")));
+
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let exact = format!("{root}{}", "a".repeat(4096 - root.len()));
+        assert_eq!(exact.len(), 4096);
+        assert!(is_safe_base_dir(Path::new(&exact)));
+
+        let too_long = format!("{root}{}", "a".repeat(4097 - root.len()));
+        assert_eq!(too_long.len(), 4097);
+        assert!(!is_safe_base_dir(Path::new(&too_long)));
+
+        let traversal = format!("{root}foo/../bar");
+        assert!(!is_safe_base_dir(Path::new(&traversal)));
+        let ctl = format!("{root}foo\nbar");
+        assert!(!is_safe_base_dir(Path::new(&ctl)));
     }
 }

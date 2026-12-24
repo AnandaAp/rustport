@@ -767,7 +767,7 @@ fn maybe_run_first_run_onboarding(cmd: &str, args: &[String]) {
     let Some(config_dir) = setup::resolve_config_dir() else {
         return;
     };
-    let marker_exists = config_dir.join("onboarding_seen").exists();
+    let marker_exists = setup::has_onboarding_seen(&config_dir);
     let disabled = setup::onboarding_disabled_by_env();
     let should = setup::should_prompt_onboarding(cmd, args, marker_exists, disabled, || {
         io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal()
@@ -775,11 +775,31 @@ fn maybe_run_first_run_onboarding(cmd: &str, args: &[String]) {
     if !should {
         return;
     }
-    let _ = setup::mark_onboarding_seen(&config_dir);
-    if let Ok(true) = setup::prompt_onboarding() {
-        if let Ok(targets) = setup::AgentTarget::parse("all") {
-            if let Ok(report) = setup::run_setup(&targets, false, false, Some(&config_dir)) {
-                let _ = write_stdout(&report.to_human());
+    let accepted = match setup::prompt_onboarding() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("warning: onboarding prompt skipped: {}", e.message);
+            return;
+        }
+    };
+    if let Err(e) = setup::mark_onboarding_seen(&config_dir) {
+        eprintln!("warning: could not save onboarding marker: {}", e.message);
+    }
+    if accepted {
+        let targets = match setup::AgentTarget::parse("all") {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("warning: could not resolve setup targets: {}", e.message);
+                return;
+            }
+        };
+        match setup::run_setup(&targets, false, false, Some(&config_dir)) {
+            Ok(report) => {
+                let mut err = io::stderr().lock();
+                let _ = err.write_all(report.to_human().as_bytes()).and_then(|_| err.flush());
+            }
+            Err(e) => {
+                eprintln!("warning: onboarding setup failed: {}", e.message);
             }
         }
     }
@@ -801,6 +821,7 @@ fn cmd_setup(args: &[String]) -> ExitCode {
             },
             "--dry-run" => dry_run = true,
             "--force" => force = true,
+            // Compatibility flag: suppresses first-run onboarding; `setup` itself is non-interactive.
             "--no-prompt" => {}
             "--json" => as_json = true,
             flag => return usage_err(&format!("unknown flag '{flag}' for setup")),
