@@ -275,9 +275,16 @@ fn extract_ipc_from_source(source: &str) -> Vec<(String, IpcKind)> {
     let mut out = Vec::new();
     let mut in_block_comment = false;
     let mut in_backtick = false;
+    let mut tpl_expr_stack = Vec::new();
 
     for raw_line in source.lines() {
-        let cleaned = strip_c_comments_line(raw_line, &mut in_block_comment, &mut in_backtick, true);
+        let cleaned = strip_c_comments_line(
+            raw_line,
+            &mut in_block_comment,
+            &mut in_backtick,
+            &mut tpl_expr_stack,
+            true,
+        );
         let line = cleaned.trim();
         if line.is_empty() {
             continue;
@@ -468,6 +475,12 @@ mod tests {
         let extracted = extract_ipc_from_source(ml_ipc);
         assert_eq!(extracted.len(), 1, "{extracted:?}");
         assert_eq!(extracted[0].0, "real:after_tpl");
+
+        // Template interpolation `${...}` keeps live calls and nested backticks stay quoted.
+        let interp_ipc = "const a = `${ipcRenderer.invoke('real:interp')}\n`;\nconst b = `outer ${\n  `ipcMain.handle('fake:nested', () => {})`\n}`;\nipcMain.handle('real:after_nested', () => {});\n";
+        let interp_extracted = extract_ipc_from_source(interp_ipc);
+        let names: Vec<&str> = interp_extracted.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["real:interp", "real:after_nested"], "{interp_extracted:?}");
     }
 
     #[test]

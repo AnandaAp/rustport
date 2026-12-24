@@ -681,18 +681,18 @@ fn cmd_update(args: &[String]) -> ExitCode {
             if as_json {
                 return write_stdout(&report.to_json());
             }
-            if report.update_available
-                && !no_prompt
-                && release_json.as_deref() != Some("-")
-                && should_prompt_update(
-                    report.update_available,
-                    no_prompt,
-                    release_json.as_deref(),
-                    io::stdin().is_terminal(),
-                    io::stdout().is_terminal(),
-                    io::stderr().is_terminal(),
-                )
-            {
+            if should_prompt_update(
+                report.update_available,
+                no_prompt,
+                release_json.as_deref(),
+                || {
+                    (
+                        io::stdin().is_terminal(),
+                        io::stdout().is_terminal(),
+                        io::stderr().is_terminal(),
+                    )
+                },
+            ) {
                 let code = write_stdout(&ui::highlight_human_output(
                     &report.to_human_header(),
                     ui::Style::stdout(),
@@ -775,20 +775,17 @@ fn usage_err(msg: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn should_prompt_update(
+fn should_prompt_update<F: FnOnce() -> (bool, bool, bool)>(
     update_available: bool,
     no_prompt: bool,
     release_json: Option<&str>,
-    stdin_tty: bool,
-    stdout_tty: bool,
-    stderr_tty: bool,
+    probe_tty: F,
 ) -> bool {
-    update_available
-        && !no_prompt
-        && release_json != Some("-")
-        && stdin_tty
-        && stdout_tty
-        && stderr_tty
+    if !update_available || no_prompt || release_json == Some("-") {
+        return false;
+    }
+    let (stdin_tty, stdout_tty, stderr_tty) = probe_tty();
+    stdin_tty && stdout_tty && stderr_tty
 }
 
 fn handle_err(err: &SafetyError) -> ExitCode {
@@ -814,13 +811,14 @@ mod tests {
 
     #[test]
     fn should_prompt_update_matrix() {
-        assert!(should_prompt_update(true, false, None, true, true, true));
-        assert!(should_prompt_update(true, false, Some("release.json"), true, true, true));
-        assert!(!should_prompt_update(false, false, None, true, true, true));
-        assert!(!should_prompt_update(true, true, None, true, true, true));
-        assert!(!should_prompt_update(true, false, Some("-"), true, true, true));
-        assert!(!should_prompt_update(true, false, None, false, true, true));
-        assert!(!should_prompt_update(true, false, None, true, false, true));
-        assert!(!should_prompt_update(true, false, None, true, true, false));
+        let panic_probe = || -> (bool, bool, bool) { panic!("is_terminal should short-circuit") };
+        assert!(should_prompt_update(true, false, None, || (true, true, true)));
+        assert!(should_prompt_update(true, false, Some("release.json"), || (true, true, true)));
+        assert!(!should_prompt_update(false, false, None, panic_probe));
+        assert!(!should_prompt_update(true, true, None, panic_probe));
+        assert!(!should_prompt_update(true, false, Some("-"), panic_probe));
+        assert!(!should_prompt_update(true, false, None, || (false, true, true)));
+        assert!(!should_prompt_update(true, false, None, || (true, false, true)));
+        assert!(!should_prompt_update(true, false, None, || (true, true, false)));
     }
 }

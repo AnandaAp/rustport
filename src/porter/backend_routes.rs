@@ -515,11 +515,13 @@ pub(crate) fn strip_line_comment(line: &str) -> &str {
 /// Strip `//` line comments and multi-line/inline `/* ... */` block comments
 /// while preserving single-line string/template literals and tracking multi-line
 /// backtick strings (`in_backtick`) across lines. Set `backtick_escapes = true`
-/// for JS/TS template literals (where `` \` `` is escaped) and `false` for Go raw strings.
+/// for JS/TS template literals (where `` \` `` is escaped and `${...}` interpolations
+/// resume code scanning via `tpl_expr_stack`) and `false` for Go raw strings.
 pub(crate) fn strip_c_comments_line(
     line: &str,
     in_block_comment: &mut bool,
     in_backtick: &mut bool,
+    tpl_expr_stack: &mut Vec<usize>,
     backtick_escapes: bool,
 ) -> String {
     let bytes = line.as_bytes();
@@ -546,6 +548,12 @@ pub(crate) fn strip_c_comments_line(
                 escaped = false;
             } else if ch == '\\' && backtick_escapes {
                 escaped = true;
+            } else if backtick_escapes && ch == '$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                tpl_expr_stack.push(0);
+                *in_backtick = false;
+                out.push(' ');
+                i += 2;
+                continue;
             } else if ch == '`' {
                 *in_backtick = false;
                 out.push(' ');
@@ -555,16 +563,34 @@ pub(crate) fn strip_c_comments_line(
         }
         if let Some(q) = in_quote {
             let ch = line[i..].chars().next().unwrap();
-            out.push(ch);
             if escaped {
+                out.push(ch);
                 escaped = false;
             } else if ch == '\\' && (q != b'`' || backtick_escapes) {
+                out.push(ch);
                 escaped = true;
+            } else if q == b'`'
+                && backtick_escapes
+                && ch == '$'
+                && i + 1 < bytes.len()
+                && bytes[i + 1] == b'{'
+            {
+                if let Some(start) = backtick_start_out_len.take() {
+                    out.truncate(start);
+                    out.push(' ');
+                }
+                tpl_expr_stack.push(0);
+                in_quote = None;
+                i += 2;
+                continue;
             } else if ch as u32 == q as u32 {
+                out.push(ch);
                 if q == b'`' {
                     backtick_start_out_len = None;
                 }
                 in_quote = None;
+            } else {
+                out.push(ch);
             }
             i += ch.len_utf8();
             continue;
@@ -581,6 +607,24 @@ pub(crate) fn strip_c_comments_line(
             }
         }
         let ch = line[i..].chars().next().unwrap();
+        if backtick_escapes && !tpl_expr_stack.is_empty() {
+            if ch == '{' {
+                if let Some(top) = tpl_expr_stack.last_mut() {
+                    *top += 1;
+                }
+            } else if ch == '}' {
+                if let Some(top) = tpl_expr_stack.last_mut() {
+                    if *top == 0 {
+                        tpl_expr_stack.pop();
+                        *in_backtick = true;
+                        out.push(' ');
+                        i += 1;
+                        continue;
+                    }
+                    *top -= 1;
+                }
+            }
+        }
         // Recognize single-quoted literals in both JS/TS strings and Go rune literals
         // so Go expressions like `ch == '"'` do not invert quote parity.
         let is_quote = matches!(bytes[i], b'\'' | b'"' | b'`');
@@ -610,8 +654,15 @@ fn extract_express_routes(source: &str) -> Vec<RawRoute> {
     let mut out = Vec::new();
     let mut in_block_comment = false;
     let mut in_backtick = false;
+    let mut tpl_expr_stack = Vec::new();
     for raw_line in source.lines() {
-        let cleaned = strip_c_comments_line(raw_line, &mut in_block_comment, &mut in_backtick, true);
+        let cleaned = strip_c_comments_line(
+            raw_line,
+            &mut in_block_comment,
+            &mut in_backtick,
+            &mut tpl_expr_stack,
+            true,
+        );
         let line = cleaned.trim();
         if line.is_empty() {
             continue;
@@ -911,8 +962,15 @@ fn extract_go_routes(source: &str) -> Vec<RawRoute> {
     let mut out = Vec::new();
     let mut in_block_comment = false;
     let mut in_backtick = false;
+    let mut tpl_expr_stack = Vec::new();
     for raw_line in source.lines() {
-        let cleaned = strip_c_comments_line(raw_line, &mut in_block_comment, &mut in_backtick, false);
+        let cleaned = strip_c_comments_line(
+            raw_line,
+            &mut in_block_comment,
+            &mut in_backtick,
+            &mut tpl_expr_stack,
+            false,
+        );
         let line = cleaned.trim();
         if line.is_empty() {
             continue;

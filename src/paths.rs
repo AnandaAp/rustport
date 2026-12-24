@@ -48,6 +48,7 @@ fn is_hidden_or_bidi(c: char) -> bool {
                 | '\u{200B}'..='\u{200F}'
                 | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{206F}'
+                | '\u{2800}'
                 | '\u{3164}'
                 | '\u{FE00}'..='\u{FE0F}'
                 | '\u{FEFF}'
@@ -327,10 +328,10 @@ mod tests {
         assert_eq!(safe2, "dir/_file______.png");
 
         // Invisible fillers, Khmer inherent vowels, and variation selector supplements.
-        let extra = "a\u{115F}\u{1160}\u{17B4}\u{17B5}\u{3164}\u{FFA0}\u{E0100}\u{E01EF}b.txt";
+        let extra = "a\u{115F}\u{1160}\u{17B4}\u{17B5}\u{2800}\u{3164}\u{FFA0}\u{E0100}\u{E01EF}b.txt";
         let safe3 = sanitize_rel_path(extra);
         assert!(!safe3.chars().any(is_hidden_or_bidi), "{safe3:?}");
-        assert_eq!(safe3, "a________b.txt");
+        assert_eq!(safe3, "a_________b.txt");
 
         // Hidden-char obfuscated Windows reserved name stays safe.
         let obf = sanitize_component("CON\u{200B}.txt");
