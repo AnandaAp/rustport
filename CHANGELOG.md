@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **First-run plugin/MCP onboarding & `rustport setup` command (`src/setup.rs`, `src/main.rs`, `src/completions.rs`)**: Because `cargo install` intentionally blocks interactive post-install hooks, `rustport` now prompts once on the first interactive TTY run to generate standalone MCP configuration snippets (non-destructive; never edits existing user agent configs), persisted via `onboarding_seen` and suppressible with `--json`, `--no-prompt`, or `RUSTPORT_NO_ONBOARD=1`. Added `rustport setup [--agent <claude|gemini|codex|opencode|generic|all>] [--dry-run] [--force] [--no-prompt] [--json]` with `schema_version: 1` JSON output.
+- **First-run plugin/MCP onboarding & `rustport setup` command (`src/setup.rs`, `src/main.rs`, `src/completions.rs`)**: Pure `cargo install rustport` setup UX mirroring `npx skills add` & `npx add-mcp` conventions — default **project-level** scope (global via `-g`/`--global`), optional & independent `--mcp`/`--plugin` (`--skip-mcp`/`--skip-plugin`, offline embedded `SKILL.md`), 7 harnesses (`claude`/`claude-code`, `gemini`/`gemini-cli`, `codex`, `cursor`, `antigravity`, `opencode`, `generic`), repeatable `-a`/`--agent`, `--all`, `-l`/`--list`, `-y`/`--yes`, `--dry-run`, `--force`, `--no-prompt`, and `--json`. Bare `rustport` on first interactive TTY launches the wizard directly; human subcommands prompt `[y/N]` once on `stderr` (persisted via `onboarding_seen`; suppressed on `mcp`, `--json`, `--no-prompt`, non-TTY, `CI=true`, and `RUSTPORT_NO_ONBOARD=1`).
 
 ### Fixed
 - **Shared terminal echo sanitizer & casing preservation (`src/update.rs`, `src/setup.rs`)**: Deduplicated `sanitize_terminal_echo` as a `pub(crate)` helper reused by both `src/setup.rs` and `src/update.rs`, and fixed lowercase-before-sanitize ordering in `AgentTarget::parse` and `run_confirm_update_io`.
@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Symlink-safe config dir creation & base dir validation (`src/setup.rs`)**: Replaced `fs::create_dir_all(parent)` with `ensure_config_dir_no_symlink` (ancestor `symlink_metadata` walk + `safety::create_dir_all_no_symlink`), removed racy `marker.exists()` in favor of atomic `open_staged_write_nofollow`, explicitly differentiated `ErrorKind::NotFound` in `run_setup`, rejected mixed UNC prefixes (`\/`, `/\`), gated `APPDATA`/`USERPROFILE` with `cfg!(windows)`, and documented the pure-`std` path-based TOCTOU trade-off.
 
 ### Documentation
-- **Setup & onboarding parity (`README.md`, `AGENTS.md`, `docs/JSON_SCHEMA.md`, `CONTEXT.md`, `CHANGELOG.md`)**: Documented `rustport setup`, first-run interactive onboarding, `RUSTPORT_NO_ONBOARD=1`, `--no-prompt`, and the `setup --json` (`schema_version: 1`) schema.
+- **Setup & onboarding parity (`README.md`, `AGENTS.md`, `llms.txt`, `skills/rustport/SKILL.md`, `docs/JSON_SCHEMA.md`, `CONTEXT.md`, `CHANGELOG.md`)**: Documented project-first `rustport setup` UX, optional `--mcp`/`--plugin` flags, `-g`/`--global`, `-l`/`--list`, bare first-run wizard, `CI=true`/`RUSTPORT_NO_ONBOARD=1`/`--no-prompt` guards, and the updated `setup --json` / `setup --list --json` (`schema_version: 1`) schemas.
 
 ## [0.2.4] - 2026-12-24
 

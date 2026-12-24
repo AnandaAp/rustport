@@ -271,12 +271,14 @@ Unknown keys warn in scan/port output, malformed config exits `2`, and excluded 
 rustport doctor            # version, framework catalog, live guardrail checks
 rustport doctor --json
 rustport update --json     # offline-safe SemVer check (--latest / --release-json - / --no-prompt / /update)
-rustport setup --dry-run   # generate standalone MCP snippets (never edits existing agent configs)
-rustport setup --agent all --json
+rustport setup --list      # show supported harnesses & detected status (default: project scope; add -g for global)
+rustport setup -a claude -a cursor --mcp --dry-run
+rustport setup -a antigravity --plugin -g --yes
+rustport setup --all --yes --json
 rustport completions bash  # also: zsh, fish, powershell
 ```
 
-Because `cargo install` does not execute interactive post-install hooks, `rustport` offers to generate standalone AI agent plugin/MCP snippets **once** on the first interactive TTY run (persisted via `onboarding_seen` in the user config dir). Non-TTY streams, `--json`, `--no-prompt`, and `RUSTPORT_NO_ONBOARD=1` suppress the prompt automatically.
+Because `cargo install` does not execute interactive post-install hooks, running bare `rustport` (no subcommand) on the first interactive TTY launches the `rustport setup` wizard directly (default **project-level** scope, global via `-g` / `--global`; optional & independent `--mcp` / `--plugin` and `--skip-mcp` / `--skip-plugin`; non-destructive — never edits existing user agent configs). Running a human subcommand on the first interactive TTY prompts once (`[y/N]`) on `stderr`, persisted via `onboarding_seen` in the global config dir. Non-TTY streams, `mcp`, `--json`, `--no-prompt`, `CI=true`, and `RUSTPORT_NO_ONBOARD=1` suppress auto-launch and prompts automatically.
 
 ### 6. MCP server mode (for coding agents)
 
