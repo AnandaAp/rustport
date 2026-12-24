@@ -5,7 +5,7 @@ use leptos::prelude::*;
 #[component]
 pub fn Page(#[prop(optional)] order_id: String) -> impl IntoView {
     view! {
-        // rustport-sfc: <script> skipped (43 chars) - port manually
+        // rustport-sfc: <script> skipped (45 chars) - port manually
         <article class="dashboard-shell">
             <h2>
                 "Order Detail"

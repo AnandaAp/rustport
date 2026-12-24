@@ -1,6 +1,6 @@
 # rustport Roadmap (`v0.2.x` -> `v0.3.x`)
 
-Current baseline: **`v0.2.0`** (foundation, JSX depth & security hardening release; zero external dependencies, `std`-only CLI + MCP server).
+Current baseline: **`v0.2.3`** (backend Axum 0.8 route & Electron -> Tauri v2 IPC extraction, interactive CLI wizard & security hardening; zero external dependencies, `std`-only CLI + MCP server).
 
 This roadmap defines the planned release sequence for `rustport` so human contributors and AI coding agents share the same scope, priorities, and invariants.
 

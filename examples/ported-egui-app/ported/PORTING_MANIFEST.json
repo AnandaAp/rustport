@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "source_root": "examples/ported-egui-app/source",
+  "framework": {"id": "egui", "name": "egui (eframe)", "category": "Desktop + Web WASM (Immediate Mode)", "targets": ["desktop", "web-wasm"], "description": "Fast pure Rust immediate-mode GUI that compiles cleanly to native Desktop and Web (WASM via WebGL/WebGPU).", "pros": ["Fast to build internal tools, dashboards, inspectors, and editors", "Runs on both native Desktop and Web WASM from one codebase", "Minimal setup and fast iteration for a Rust GUI framework"], "cons": ["Not suited for pixel-perfect HTML/CSS layouts or SEO websites", "Complex visual styling is more limited than web CSS", "Less suited for consumer mobile apps"], "best_for": "Internal tools, debug dashboards, audio/video/3D editors, and dev utilities.", "maturity": "High (active)", "auto_html_convert": false},
+  "detected_stacks": ["Electron (Desktop)"],
+  "html_files": ["index.html"],
+  "jsx_files": [],
+  "sfc_files": [],
+  "css_files": [],
+  "asset_files": [],
+  "code_files_pending_port": [],
+  "excluded_files": [],
+  "warnings": []
+}

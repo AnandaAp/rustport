@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 680" width="1280" height="680" font-family="Segoe UI, system-ui, sans-serif">
+  <rect width="1280" height="680" fill="#0F172A"/>
+  <rect x="40" y="32" width="8" height="52" fill="#10B981"/>
+  <text x="62" y="56" fill="#F8FAFC" font-size="28" font-weight="700">Express API → Axum 0.8 (Backend Routes)</text>
+  <text x="62" y="82" fill="#94A3B8" font-size="16">rustport port --framework axum — extracts HTTP routes into src/routes.rs + PORTING_PLAN.md</text>
+
+  <!-- Left: BEFORE -->
+  <rect x="40" y="116" width="520" height="496" rx="10" fill="#1E293B" stroke="#334155" stroke-width="2"/>
+  <text x="64" y="150" fill="#94A3B8" font-size="15" font-weight="700">BEFORE — src/server.js (Express)</text>
+  <rect x="60" y="166" width="480" height="220" rx="6" fill="#0B1120"/>
+  <g fill="#E2E8F0" font-family="Consolas, monospace" font-size="13">
+    <text x="76" y="198">import express from "express";</text>
+    <text x="76" y="224">const app = express();</text>
+    <text x="76" y="258">app.get("/health", ...);</text>
+    <text x="76" y="284">app.get("/api/orders/:id", ...);</text>
+    <text x="76" y="310">app.post("/api/orders", ...);</text>
+    <text x="76" y="336">app.all("/api/legacy/*", ...);</text>
+  </g>
+  <text x="64" y="424" fill="#94A3B8" font-size="14" font-weight="700">Extracted Route Matrix</text>
+  <rect x="60" y="440" width="480" height="148" rx="6" fill="#0B1120" stroke="#334155"/>
+  <g fill="#34D399" font-family="Consolas, monospace" font-size="13">
+    <text x="76" y="472">GET  /health            → get_health</text>
+    <text x="76" y="502">GET  /api/orders/:id    → get_api_orders_id</text>
+    <text x="76" y="532">POST /api/orders        → post_api_orders</text>
+    <text x="76" y="562">ANY  /api/legacy/*      → any_api_legacy_path</text>
+  </g>
+
+  <!-- Center Arrow -->
+  <rect x="580" y="320" width="120" height="72" rx="10" fill="#10B981"/>
+  <text x="640" y="352" fill="#0B1120" font-size="15" font-weight="700" text-anchor="middle">rustport</text>
+  <text x="640" y="374" fill="#0B1120" font-size="12" text-anchor="middle">Axum 0.8 AST</text>
+  <polygon points="718,356 704,346 704,366" fill="#10B981"/>
+
+  <!-- Right: AFTER -->
+  <rect x="720" y="116" width="520" height="496" rx="10" fill="#1E293B" stroke="#10B981" stroke-width="2"/>
+  <text x="744" y="150" fill="#34D399" font-size="15" font-weight="700">AFTER — src/routes.rs (Axum 0.8)</text>
+  <rect x="740" y="166" width="480" height="292" rx="6" fill="#0B1120"/>
+  <g fill="#E2E8F0" font-family="Consolas, monospace" font-size="12.5">
+    <text x="756" y="196">use axum::extract::Path;</text>
+    <text x="756" y="218">use axum::{routing::{any, get, post}, Router};</text>
+    <text x="756" y="252">pub fn api_router() -&gt; Router {</text>
+    <text x="756" y="274">  Router::new()</text>
+    <text x="756" y="296">    .route("/api/legacy/{*path}", any(any_api_legacy_path))</text>
+    <text x="756" y="318">    .route("/api/orders", post(post_api_orders))</text>
+    <text x="756" y="340">    .route("/api/orders/{id}", get(get_api_orders_id))</text>
+    <text x="756" y="362">    .route("/health", get(get_health))</text>
+    <text x="756" y="384">}</text>
+    <text x="756" y="418">pub async fn get_api_orders_id(Path(_id): Path&lt;String&gt;)</text>
+    <text x="756" y="440">  -&gt; &amp;'static str { "TODO: GET /api/orders/{id}" }</text>
+  </g>
+  <text x="744" y="492" fill="#34D399" font-size="14" font-weight="700">Verified Axum 0.8 / matchit Invariants</text>
+  <g fill="#CBD5E1" font-size="13">
+    <text x="748" y="520">• :id normalized to {id}, wildcard * to {*path}</text>
+    <text x="748" y="544">• any(...) placed first in chained MethodRouters</text>
+    <text x="748" y="568">• Imports only head constructors (0 unused imports)</text>
+  </g>
+
+  <text x="40" y="650" fill="#64748B" font-size="13">rustport v0.2.3-beta01 example diagram — examples/ported-axum-api-app/</text>
+</svg>

@@ -13,7 +13,7 @@ pub enum HtmlTarget {
     None,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameworkInfo {
     pub id: &'static str,
     pub name: &'static str,
@@ -268,29 +268,80 @@ pub fn render_json() -> String {
     )
 }
 
-/// Interactive framework picker for human terminal sessions.
-/// Returns `Err` if stdin is not a TTY (agent-safety: never hang waiting for input).
-pub fn prompt_interactive() -> Result<&'static FrameworkInfo, String> {
-    if !io::stdin().is_terminal() {
-        return Err(
-            "non-interactive stdin detected: pass --framework <id> (run `rustport frameworks` to list options)"
-                .to_string(),
-        );
+/// Choices gathered by the interactive TTY wizard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InteractiveWizardChoice {
+    pub framework: &'static FrameworkInfo,
+    pub copy_assets: bool,
+    pub dry_run_preview: bool,
+}
+
+const MAX_ECHO_CHARS: usize = 64;
+
+/// Sanitize untrusted stdin text before reflecting it in terminal error messages:
+/// strips C0/DEL/C1 control chars (including ANSI ESC/OSC/CSI) and Unicode bidi/invisible chars,
+/// and caps output length.
+fn sanitize_prompt_echo(raw: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut truncated = false;
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        // Strip full ANSI CSI (`ESC [ ... <final>`) and OSC (`ESC ] ... BEL/ST`) sequences.
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for ch in chars.by_ref() {
+                        if ('@'..='~').contains(&ch) {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(ch) = chars.next() {
+                        if ch == '\x07' {
+                            break;
+                        }
+                        if ch == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
+            }
+        }
+        if c.is_control()
+            || matches!(
+                c,
+                '\u{061C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+        {
+            continue;
+        }
+        if count >= MAX_ECHO_CHARS {
+            truncated = true;
+            break;
+        }
+        out.push(c);
+        count += 1;
     }
+    if truncated {
+        out.push_str("...");
+    }
+    out
+}
 
-    let mut stdout = io::stdout().lock();
-    let _ = stdout.write_all(format_table_human().as_bytes());
-    let _ = write!(stdout, "Select framework (1-{} or ID): ", FRAMEWORKS.len());
-    stdout.flush().map_err(|e| e.to_string())?;
-    drop(stdout);
-
-    let mut buf = Vec::new();
-    let stdin = io::stdin();
-    std::io::Read::take(stdin.lock(), 1024)
-        .read_until(b'\n', &mut buf)
-        .map_err(|e| format!("failed to read selection: {e}"))?;
-    let line = String::from_utf8_lossy(&buf);
-    let trimmed = line.trim();
+fn parse_framework_selection(raw: &str) -> Result<&'static FrameworkInfo, String> {
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("no framework selected".to_string());
     }
@@ -299,7 +350,148 @@ pub fn prompt_interactive() -> Result<&'static FrameworkInfo, String> {
             return Ok(&FRAMEWORKS[num - 1]);
         }
     }
-    find(trimmed).ok_or_else(|| format!("unknown framework selection: '{trimmed}'"))
+    find(trimmed).ok_or_else(|| {
+        let safe = sanitize_prompt_echo(trimmed);
+        format!("unknown framework selection: '{safe}'")
+    })
+}
+
+fn parse_yes_no(raw: &str, default: bool) -> Result<bool, String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    match trimmed.as_str() {
+        "" => Ok(default),
+        "y" | "yes" => Ok(true),
+        "n" | "no" => Ok(false),
+        other => {
+            let safe = sanitize_prompt_echo(other);
+            Err(format!("invalid yes/no response: '{safe}' (expected y or n)"))
+        }
+    }
+}
+
+const MAX_PROMPT_LINE_BYTES: usize = 1024;
+
+fn read_bounded_line<R: BufRead>(reader: &mut R) -> Result<String, String> {
+    let mut buf = Vec::new();
+    let n = std::io::Read::take(reader, MAX_PROMPT_LINE_BYTES as u64)
+        .read_until(b'\n', &mut buf)
+        .map_err(|e| format!("failed to read selection: {e}"))?;
+    if n == 0 {
+        return Err("unexpected EOF on stdin".to_string());
+    }
+    if buf.len() == MAX_PROMPT_LINE_BYTES && !buf.ends_with(b"\n") {
+        return Err(format!(
+            "input line exceeds {MAX_PROMPT_LINE_BYTES}-byte limit"
+        ));
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn run_interactive_wizard_io<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    default_copy_assets: bool,
+    default_dry_run: bool,
+    offer_copy_assets: bool,
+    offer_dry_run: bool,
+) -> Result<InteractiveWizardChoice, String> {
+    let _ = writer.write_all(format_table_human().as_bytes());
+    let _ = write!(writer, "Select framework (1-{} or ID): ", FRAMEWORKS.len());
+    writer.flush().map_err(|e| e.to_string())?;
+    let fw_line = read_bounded_line(reader)?;
+    let framework = parse_framework_selection(&fw_line)?;
+
+    let copy_assets = if offer_copy_assets {
+        let prompt = if default_copy_assets {
+            "Copy CSS and static assets into assets/? [Y/n]: "
+        } else {
+            "Copy CSS and static assets into assets/? [y/N]: "
+        };
+        let _ = writer.write_all(prompt.as_bytes());
+        writer.flush().map_err(|e| e.to_string())?;
+        let line = read_bounded_line(reader)?;
+        parse_yes_no(&line, default_copy_assets)?
+    } else {
+        default_copy_assets
+    };
+
+    let dry_run_preview = if offer_dry_run {
+        let prompt = if default_dry_run {
+            "Run dry-run preview before writing files? [Y/n]: "
+        } else {
+            "Run dry-run preview before writing files? [y/N]: "
+        };
+        let _ = writer.write_all(prompt.as_bytes());
+        writer.flush().map_err(|e| e.to_string())?;
+        let line = read_bounded_line(reader)?;
+        parse_yes_no(&line, default_dry_run)?
+    } else {
+        default_dry_run
+    };
+
+    Ok(InteractiveWizardChoice {
+        framework,
+        copy_assets,
+        dry_run_preview,
+    })
+}
+
+fn run_confirm_write_io<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+) -> Result<bool, String> {
+    let _ = writer.write_all(b"Proceed to write files now? [y/N]: ");
+    writer.flush().map_err(|e| e.to_string())?;
+    let line = read_bounded_line(reader)?;
+    parse_yes_no(&line, false)
+}
+
+/// Interactive framework picker for human terminal sessions.
+/// Returns `Err` if stdin is not a TTY (agent-safety: never hang waiting for input).
+pub fn prompt_interactive() -> Result<&'static FrameworkInfo, String> {
+    let choice = prompt_interactive_wizard(false, false, false, false)?;
+    Ok(choice.framework)
+}
+
+/// Enhanced interactive CLI wizard for human terminal sessions: selects target
+/// framework, optionally confirms `copy_assets`, and offers a dry-run preview.
+/// Prompts are written to stderr so redirected stdout never hides interactive prompts.
+/// Strictly fails fast with `Err` on non-TTY stdin (agent-safety: never hangs).
+pub fn prompt_interactive_wizard(
+    default_copy_assets: bool,
+    default_dry_run: bool,
+    offer_copy_assets: bool,
+    offer_dry_run: bool,
+) -> Result<InteractiveWizardChoice, String> {
+    if !io::stdin().is_terminal() {
+        return Err(
+            "non-interactive stdin detected: pass --framework <id> (run `rustport frameworks` to list options)"
+                .to_string(),
+        );
+    }
+    let stdin = io::stdin();
+    let mut reader = stdin.lock();
+    let mut stderr = io::stderr().lock();
+    run_interactive_wizard_io(
+        &mut reader,
+        &mut stderr,
+        default_copy_assets,
+        default_dry_run,
+        offer_copy_assets,
+        offer_dry_run,
+    )
+}
+
+/// Prompt the user on a TTY to confirm writing files after an interactive dry-run preview.
+/// Returns `Ok(false)` by default on empty input; returns `Err` on non-TTY stdin or EOF.
+pub fn prompt_confirm_write() -> Result<bool, String> {
+    if !io::stdin().is_terminal() {
+        return Err("non-interactive stdin detected: cannot confirm write".to_string());
+    }
+    let stdin = io::stdin();
+    let mut reader = stdin.lock();
+    let mut stderr = io::stderr().lock();
+    run_confirm_write_io(&mut reader, &mut stderr)
 }
 
 #[cfg(test)]
@@ -321,5 +513,73 @@ mod tests {
             let main = fw.main_rs("Demo App", &[]);
             assert!(main.contains("fn main"));
         }
+    }
+
+    #[test]
+    fn interactive_wizard_io_parses_framework_assets_and_dry_run_preview() {
+        let input = b"axum\ny\n\n";
+        let mut reader = io::Cursor::new(&input[..]);
+        let mut out = Vec::new();
+        let choice = run_interactive_wizard_io(&mut reader, &mut out, false, true, true, true)
+            .expect("wizard should succeed");
+        assert_eq!(choice.framework.id, "axum");
+        assert!(choice.copy_assets);
+        assert!(choice.dry_run_preview);
+
+        let input2 = b"1\nn\nn\n";
+        let mut reader2 = io::Cursor::new(&input2[..]);
+        let mut out2 = Vec::new();
+        let choice2 = run_interactive_wizard_io(&mut reader2, &mut out2, true, true, true, true)
+            .expect("wizard should succeed");
+        assert_eq!(choice2.framework.id, FRAMEWORKS[0].id);
+        assert!(!choice2.copy_assets);
+        assert!(!choice2.dry_run_preview);
+
+        let bad_yes_no = b"axum\nmaybe\n";
+        let mut reader3 = io::Cursor::new(&bad_yes_no[..]);
+        let mut out3 = Vec::new();
+        assert!(run_interactive_wizard_io(&mut reader3, &mut out3, false, true, true, true).is_err());
+    }
+
+    #[test]
+    fn interactive_wizard_rejects_eof_oversize_and_handles_confirm_write() {
+        // EOF on second prompt must error rather than silently accepting default=true.
+        let eof_after_fw = b"axum\n";
+        let mut r_eof = io::Cursor::new(&eof_after_fw[..]);
+        let mut out = Vec::new();
+        let err = run_interactive_wizard_io(&mut r_eof, &mut out, true, true, true, true)
+            .expect_err("EOF must abort wizard");
+        assert!(err.contains("EOF"), "{err}");
+
+        // Oversized line (>1024 bytes without newline) must error instead of leaking tail.
+        let mut big = vec![b'1'; MAX_PROMPT_LINE_BYTES];
+        big.extend_from_slice(b"y\n");
+        let mut r_big = io::Cursor::new(big);
+        let err_big = read_bounded_line(&mut r_big).expect_err("oversize line must fail");
+        assert!(err_big.contains("1024-byte"), "{err_big}");
+
+        // Confirm-write defaults to false on empty Enter, true on 'y', and errors on EOF.
+        let mut r_enter = io::Cursor::new(&b"\n"[..]);
+        assert!(!run_confirm_write_io(&mut r_enter, &mut out).unwrap());
+        let mut r_yes = io::Cursor::new(&b"y\n"[..]);
+        assert!(run_confirm_write_io(&mut r_yes, &mut out).unwrap());
+        let mut r_empty = io::Cursor::new(&b""[..]);
+        assert!(run_confirm_write_io(&mut r_empty, &mut out).is_err());
+
+        // Reflected error messages must strip ANSI escapes, control chars, bidi overrides, and cap length.
+        let hostile_fw = format!("\x1b[31m\u{202E}{}\n", "x".repeat(120));
+        let err_fw = parse_framework_selection(&hostile_fw).unwrap_err();
+        assert!(!err_fw.contains('\x1b'), "{err_fw}");
+        assert!(!err_fw.contains('\u{202E}'), "{err_fw}");
+        assert!(err_fw.contains("..."), "{err_fw}");
+
+        assert!(!err_fw.contains("[31m"), "CSI payload must be stripped: {err_fw}");
+
+        let err_yn = parse_yes_no("\x1b]52;c;bad\x07\u{202E}nope", false).unwrap_err();
+        assert!(!err_yn.contains('\x1b'), "{err_yn}");
+        assert!(!err_yn.contains('\x07'), "{err_yn}");
+        assert!(!err_yn.contains("52;c;bad"), "OSC payload must be stripped: {err_yn}");
+        assert!(!err_yn.contains('\u{202E}'), "{err_yn}");
+        assert!(err_yn.contains("'nope'"), "{err_yn}");
     }
 }

@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "framework": "yew",
+  "truncated": false,
+  "converted_modules": ["src/converted/index.rs", "src/converted/app.rs"],
+  "preexisting_modules": [],
+  "module_sources": [{"module": "src/converted/index.rs", "source": "index.html"}, {"module": "src/converted/app.rs", "source": "src/App.tsx"}],
+  "styles": [{"source": "src/style.css", "copied_to": "assets/src/style.css", "used_by": ["src/converted/app.rs"]}],
+  "assets": [{"source": "src/style.css", "copied_to": "assets/src/style.css", "referenced_by": []}],
+  "warnings": [],
+  "pending": [{"path": "src/App.tsx", "status": "pending"}, {"path": "package.json", "status": "unclassified"}]
+}

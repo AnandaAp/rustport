@@ -1,10 +1,12 @@
 //! Agent-safe project scaffolder and porting orchestrator.
 
 mod assets;
+mod backend_routes;
 mod manifest;
 mod plan;
 mod routes;
 mod state;
+mod tauri_ipc;
 #[cfg(test)]
 mod tests;
 
@@ -629,14 +631,7 @@ pub fn run_port_with_only(
         return Ok(report);
     }
 
-    // 2. Write Cargo.toml (src/main.rs and index.html are written after asset copying so stylesheets can be wired).
-    write_guarded(
-        &out_root,
-        Path::new("Cargo.toml"),
-        fw.cargo_toml(&pkg_name).as_bytes(),
-        &opts.limits,
-        &mut report,
-    )?;
+    // Cargo.toml, src/main.rs, and index.html are written after asset/route extraction so router deps and stylesheets stay in sync.
 
     // 3. Asset pipeline: copy CSS + static assets (referenced ones and
     // unreferenced public assets alike) under assets/ with relative
@@ -817,8 +812,23 @@ pub fn run_port_with_only(
     }
 
     let page_routes = routes::extract_page_routes(&scan, &module_sources);
-    let router_stub = routes::render_router_stub(fw.id, &page_routes);
-    if let Some(ref stub) = router_stub {
+    let backend_routes = if fw.id == "axum" {
+        let remaining = opts.limits.max_bytes.saturating_sub(byte_budget_used);
+        let (extracted, used) = backend_routes::extract_backend_routes(&scan, remaining, |rel| {
+            matches_only_filter(rel, &only_patterns)
+        });
+        byte_budget_used = byte_budget_used.saturating_add(used);
+        extracted
+    } else {
+        Vec::new()
+    };
+    let router_stub = if fw.id == "axum" {
+        backend_routes::render_axum_router_stub(&backend_routes)
+    } else {
+        routes::render_router_stub(fw.id, &page_routes)
+    };
+    let routes_written = if let Some(ref stub) = router_stub {
+        let before_created = report.written_files.len();
         write_guarded(
             &out_root,
             Path::new("src/routes.rs"),
@@ -826,7 +836,41 @@ pub fn run_port_with_only(
             &opts.limits,
             &mut report,
         )?;
-    }
+        report.written_files.len() > before_created
+    } else {
+        false
+    };
+
+    let tauri_commands = if fw.id == "tauri" {
+        let remaining = opts.limits.max_bytes.saturating_sub(byte_budget_used);
+        let (extracted, used) =
+            tauri_ipc::extract_tauri_ipc_commands(&scan, remaining, |rel| {
+                matches_only_filter(rel, &only_patterns)
+            });
+        byte_budget_used = byte_budget_used.saturating_add(used);
+        extracted
+    } else {
+        Vec::new()
+    };
+    let _ = byte_budget_used;
+    let tauri_ipc_stub = if fw.id == "tauri" {
+        tauri_ipc::render_tauri_ipc_stub(&tauri_commands)
+    } else {
+        None
+    };
+    let commands_written = if let Some(ref stub) = tauri_ipc_stub {
+        let before_created = report.written_files.len();
+        write_guarded(
+            &out_root,
+            Path::new("src/commands.rs"),
+            stub.as_bytes(),
+            &opts.limits,
+            &mut report,
+        )?;
+        report.written_files.len() > before_created
+    } else {
+        false
+    };
 
     let mut main_mod_list = Vec::new();
     if !all_mods.is_empty() {
@@ -835,7 +879,21 @@ pub fn run_port_with_only(
     if router_stub.is_some() {
         main_mod_list.push("routes".to_string());
     }
+    if tauri_ipc_stub.is_some() {
+        main_mod_list.push("commands".to_string());
+    }
+    let before_cargo_skip = report.skipped_files.len();
+    write_guarded(
+        &out_root,
+        Path::new("Cargo.toml"),
+        crate::templates::cargo_toml_with_routes(fw.id, &pkg_name, router_stub.is_some())
+            .as_bytes(),
+        &opts.limits,
+        &mut report,
+    )?;
+    let cargo_skipped = report.skipped_files.len() > before_cargo_skip;
     let wired_styles = select_wired_stylesheets(&styles);
+    let before_main_skip = report.skipped_files.len();
     write_guarded(
         &out_root,
         Path::new("src/main.rs"),
@@ -849,6 +907,28 @@ pub fn run_port_with_only(
         &opts.limits,
         &mut report,
     )?;
+    let main_skipped = report.skipped_files.len() > before_main_skip;
+    if opts.resume && !opts.limits.allow_overwrite {
+        if fw.id == "axum" {
+            if routes_written && main_skipped {
+                report.warnings.push(
+                    "src/routes.rs was generated during --resume while existing src/main.rs was preserved; re-run with --force or wire `pub mod routes;` and `routes::api_router()` manually."
+                        .to_string(),
+                );
+            }
+        } else if routes_written && (cargo_skipped || main_skipped) {
+            report.warnings.push(
+                "src/routes.rs was generated during --resume while existing Cargo.toml/src/main.rs was preserved; re-run with --force or wire `pub mod routes;` and router dependencies manually."
+                    .to_string(),
+            );
+        }
+        if commands_written && main_skipped {
+            report.warnings.push(
+                "src/commands.rs was generated during --resume while existing src/main.rs was preserved; re-run with --force or wire `pub mod commands;` and `commands::invoke_handler()` manually."
+                    .to_string(),
+            );
+        }
+    }
     if let Some(html) = crate::templates::index_html(fw.id, &scan.project_name, &wired_styles) {
         write_guarded(
             &out_root,
@@ -893,6 +973,8 @@ pub fn run_port_with_only(
         &preexisting_mods,
         &styles,
         &page_routes,
+        &backend_routes,
+        &tauri_commands,
         &report,
     );
     write_guarded(

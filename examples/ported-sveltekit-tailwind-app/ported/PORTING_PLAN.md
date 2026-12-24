@@ -26,9 +26,9 @@ Detected file-based page routes (starter router stub generated at `src/routes.rs
 
 | Route | Source Page | Converted Module | Source Framework |
 | --- | --- | --- | --- |
-| `/` | `src/routes/+page.svelte` | 'src/converted/page_2.rs' | SvelteKit |
-| `/orders/:id` | `src/routes/(dashboard)/orders/[id=integer]/+page.svelte` | 'src/converted/page.rs' | SvelteKit |
-| `/settings` | `src/routes/settings/+page.svelte` | 'src/converted/page_3.rs' | SvelteKit |
+| `/` | `src/routes/+page.svelte` | `src/converted/page_2.rs` | SvelteKit |
+| `/orders/:id` | `src/routes/(dashboard)/orders/[id=integer]/+page.svelte` | `src/converted/page.rs` | SvelteKit |
+| `/settings` | `src/routes/settings/+page.svelte` | `src/converted/page_3.rs` | SvelteKit |
 
 ## Styles
 Copied stylesheets and the converted modules whose source markup references classes (same directory tree heuristic):

@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "source_root": "examples/ported-yew-app/source",
+  "framework": {"id": "yew", "name": "Yew", "category": "Web (WASM)", "targets": ["web-wasm", "ssr"], "description": "Mature pure Rust WASM web framework with React/Elm-inspired component patterns and the html! macro.", "pros": ["Extensive community documentation and real-world examples", "Stable, straightforward component architecture", "Supports automatic HTML/JSX/SFC -> html! conversion in rustport"], "cons": ["Feature cadence is slower than Dioxus and Leptos", "Virtual DOM overhead is heavier than fine-grained signals", "Does not target native desktop directly"], "best_for": "Pure Rust web SPAs prioritizing stability and community references.", "maturity": "Mature", "auto_html_convert": true},
+  "detected_stacks": ["React (Web)"],
+  "html_files": ["index.html"],
+  "jsx_files": ["src/App.tsx"],
+  "sfc_files": [],
+  "css_files": ["src/style.css"],
+  "asset_files": [],
+  "code_files_pending_port": ["src/App.tsx"],
+  "excluded_files": [],
+  "warnings": []
+}

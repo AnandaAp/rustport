@@ -1,0 +1,5 @@
+{
+  "name": "electron-notes-desktop",
+  "private": true,
+  "dependencies": { "electron": "33.0.0" }
+}

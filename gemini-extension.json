@@ -1,6 +1,6 @@
 {
   "name": "rustport",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Agent-safe CLI + MCP server: scan React, Next.js, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Node, Python, Go, C/C++ and C# projects, convert HTML/JSX/SFC UI, scaffold resumable ports to 8 Rust frameworks (dioxus, leptos, yew, egui, iced, slint, tauri, axum). Std-only.",
   "contextFileName": "AGENTS.md",
   "mcpServers": {

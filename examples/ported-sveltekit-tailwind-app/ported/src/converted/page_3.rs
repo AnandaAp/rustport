@@ -6,7 +6,7 @@ use leptos::prelude::*;
 pub fn Page3() -> impl IntoView {
     let (alerts_enabled, set_alerts_enabled) = signal(true);
     view! {
-        // rustport-sfc: <script> skipped (37 chars) - port manually
+        // rustport-sfc: <script> skipped (39 chars) - port manually
         <section class="dashboard-shell">
             <h2>
                 "Workspace Settings"

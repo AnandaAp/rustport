@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 680" width="1280" height="680" font-family="Segoe UI, system-ui, sans-serif">
+  <rect width="1280" height="680" fill="#0F172A"/>
+  <rect x="40" y="32" width="8" height="52" fill="#F59E0B"/>
+  <text x="62" y="56" fill="#F8FAFC" font-size="28" font-weight="700">Electron IPC → Tauri v2 Commands</text>
+  <text x="62" y="82" fill="#94A3B8" font-size="16">rustport port --framework tauri — extracts ipcMain / ipcRenderer into src/commands.rs</text>
+
+  <!-- Left: BEFORE -->
+  <rect x="40" y="116" width="520" height="496" rx="10" fill="#1E293B" stroke="#334155" stroke-width="2"/>
+  <text x="64" y="150" fill="#94A3B8" font-size="15" font-weight="700">BEFORE — src/main.ts + src/preload.ts (Electron)</text>
+  <rect x="60" y="166" width="480" height="220" rx="6" fill="#0B1120"/>
+  <g fill="#E2E8F0" font-family="Consolas, monospace" font-size="12.5">
+    <text x="76" y="198">// src/main.ts</text>
+    <text x="76" y="222">ipcMain.handle&lt;string&gt;("notes:read", ...);</text>
+    <text x="76" y="246">ipcMain.on("window:minimize", ...);</text>
+    <text x="76" y="286">// src/preload.ts</text>
+    <text x="76" y="310">ipcRenderer.invoke&lt;string&gt;("notes:read", id);</text>
+    <text x="76" y="334">ipcRenderer.send("window:minimize");</text>
+    <text x="76" y="358">ipcRenderer.invoke("app:getVersion");</text>
+  </g>
+  <text x="64" y="424" fill="#94A3B8" font-size="14" font-weight="700">IPC Channel Flow</text>
+  <rect x="60" y="440" width="480" height="148" rx="6" fill="#0B1120" stroke="#334155"/>
+  <g fill="#FBBF24" font-family="Consolas, monospace" font-size="12.5">
+    <text x="76" y="476">app:getVersion   [ipcRenderer.invoke]</text>
+    <text x="76" y="512">notes:read       [handle + invoke]</text>
+    <text x="76" y="548">window:minimize  [on + send (event)]</text>
+  </g>
+
+  <!-- Center Arrow -->
+  <rect x="580" y="320" width="120" height="72" rx="10" fill="#F59E0B"/>
+  <text x="640" y="352" fill="#0B1120" font-size="15" font-weight="700" text-anchor="middle">rustport</text>
+  <text x="640" y="374" fill="#0B1120" font-size="12" text-anchor="middle">Tauri v2 IPC</text>
+  <polygon points="718,356 704,346 704,366" fill="#F59E0B"/>
+
+  <!-- Right: AFTER -->
+  <rect x="720" y="116" width="520" height="496" rx="10" fill="#1E293B" stroke="#F59E0B" stroke-width="2"/>
+  <text x="744" y="150" fill="#FBBF24" font-size="15" font-weight="700">AFTER — src/commands.rs (Tauri v2)</text>
+  <rect x="740" y="166" width="480" height="292" rx="6" fill="#0B1120"/>
+  <g fill="#E2E8F0" font-family="Consolas, monospace" font-size="11.5">
+    <text x="756" y="196">#[tauri::command]</text>
+    <text x="756" y="218">pub async fn app_get_version(payload: Option&lt;Value&gt;)</text>
+    <text x="756" y="238">  -&gt; Result&lt;serde_json::Value, String&gt; { ... }</text>
+    <text x="756" y="268">#[tauri::command]</text>
+    <text x="756" y="290">pub async fn notes_read(payload: Option&lt;Value&gt;)</text>
+    <text x="756" y="310">  -&gt; Result&lt;serde_json::Value, String&gt; { ... }</text>
+    <text x="756" y="340">#[tauri::command]</text>
+    <text x="756" y="362">pub async fn window_minimize(...) { ... }</text>
+    <text x="756" y="394">pub fn invoke_handler&lt;R: tauri::Runtime&gt;()</text>
+    <text x="756" y="414">  -&gt; impl Fn(tauri::ipc::Invoke&lt;R&gt;) -&gt; bool</text>
+    <text x="756" y="432">     + Send + Sync + 'static {</text>
+    <text x="756" y="450">  tauri::generate_handler![app_get_version, ...]</text>
+  </g>
+  <text x="744" y="492" fill="#FBBF24" font-size="14" font-weight="700">Hardened Migration Notes</text>
+  <g fill="#CBD5E1" font-size="13">
+    <text x="748" y="520">• Skips TS generics &amp; arrow types (&lt;() =&gt; void&gt;)</text>
+    <text x="748" y="544">• Guards __cmd__ macro collisions &amp; length caps</text>
+    <text x="748" y="568">• Emits frontend invoke() rename TODO comments</text>
+  </g>
+
+  <text x="40" y="650" fill="#64748B" font-size="13">rustport v0.2.3-beta01 example diagram — examples/ported-tauri-ipc-app/</text>
+</svg>
