@@ -11,6 +11,8 @@
 [![Agent Safe](https://img.shields.io/badge/agent--safe-strict%20guardrails-blue)](#agent-safety-guarantees)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](#license)
 
+[![rustport MCP server](https://mcprush.com/badge/rustport-mcp/card.svg)](https://mcprush.com/to/rustport-mcp?ref=badge)
+
 ---
 
 ## Quick start
