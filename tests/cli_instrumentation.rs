@@ -41,6 +41,7 @@ fn version_and_help_flags_exit_zero() {
         &["convert-jsx", "--help"][..],
         &["port", "--help"][..],
         &["completions", "--help"][..],
+        &["setup", "--help"][..],
         &["doctor", "--help"][..],
     ] {
         let out = run(args);
@@ -186,6 +187,26 @@ fn json_schema_key_sets_are_stable() {
         );
     } else {
         panic!("frameworks array missing");
+    }
+
+    let setup = parse_stdout_json(&run(&["setup", "--agent", "all", "--dry-run", "--json"]));
+    assert_eq!(
+        json_keys(&setup),
+        [
+            "schema_version", "tool", "command", "config_dir", "marker_path",
+            "dry_run", "items",
+        ]
+    );
+    assert_eq!(setup.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+    assert_eq!(setup.get("dry_run"), Some(&rustport::json::Value::Bool(true)));
+    if let Some(rustport::json::Value::Array(items)) = setup.get("items") {
+        assert_eq!(items.len(), 5);
+        assert_eq!(
+            json_keys(&items[0]),
+            ["agent", "label", "snippet_path", "target_hint", "action", "snippet"]
+        );
+    } else {
+        panic!("setup items array missing");
     }
 }
 
