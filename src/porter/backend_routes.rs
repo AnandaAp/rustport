@@ -37,6 +37,12 @@ struct RouteTrieNode {
     catchall_name: Option<String>,
 }
 
+enum ResolvedSeg {
+    Static(String),
+    Param(String),
+    CatchAll(String),
+}
+
 impl RouteTrieNode {
     fn canonicalize_and_insert(
         &mut self,
@@ -46,7 +52,10 @@ impl RouteTrieNode {
             return Some(("/".to_string(), Vec::new()));
         }
         let segs: Vec<&str> = axum_path.split('/').filter(|s| !s.is_empty()).collect();
-        let mut node = self;
+
+        // Phase 1: Read-only resolution & conflict validation (never mutates self on failure).
+        let mut cursor: Option<&RouteTrieNode> = Some(&*self);
+        let mut resolved: Vec<ResolvedSeg> = Vec::with_capacity(segs.len());
         let mut out_segs: Vec<String> = Vec::with_capacity(segs.len());
         let mut out_params: Vec<String> = Vec::new();
         let mut seen_params: HashSet<String> = HashSet::new();
@@ -57,58 +66,83 @@ impl RouteTrieNode {
                 .and_then(|s| s.strip_suffix('}'))
                 .filter(|_| !seg.starts_with("{{"))
             {
-                let canon_name = match &node.catchall_name {
-                    Some(existing) => existing.clone(),
-                    None => {
-                        node.catchall_name = Some(rest.to_string());
-                        rest.to_string()
+                if let Some(node) = cursor {
+                    if node.param_child.is_some() {
+                        return None;
                     }
-                };
+                }
+                let canon_name = cursor
+                    .and_then(|n| n.catchall_name.as_deref())
+                    .unwrap_or(rest)
+                    .to_string();
                 if !seen_params.insert(canon_name.clone()) {
                     return None;
                 }
                 out_params.push(canon_name.clone());
                 out_segs.push(format!("{{*{canon_name}}}"));
+                resolved.push(ResolvedSeg::CatchAll(canon_name));
                 break;
             } else if let Some(param_name) = seg
                 .strip_prefix('{')
                 .and_then(|s| s.strip_suffix('}'))
                 .filter(|_| !seg.starts_with("{{"))
             {
-                let (canon_name, child) = match node.param_child {
-                    Some((ref existing, ref mut child_box)) => {
-                        (existing.clone(), child_box.as_mut())
+                if let Some(node) = cursor {
+                    if node.catchall_name.is_some() {
+                        return None;
                     }
-                    None => {
-                        node.param_child = Some((
-                            param_name.to_string(),
-                            Box::new(RouteTrieNode::default()),
-                        ));
-                        let (existing, child_box) = node.param_child.as_mut().unwrap();
-                        (existing.clone(), child_box.as_mut())
-                    }
+                }
+                let (canon_name, next_cursor) = match cursor.and_then(|n| n.param_child.as_ref()) {
+                    Some((existing, child_box)) => (existing.clone(), Some(child_box.as_ref())),
+                    None => (param_name.to_string(), None),
                 };
                 if !seen_params.insert(canon_name.clone()) {
                     return None;
                 }
                 out_params.push(canon_name.clone());
                 out_segs.push(format!("{{{canon_name}}}"));
-                node = child;
+                resolved.push(ResolvedSeg::Param(canon_name));
+                cursor = next_cursor;
             } else {
-                let pos = node
-                    .static_children
-                    .iter()
-                    .position(|(k, _)| k == seg);
-                let idx = match pos {
-                    Some(i) => i,
-                    None => {
-                        node.static_children
-                            .push((seg.to_string(), RouteTrieNode::default()));
-                        node.static_children.len() - 1
-                    }
-                };
+                let next_cursor = cursor.and_then(|n| {
+                    n.static_children
+                        .iter()
+                        .find(|(k, _)| k == seg)
+                        .map(|(_, child)| child)
+                });
                 out_segs.push(seg.to_string());
-                node = &mut node.static_children[idx].1;
+                resolved.push(ResolvedSeg::Static(seg.to_string()));
+                cursor = next_cursor;
+            }
+        }
+
+        // Phase 2: Commit validated route into trie.
+        let mut node = self;
+        for step in resolved {
+            match step {
+                ResolvedSeg::CatchAll(name) => {
+                    if node.catchall_name.is_none() {
+                        node.catchall_name = Some(name);
+                    }
+                    break;
+                }
+                ResolvedSeg::Param(name) => {
+                    if node.param_child.is_none() {
+                        node.param_child = Some((name, Box::new(RouteTrieNode::default())));
+                    }
+                    node = node.param_child.as_mut().unwrap().1.as_mut();
+                }
+                ResolvedSeg::Static(seg) => {
+                    let pos = node.static_children.iter().position(|(k, _)| k == &seg);
+                    let idx = match pos {
+                        Some(i) => i,
+                        None => {
+                            node.static_children.push((seg, RouteTrieNode::default()));
+                            node.static_children.len() - 1
+                        }
+                    };
+                    node = &mut node.static_children[idx].1;
+                }
             }
         }
 
@@ -521,11 +555,9 @@ pub(crate) fn strip_c_comments_line(
             }
         }
         let ch = line[i..].chars().next().unwrap();
-        let is_quote = if backtick_escapes {
-            matches!(bytes[i], b'\'' | b'"' | b'`')
-        } else {
-            matches!(bytes[i], b'"' | b'`')
-        };
+        // Recognize single-quoted literals in both JS/TS strings and Go rune literals
+        // so Go expressions like `ch == '"'` do not invert quote parity.
+        let is_quote = matches!(bytes[i], b'\'' | b'"' | b'`');
         if is_quote {
             in_quote = Some(bytes[i]);
         }
@@ -864,7 +896,7 @@ fn extract_go_routes(source: &str) -> Vec<RawRoute> {
                 i += 1;
                 continue;
             }
-            if matches!(b, b'"' | b'`') {
+            if matches!(b, b'\'' | b'"' | b'`') {
                 in_quote = Some(b);
                 i += 1;
                 continue;
@@ -1208,12 +1240,19 @@ fn route_to_handler_name(method: &str, axum_path: &str) -> String {
     }
     let mut full = safety::sanitize_ident(&parts.join("_"));
     if full.len() > MAX_HANDLER_NAME_LEN {
-        full.truncate(MAX_HANDLER_NAME_LEN);
+        let mut end = MAX_HANDLER_NAME_LEN;
+        while end > 0 && !full.is_char_boundary(end) {
+            end -= 1;
+        }
+        full.truncate(end);
         while full.ends_with('_') {
             full.pop();
         }
         if full.is_empty() {
             full = "route_handler".to_string();
+        } else {
+            // Re-run keyword/reserved-name guard after truncation.
+            full = safety::sanitize_ident(&full);
         }
     }
     full

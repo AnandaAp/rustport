@@ -1210,5 +1210,90 @@ fn v023_beta02_security_and_regression_suite() {
     assert!(!cmds_rs.contains("fake_tpl"), "{cmds_rs}");
     assert!(!cmds_rs.contains('\u{202E}'), "{cmds_rs}");
 
+    // 4. Tauri --resume without --force warns when src/commands.rs is created alongside preserved src/main.rs,
+    //    and --resume --force suppresses the warning.
+    let tauri_resume_out = base.join("tauri_resume_warn");
+    fs::create_dir_all(tauri_resume_out.join("src")).unwrap();
+    fs::write(tauri_resume_out.join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(
+        tauri_resume_out.join("PORTING_STATE.json"),
+        "{\"schema_version\":1,\"framework\":\"tauri\",\"truncated\":false,\"converted_modules\":[],\"preexisting_modules\":[],\"warnings\":[],\"pending\":[]}",
+    )
+    .unwrap();
+    let tr_warn = run_port_with_only(
+        &PortOptions {
+            source: tauri_src.clone(),
+            output: tauri_resume_out.clone(),
+            copy_assets: false,
+            files_only: false,
+            resume: true,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        tauri_fw,
+        &[],
+    )
+    .unwrap();
+    assert!(
+        tr_warn
+            .warnings
+            .iter()
+            .any(|w| w.contains("src/commands.rs") && w.contains("--force")),
+        "expected Tauri resume split-brain warning, got: {:?}",
+        tr_warn.warnings
+    );
+
+    let tr_force = run_port_with_only(
+        &PortOptions {
+            source: tauri_src.clone(),
+            output: tauri_resume_out.clone(),
+            copy_assets: false,
+            files_only: false,
+            resume: true,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits {
+                allow_overwrite: true,
+                ..SafetyLimits::default()
+            },
+        },
+        tauri_fw,
+        &[],
+    )
+    .unwrap();
+    assert!(
+        !tr_force.warnings.iter().any(|w| w.contains("--force")),
+        "expected --force to suppress split-brain warning, got: {:?}",
+        tr_force.warnings
+    );
+
+    // 5. Go rune literal `ch == '"'` must not invert quote parity in backend route extraction
+    let go_src = base.join("go_rune_src");
+    let go_out = base.join("go_rune_out");
+    fs::create_dir_all(&go_src).unwrap();
+    fs::write(
+        go_src.join("main.go"),
+        "package main\nfunc main() { if ch == '\"' { r.GET(\"/rune/ok\", h) } }\n",
+    )
+    .unwrap();
+    run_port_with_only(
+        &PortOptions {
+            source: go_src.clone(),
+            output: go_out.clone(),
+            copy_assets: false,
+            files_only: false,
+            resume: false,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        axum_fw,
+        &[],
+    )
+    .unwrap();
+    let go_routes = fs::read_to_string(go_out.join("src/routes.rs")).unwrap();
+    assert!(go_routes.contains("/rune/ok"), "{go_routes}");
+
     let _ = fs::remove_dir_all(&base);
 }

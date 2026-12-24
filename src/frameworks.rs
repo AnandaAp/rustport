@@ -285,7 +285,36 @@ fn sanitize_prompt_echo(raw: &str) -> String {
     let mut out = String::new();
     let mut count = 0usize;
     let mut truncated = false;
-    for c in raw.chars() {
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        // Strip full ANSI CSI (`ESC [ ... <final>`) and OSC (`ESC ] ... BEL/ST`) sequences.
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for ch in chars.by_ref() {
+                        if ('@'..='~').contains(&ch) {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(ch) = chars.next() {
+                        if ch == '\x07' {
+                            break;
+                        }
+                        if ch == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
+            }
+        }
         if c.is_control()
             || matches!(
                 c,
@@ -544,9 +573,13 @@ mod tests {
         assert!(!err_fw.contains('\u{202E}'), "{err_fw}");
         assert!(err_fw.contains("..."), "{err_fw}");
 
+        assert!(!err_fw.contains("[31m"), "CSI payload must be stripped: {err_fw}");
+
         let err_yn = parse_yes_no("\x1b]52;c;bad\x07\u{202E}nope", false).unwrap_err();
         assert!(!err_yn.contains('\x1b'), "{err_yn}");
         assert!(!err_yn.contains('\x07'), "{err_yn}");
+        assert!(!err_yn.contains("52;c;bad"), "OSC payload must be stripped: {err_yn}");
         assert!(!err_yn.contains('\u{202E}'), "{err_yn}");
+        assert!(err_yn.contains("'nope'"), "{err_yn}");
     }
 }
