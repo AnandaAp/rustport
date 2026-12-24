@@ -553,4 +553,111 @@ mod tests {
         assert_eq!(yew.matches("#[at(\"/404\")]").count(), 1, "{yew}");
         assert!(yew.contains("#[at(\"/_not_found\")]"), "{yew}");
     }
+
+    #[test]
+    fn mutated_file_routes_never_panics_seeded_lcg() {
+        let prefixes = [
+            "app/",
+            "src/app/",
+            "src/routes/",
+            "src/pages/",
+            "pages/",
+        ];
+        let segs = [
+            "blog",
+            "[id]",
+            "[...slug]",
+            "[[...opt]]",
+            "(group)",
+            "_private",
+            "404",
+            "not-found",
+            "a-b.c",
+            "🦀",
+            "x:y",
+            "type",
+            "match",
+            "[",
+            "]",
+            "[[",
+            "]]",
+            "[]",
+            "[...",
+            "(",
+            ")",
+            "..",
+            ".",
+            "\\",
+            "\"",
+            "\n",
+            "\0",
+        ];
+        let leaves = [
+            "page.tsx",
+            "page.jsx",
+            "+page.svelte",
+            "index.astro",
+            "about.astro",
+            "bad.txt",
+        ];
+        let mut seed: u64 = 0x0040_07E5_0242;
+        let next = |s: &mut u64| -> usize {
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (*s >> 33) as usize
+        };
+
+        let mut jsx_files = Vec::new();
+        let mut sfc_files = Vec::new();
+        for _ in 0..256 {
+            let prefix = prefixes[next(&mut seed) % prefixes.len()];
+            let depth = next(&mut seed) % 5;
+            let mut path = String::from(prefix);
+            for _ in 0..depth {
+                path.push_str(segs[next(&mut seed) % segs.len()]);
+                path.push('/');
+            }
+            let leaf = leaves[next(&mut seed) % leaves.len()];
+            path.push_str(leaf);
+            let _ = parse_file_route(&path);
+            if leaf.ends_with(".tsx") || leaf.ends_with(".jsx") {
+                jsx_files.push(path);
+            } else if leaf.ends_with(".svelte") || leaf.ends_with(".astro") {
+                sfc_files.push(path);
+            }
+        }
+
+        let scan = ProjectScan {
+            root: std::path::PathBuf::from("."),
+            project_name: "fuzz-routes".to_string(),
+            detected_stacks: vec!["Next.js".to_string()],
+            recommended_frameworks: vec![],
+            total_files: jsx_files.len() + sfc_files.len(),
+            total_bytes: 0,
+            skipped_symlinks: 0,
+            skipped_dirs: 0,
+            truncated: false,
+            by_extension: std::collections::BTreeMap::new(),
+            html_files: vec![],
+            jsx_files,
+            sfc_files,
+            css_files: vec![],
+            asset_files: vec![],
+            code_files: vec![],
+            other_files: vec![],
+            excluded_files: vec![],
+            warnings: vec![],
+        };
+
+        let routes = extract_page_routes(&scan, &[]);
+        assert!(!routes.is_empty(), "expected non-empty extracted routes");
+        for fw in ["dioxus", "leptos", "yew"] {
+            let code = render_router_stub(fw, &routes)
+                .unwrap_or_else(|| panic!("expected Some(code) for {fw}"));
+            assert!(!code.contains('\u{1}'));
+            assert!(!code.contains('\u{2}'));
+            assert!(!code.contains('\0'));
+        }
+    }
 }

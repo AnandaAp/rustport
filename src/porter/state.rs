@@ -773,3 +773,95 @@ impl PortStatus {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mutated_porting_state_json_never_panics_seeded_lcg() {
+        let base = r#"{"schema_version":1,"framework":"dioxus","truncated":false,"converted_modules":["src/converted/app.rs"],"preexisting_modules":[],"styles":[{"source":"src/app.css","copied_to":"assets/app.css"}],"assets":[],"warnings":[],"pending":[{"path":"src/index.ts","status":"pending"},{"path":"src/big.tsx","status":"skipped","reason":"exceeds max_bytes"}]}"#;
+
+        // Baseline valid state parses cleanly and round-trips valid JSON.
+        let ok = parse_port_status(base, "out", 10).expect("baseline state");
+        assert_eq!(ok.framework, "dioxus");
+        assert_eq!(ok.converted_modules.len(), 1);
+        assert_eq!(ok.pending_files.len(), 1);
+        assert_eq!(ok.skipped_with_reason.len(), 1);
+        assert!(json::parse(&ok.to_json()).is_ok());
+
+        // Syntactically valid JSON containing hostile semantic payloads must all be rejected.
+        for hostile in [
+            r#"{"schema_version":2,"framework":"dioxus"}"#,
+            r#"{"schema_version":1,"framework":"../bad"}"#,
+            r#"{"schema_version":1,"framework":"dioxus","converted_modules":["../escape.rs"]}"#,
+            r#"{"schema_version":1,"framework":"dioxus","pending":[{"path":"C:\\Windows","status":"pending"}]}"#,
+            r#"{"schema_version":1,"framework":"dioxus","pending":[{"path":"a.ts","status":"unknown"}]}"#,
+            r#"{"schema_version":1,"framework":"dioxus","warnings":["ok\u0007bell"]}"#,
+        ] {
+            assert!(
+                parse_port_status(hostile, "out", 5).is_err(),
+                "hostile state must be rejected: {hostile}"
+            );
+        }
+
+        let tokens: &[&str] = &[
+            "null",
+            "[]",
+            "{",
+            "}",
+            "\"",
+            r"\u0000",
+            "99999999999999999999",
+            "🦀",
+        ];
+        let mut seed: u64 = 0x57A7_E024_0002;
+        let next = |s: &mut u64| -> usize {
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (*s >> 33) as usize
+        };
+
+        let base_bytes = base.as_bytes();
+        for _ in 0..256 {
+            let mut mutated = base_bytes.to_vec();
+            let ops = 1 + (next(&mut seed) % 5);
+            for _ in 0..ops {
+                let kind = next(&mut seed) % 3;
+                if kind == 0 && !mutated.is_empty() {
+                    let pos = next(&mut seed) % mutated.len();
+                    // Full byte range (0..=255) exercises UTF-8 error paths too.
+                    mutated[pos] = (next(&mut seed) % 256) as u8;
+                } else if kind == 1 && !mutated.is_empty() {
+                    let pos = next(&mut seed) % mutated.len();
+                    let end = (pos + 1 + (next(&mut seed) % 12)).min(mutated.len());
+                    mutated.drain(pos..end);
+                } else {
+                    let pos = next(&mut seed) % (mutated.len() + 1);
+                    let tok = tokens[next(&mut seed) % tokens.len()].as_bytes();
+                    mutated.splice(pos..pos, tok.iter().copied());
+                }
+            }
+            if let Ok(s) = std::str::from_utf8(&mutated) {
+                if let Ok(status) = parse_port_status(s, "out", 5) {
+                    assert!(status.next_batch.len() <= 5);
+                    assert!(!status.framework.is_empty());
+                    assert!(!status.framework.contains(".."));
+                    assert!(!status.framework.contains('/'));
+                    assert!(!status.framework.contains('\\'));
+                    assert!(!status.framework.chars().any(|c| c.is_control()));
+                    for m in status
+                        .converted_modules
+                        .iter()
+                        .chain(status.preexisting_modules.iter())
+                    {
+                        assert!(!m.contains(".."), "unsafe module: {m}");
+                        assert!(!m.contains('\\'), "unsafe module: {m}");
+                    }
+                    assert!(json::parse(&status.to_json()).is_ok());
+                }
+            }
+        }
+    }
+}

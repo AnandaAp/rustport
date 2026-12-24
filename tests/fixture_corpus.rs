@@ -435,3 +435,144 @@ fn direct_jsx_and_sfc_converters_pass_syntax_guardrail() {
         assert_rust_output_syntax_guardrail(&format!("astro/{target:?}"), &astro_out);
     }
 }
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn fixture_corpus_express_api_to_axum() {
+    let axum_fw = frameworks::find("axum").expect("axum framework");
+    let express_src = fixture_root("express-api");
+    let express_scan =
+        scan_project(&express_src, &SafetyLimits::default()).expect("scan express-api");
+    assert!(
+        express_scan
+            .detected_stacks
+            .iter()
+            .any(|s| s == "Node.js Backend"),
+        "expected Node.js Backend stack in {:?}",
+        express_scan.detected_stacks
+    );
+    let axum_out = TempDirGuard(temp_output("express-api-axum"));
+    let axum_report = run_port(
+        &PortOptions {
+            source: express_src,
+            output: axum_out.0.clone(),
+            copy_assets: false,
+            files_only: false,
+            resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
+            limits: SafetyLimits::default(),
+        },
+        axum_fw,
+    )
+    .expect("real port express-api -> axum");
+    assert!(
+        axum_report
+            .written_files
+            .iter()
+            .any(|f| f == "src/routes.rs"),
+        "written: {:?}",
+        axum_report.written_files
+    );
+    let routes_rs = fs::read_to_string(axum_out.0.join("src/routes.rs")).expect("routes.rs");
+    assert_rust_output_syntax_guardrail("express-api/src/routes.rs", &routes_rs);
+    // All 4 routes + HTTP verbs must be present.
+    assert!(routes_rs.contains("\"/health\""), "{routes_rs}");
+    assert!(routes_rs.contains("get(get_health)"), "{routes_rs}");
+    assert!(routes_rs.contains("\"/users\""), "{routes_rs}");
+    assert!(routes_rs.contains("post(post_users)"), "{routes_rs}");
+    assert!(routes_rs.contains("\"/users/{id}\""), "{routes_rs}");
+    assert!(routes_rs.contains("get(get_users_id)"), "{routes_rs}");
+    assert!(routes_rs.contains("delete(delete_users_id)"), "{routes_rs}");
+    // Template literal fake routes and client calls must be suppressed.
+    assert!(!routes_rs.contains("fake-open"), "{routes_rs}");
+    assert!(!routes_rs.contains("fake-inside-template"), "{routes_rs}");
+    assert!(!routes_rs.contains("external/ignore"), "{routes_rs}");
+
+    let axum_status = rustport::porter::read_port_status(&axum_out.0, 10).expect("axum status");
+    assert_eq!(axum_status.framework, "axum");
+    assert!(!axum_status.truncated);
+    assert!(
+        !axum_status.pending_files.is_empty(),
+        "expected JS backend files tracked as pending: {:?}",
+        axum_status
+    );
+}
+
+#[test]
+fn fixture_corpus_electron_app_to_tauri() {
+    let tauri_fw = frameworks::find("tauri").expect("tauri framework");
+    let electron_src = fixture_root("electron-app");
+    let electron_scan =
+        scan_project(&electron_src, &SafetyLimits::default()).expect("scan electron-app");
+    assert!(
+        electron_scan
+            .detected_stacks
+            .iter()
+            .any(|s| s.contains("Electron")),
+        "expected Electron stack in {:?}",
+        electron_scan.detected_stacks
+    );
+    let tauri_out = TempDirGuard(temp_output("electron-app-tauri"));
+    let tauri_report = run_port(
+        &PortOptions {
+            source: electron_src,
+            output: tauri_out.0.clone(),
+            copy_assets: false,
+            files_only: false,
+            resume: false,
+            exclude: Vec::new(),
+            warnings: Vec::new(),
+            limits: SafetyLimits::default(),
+        },
+        tauri_fw,
+    )
+    .expect("real port electron-app -> tauri");
+    assert!(
+        tauri_report
+            .written_files
+            .iter()
+            .any(|f| f == "src/commands.rs"),
+        "written: {:?}",
+        tauri_report.written_files
+    );
+    let commands_rs =
+        fs::read_to_string(tauri_out.0.join("src/commands.rs")).expect("commands.rs");
+    assert_rust_output_syntax_guardrail("electron-app/src/commands.rs", &commands_rs);
+    // Deduplicated across main.ts + preload.ts: each handler emitted exactly once.
+    assert_eq!(
+        commands_rs.matches("pub async fn files_read").count(),
+        1,
+        "{commands_rs}"
+    );
+    assert_eq!(
+        commands_rs.matches("pub async fn app_quit").count(),
+        1,
+        "{commands_rs}"
+    );
+    assert_eq!(
+        commands_rs.matches("pub async fn app_version").count(),
+        1,
+        "{commands_rs}"
+    );
+    // Template literal fake channels must not leak in either normalized or raw form.
+    assert!(!commands_rs.contains("fake_open"), "{commands_rs}");
+    assert!(!commands_rs.contains("fake:open"), "{commands_rs}");
+    assert!(!commands_rs.contains("fake_multiline"), "{commands_rs}");
+    assert!(!commands_rs.contains("fake:multiline"), "{commands_rs}");
+
+    let tauri_status = rustport::porter::read_port_status(&tauri_out.0, 10).expect("tauri status");
+    assert_eq!(tauri_status.framework, "tauri");
+    assert!(!tauri_status.truncated);
+    assert!(
+        !tauri_status.pending_files.is_empty(),
+        "expected TS desktop files tracked as pending: {:?}",
+        tauri_status
+    );
+}

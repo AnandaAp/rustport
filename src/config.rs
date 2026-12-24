@@ -528,4 +528,42 @@ mod tests {
         // Hostile pattern cannot hang the matcher.
         assert!(!glob_match("**/**/**/**/x", &"a/".repeat(200)));
     }
+
+    #[test]
+    fn mutated_glob_match_never_panics_and_resists_redos_seeded_lcg() {
+        let alphabet: &[char] = &['a', 'b', '/', '\\', '*', '?', '.', '-', '_', '\0', '🦀'];
+        let mut seed: u64 = 0x5EED_C0DE_0242;
+        let next = |s: &mut u64| -> usize {
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (*s >> 33) as usize
+        };
+
+        assert!(glob_match("", ""));
+        assert!(!glob_match("", "a"));
+
+        for _ in 0..512 {
+            let plen = next(&mut seed) % 36;
+            let tlen = next(&mut seed) % 48;
+            let pat: String = (0..plen)
+                .map(|_| alphabet[next(&mut seed) % alphabet.len()])
+                .collect();
+            let txt: String = (0..tlen)
+                .map(|_| alphabet[next(&mut seed) % alphabet.len()])
+                .collect();
+            let _ = glob_match(&pat, &txt);
+            let _ = is_excluded(&txt, std::slice::from_ref(&pat));
+            if !pat.contains('*') && !pat.contains('?') {
+                assert!(glob_match(&pat, &pat), "literal self-match failed for {pat:?}");
+            }
+        }
+
+        // Classic ReDoS wildcard-flood and nested `**/a/**` patterns must finish without panic.
+        let redos_pat = format!("{}b", "*a".repeat(24));
+        let redos_txt = format!("{}c", "a".repeat(64));
+        assert!(!glob_match(&redos_pat, &redos_txt));
+        let redos_nested = format!("{}b", "**/a/".repeat(16));
+        assert!(!glob_match(&redos_nested, &"a/".repeat(64)));
+    }
 }

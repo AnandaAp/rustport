@@ -1,0 +1,9 @@
+{
+  "name": "electron-app-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "main": "src/main.ts",
+  "devDependencies": {
+    "electron": "^31.0.0"
+  }
+}
