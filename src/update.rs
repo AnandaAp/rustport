@@ -837,6 +837,11 @@ mod tests {
         assert!(err_s.contains("'wat'"), "{err_s}");
 
         // DCS, APC, PM, SOS (7-bit ST and C1 ST), and charset designations must be stripped cleanly.
+        // Original casing is preserved in error reflection before sanitization.
+        let mut r_case = io::Cursor::new(&b"Maybe\n"[..]);
+        let err_case = run_confirm_update_io(&mut r_case, &mut out, "0.2.2", "0.2.3").unwrap_err();
+        assert!(err_case.to_string().contains("'Maybe'"), "{err_case}");
+
         let esc_extra = "\x1bP1$qbad\x1b\\\x1b_apc\u{009C}\x1b^pm\x1b\\\x1bXsos\x1b\\\x1b(B\x1b-Aok";
         assert_eq!(sanitize_terminal_echo(esc_extra), "ok");
 

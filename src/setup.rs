@@ -440,14 +440,16 @@ pub fn run_setup(
         ));
     }
 
-    if !dry_run {
-        let _ = ensure_config_dir_no_symlink(&config_dir)?;
-    }
+    let root = if dry_run {
+        config_dir.clone()
+    } else {
+        ensure_config_dir_no_symlink(&config_dir)?
+    };
 
     let mut items = Vec::with_capacity(targets.len());
     for target in targets {
         let fname = target.snippet_file_name();
-        let dest = config_dir.join(fname);
+        let dest = root.join(fname);
         let exists = match fs::symlink_metadata(&dest) {
             Ok(_) => true,
             Err(e) if e.kind() == io::ErrorKind::NotFound => false,
@@ -483,13 +485,13 @@ pub fn run_setup(
         });
     }
 
-    let marker_path = config_dir
+    let marker_path = root
         .join(ONBOARDING_MARKER_NAME)
         .to_string_lossy()
         .replace('\\', "/");
 
     Ok(SetupReport {
-        config_dir: config_dir.to_string_lossy().replace('\\', "/"),
+        config_dir: root.to_string_lossy().replace('\\', "/"),
         marker_path,
         dry_run,
         items,
@@ -622,5 +624,23 @@ mod tests {
         assert!(!is_safe_base_dir(Path::new(&traversal)));
         let ctl = format!("{root}foo\nbar");
         assert!(!is_safe_base_dir(Path::new(&ctl)));
+    }
+
+    #[test]
+    fn ensure_config_dir_rejects_non_dir_ancestor() {
+        let tmp = env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("rustport-setup-nondir-test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let file_ancestor = tmp.join("blocker_file");
+        fs::write(&file_ancestor, b"not a dir").unwrap();
+
+        let err = ensure_config_dir_no_symlink(&file_ancestor.join("sub")).unwrap_err();
+        assert_eq!(err.kind, safety::ErrorKind::Safety);
+        assert!(err.to_string().contains("real directory"), "{err}");
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
