@@ -56,7 +56,7 @@ struct IpcAcc {
     saw_renderer_invoke: bool,
     saw_renderer_send: bool,
     source_files: Vec<String>,
-    extra_source_files: HashSet<String>,
+    extra_sources: usize,
 }
 
 /// Extract Electron IPC channels (`ipcMain.handle/handleOnce/on`,
@@ -133,6 +133,7 @@ where
         };
 
         let clean_rel = sanitize_single_line(&rel.replace('\\', "/"));
+        let mut seen_in_file: HashSet<String> = HashSet::new();
         for (channel, kind) in extract_ipc_from_source(&source) {
             let clean_ch = sanitize_single_line(channel.trim());
             if clean_ch.is_empty() || clean_ch.len() > MAX_CHANNEL_LEN {
@@ -145,14 +146,16 @@ where
                     IpcKind::RendererInvoke => entry.saw_renderer_invoke = true,
                     IpcKind::RendererSend => entry.saw_renderer_send = true,
                 }
-                if !entry.source_files.contains(&clean_rel) {
+                let first_in_file = seen_in_file.insert(clean_ch);
+                if first_in_file && !entry.source_files.contains(&clean_rel) {
                     if entry.source_files.len() < MAX_SOURCES_PER_CMD {
                         entry.source_files.push(clean_rel.clone());
                     } else {
-                        entry.extra_source_files.insert(clean_rel.clone());
+                        entry.extra_sources = entry.extra_sources.saturating_add(1);
                     }
                 }
             } else if acc.len() < MAX_IPC_COMMANDS {
+                seen_in_file.insert(clean_ch.clone());
                 acc.push(IpcAcc {
                     channel: clean_ch,
                     saw_main_handle: kind == IpcKind::MainHandle,
@@ -160,7 +163,7 @@ where
                     saw_renderer_invoke: kind == IpcKind::RendererInvoke,
                     saw_renderer_send: kind == IpcKind::RendererSend,
                     source_files: vec![clean_rel.clone()],
-                    extra_source_files: HashSet::new(),
+                    extra_sources: 0,
                 });
             }
         }
@@ -192,8 +195,6 @@ where
         used_names.push(cmd_name.clone());
         used_names.push(format!("__cmd__{cmd_name}"));
 
-        let saw_rpc = entry.saw_main_handle || entry.saw_renderer_invoke;
-        let saw_event = entry.saw_main_event || entry.saw_renderer_send;
         let direction = match (
             entry.saw_main_handle,
             entry.saw_renderer_invoke,
@@ -209,16 +210,14 @@ where
             (false, false, true, true) => "on + send (event)",
             (false, false, true, false) => "ipcMain.on (event)",
             (false, false, false, true) => "ipcRenderer.send (event)",
-            _ if saw_rpc && saw_event => "ipc (rpc + event)",
-            _ if saw_event => "ipc (event)",
-            _ => "ipc",
+            (false, false, false, false) => "ipc",
         };
         commands.push(TauriIpcCommand {
             channel: entry.channel,
             command_name: cmd_name,
             direction,
             source_files: entry.source_files,
-            extra_sources: entry.extra_source_files.len(),
+            extra_sources: entry.extra_sources,
         });
     }
 
@@ -309,7 +308,7 @@ fn skip_optional_ts_generic(s: &str) -> &str {
             continue;
         }
         match b {
-            b'\'' | b'"' => in_quote = Some(b),
+            b'\'' | b'"' | b'`' => in_quote = Some(b),
             b'<' => depth += 1,
             b'>' => {
                 depth -= 1;
@@ -573,6 +572,12 @@ ipcRenderer.invoke('shared:ping');
         let (cmds2, _) = extract_tauri_ipc_commands(&scan2, 1024 * 1024, |_| true);
         let ping2 = cmds2.iter().find(|c| c.channel == "shared:ping").unwrap();
         assert_eq!(ping2.extra_sources, 4);
+
+        fs::write(dir.join("mixed.js"), edge_src).unwrap();
+        let scan3 = scan_project(&dir, &SafetyLimits::default()).unwrap();
+        let (cmds3, _) = extract_tauri_ipc_commands(&scan3, 1024 * 1024, |_| true);
+        let mixed = cmds3.iter().find(|c| c.channel == "mixed:ch").unwrap();
+        assert_eq!(mixed.direction, "ipcMain.handle + event");
 
         let _ = fs::remove_dir_all(&dir);
     }
