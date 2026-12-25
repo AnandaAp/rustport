@@ -175,3 +175,4 @@ pub mod sfc_convert;
 pub mod templates;
 pub mod ui;
 pub mod update;
+pub mod verify;

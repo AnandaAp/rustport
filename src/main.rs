@@ -24,6 +24,7 @@ use rustport::setup;
 use rustport::sfc_convert::{self, SfcFormat};
 use rustport::ui;
 use rustport::update;
+use rustport::verify;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -47,6 +48,7 @@ USAGE:
                 [--dry-run] [--force] [--max-files N] [--max-bytes N]
                 [--no-config] [--json]
   rustport status --output <DIR> [--limit N] [--json]
+  rustport verify --output <DIR> [--limit N] [--strict] [--json]
   rustport update [--latest <VERSION>] [--release-json <FILE|->] [--no-prompt] [--json]
   rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--copy|--symlink] [--refresh] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]
   rustport completions <bash|zsh|fish|powershell>
@@ -96,6 +98,7 @@ fn main() -> ExitCode {
         "convert-sfc" => cmd_convert(rest, ConvertCmd::Sfc),
         "port" => cmd_port(rest),
         "status" => cmd_status(rest),
+        "verify" => cmd_verify(rest),
         "update" | "/update" => cmd_update(rest),
         "setup" => cmd_setup(rest),
         "completions" => cmd_completions(rest),
@@ -599,6 +602,72 @@ fn cmd_status(args: &[String]) -> ExitCode {
                     &status.to_human(),
                     ui::Style::stdout(),
                 ))
+            }
+        }
+        Err(e) => handle_err(&e),
+    }
+}
+
+fn cmd_verify(args: &[String]) -> ExitCode {
+    let mut output: Option<PathBuf> = None;
+    let mut limit = verify::DEFAULT_VERIFY_LIMIT;
+    let mut strict = false;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => return print_help(),
+            "-o" | "--output" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return usage_err("--output requires a directory path");
+                };
+                output = Some(PathBuf::from(val));
+            }
+            "--limit" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return usage_err("--limit requires a positive integer");
+                };
+                match val.parse::<usize>() {
+                    Ok(n) if (1..=verify::MAX_VERIFY_LIMIT).contains(&n) => limit = n,
+                    _ => {
+                        return usage_err(&format!(
+                            "--limit must be an integer between 1 and {} (got '{val}')",
+                            verify::MAX_VERIFY_LIMIT
+                        ));
+                    }
+                }
+            }
+            "--strict" => strict = true,
+            "--json" => as_json = true,
+            flag => return usage_err(&format!("unknown flag '{flag}' for verify")),
+        }
+        i += 1;
+    }
+
+    let Some(output_dir) = output else {
+        return usage_err("verify requires --output <DIR>");
+    };
+
+    match verify::verify_port_output(&output_dir, limit) {
+        Ok(report) => {
+            let write_code = if as_json {
+                write_stdout(&report.to_json())
+            } else {
+                write_stdout(&ui::highlight_human_output(
+                    &report.to_human(),
+                    ui::Style::stdout(),
+                ))
+            };
+            if write_code != ExitCode::SUCCESS {
+                return write_code;
+            }
+            if strict && !report.passed {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
             }
         }
         Err(e) => handle_err(&e),

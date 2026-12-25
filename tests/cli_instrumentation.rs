@@ -1555,3 +1555,120 @@ fn v030_rc01_setup_refresh_and_update_non_tty_e2e() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v030_alpha02_verify_cli_strict_and_mcp_e2e() {
+    let dir = temp_root("v030_alpha02_verify");
+    let src = dir.join("src_app");
+    let out = dir.join("out_app");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(
+        src.join("package.json"),
+        r#"{"name":"demo","dependencies":{"react":"18.2.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/Home.jsx"),
+        "export default function Home() { return <main><h1>Hello</h1></main>; }\n",
+    )
+    .unwrap();
+
+    // 1. Port project cleanly
+    let port_run = Command::new(bin())
+        .args(["port", "--source"])
+        .arg(&src)
+        .arg("--output")
+        .arg(&out)
+        .args(["--framework", "dioxus", "--no-config"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        port_run.status.code(),
+        Some(0),
+        "port failed: {}",
+        String::from_utf8_lossy(&port_run.stderr)
+    );
+
+    // 2. Clean output passes `rustport verify --strict --json` with exit 0
+    let clean = Command::new(bin())
+        .args(["verify", "--output"])
+        .arg(&out)
+        .args(["--strict", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        clean.status.code(),
+        Some(0),
+        "clean verify stderr: {}",
+        String::from_utf8_lossy(&clean.stderr)
+    );
+    let clean_out = String::from_utf8(clean.stdout).unwrap();
+    assert!(clean_out.contains("\"schema_version\": 1"), "{clean_out}");
+    assert!(clean_out.contains("\"command\": \"verify\""), "{clean_out}");
+    assert!(clean_out.contains("\"passed\": true"), "{clean_out}");
+
+    // 3. Inject drift: orphaned file + placeholder
+    fs::write(
+        out.join("src/converted/orphan_extra.rs"),
+        "// {{rustport: unresolved expr}}\npub fn orphan() {}\n",
+    )
+    .unwrap();
+
+    // Non-strict verify exits 0 with passed: false
+    let drifted = Command::new(bin())
+        .args(["verify", "--output"])
+        .arg(&out)
+        .args(["--json"])
+        .output()
+        .unwrap();
+    assert_eq!(drifted.status.code(), Some(0));
+    let drifted_out = String::from_utf8(drifted.stdout).unwrap();
+    assert!(drifted_out.contains("\"passed\": false"), "{drifted_out}");
+    assert!(drifted_out.contains("src/converted/orphan_extra.rs"), "{drifted_out}");
+    assert!(drifted_out.contains("\"placeholder_total\": 1"), "{drifted_out}");
+
+    // Strict verify exits 1 on drift
+    let strict_fail = Command::new(bin())
+        .args(["verify", "--output"])
+        .arg(&out)
+        .args(["--strict"])
+        .output()
+        .unwrap();
+    assert_eq!(strict_fail.status.code(), Some(1));
+    let strict_human = String::from_utf8(strict_fail.stdout).unwrap();
+    assert!(strict_human.contains("DRIFT DETECTED"), "{strict_human}");
+
+    // Invalid --limit exits 2
+    let bad_limit = Command::new(bin())
+        .args(["verify", "--output"])
+        .arg(&out)
+        .args(["--limit", "0"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_limit.status.code(), Some(2));
+
+    // 4. MCP `verify` tool returns structured verify JSON
+    let out_escaped = out.to_string_lossy().replace('\\', "\\\\");
+    let mcp_req = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"verify\",\"arguments\":{{\"output\":\"{out_escaped}\",\"limit\":20}}}}}}\n"
+    );
+    let mut child = Command::new(bin())
+        .args(["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        child.stdin.as_mut().unwrap().write_all(mcp_req.as_bytes()).unwrap();
+    }
+    let mcp_out = child.wait_with_output().unwrap();
+    assert_eq!(mcp_out.status.code(), Some(0));
+    let mcp_stdout = String::from_utf8(mcp_out.stdout).unwrap();
+    assert!(mcp_stdout.contains("\\\"command\\\": \\\"verify\\\""), "{mcp_stdout}");
+    assert!(mcp_stdout.contains("\\\"passed\\\": false"), "{mcp_stdout}");
+    assert!(mcp_stdout.contains("orphan_extra.rs"), "{mcp_stdout}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
