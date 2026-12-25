@@ -99,29 +99,36 @@ fn is_safe_mod_ident(raw: &str) -> bool {
             .unwrap_or(true)
 }
 
+fn is_control_or_bidi(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+fn strip_control_and_bidi(raw: &str) -> String {
+    raw.chars().filter(|c| !is_control_or_bidi(*c)).collect()
+}
+
 fn is_safe_style_path(raw: &str) -> bool {
     // Strip control and BiDi/zero-width chars before inspecting so obfuscated
     // schemes or protocol-relative paths (`\n//evil.com`, `ht\ttps:`) cannot bypass.
-    let cleaned: String = raw
-        .chars()
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(
-                    c,
-                    '\u{061C}'
-                        | '\u{200B}'..='\u{200F}'
-                        | '\u{2028}'..='\u{202E}'
-                        | '\u{2066}'..='\u{2069}'
-                        | '\u{FEFF}'
-                )
-        })
-        .collect();
+    let cleaned = strip_control_and_bidi(raw);
     let trimmed = cleaned.trim();
+    let lower = trimmed.to_ascii_lowercase();
     if trimmed.is_empty()
         || trimmed.starts_with("//")
         || trimmed.contains('\\')
         || trimmed.contains('?')
         || trimmed.contains('#')
+        || lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
     {
         return false;
     }
@@ -347,9 +354,10 @@ pub fn main_rs_with_styles(
                         "// Tailwind entry detected: compile with `npx @tailwindcss/cli` before bundling.\n",
                     );
                 }
+                let clean_path = strip_control_and_bidi(&style.path);
                 let asset_path = safety::escape_rust_str(&format!(
                     "/{}",
-                    style.path.trim_start_matches('/')
+                    clean_path.trim().trim_start_matches('/')
                 ));
                 style_consts.push_str(&format!(
                     "const STYLE_{idx}: Asset = asset!(\"{asset_path}\");\n"
@@ -778,6 +786,20 @@ mod tests {
         assert!(!is_safe_style_path("\t\n//evil.com/a.css"));
         assert!(!is_safe_style_path("\u{200B}//evil.com/a.css"));
         assert!(!is_safe_style_path("ht\ttps://evil.com/a.css"));
+        assert!(!is_safe_style_path("assets/%2e%2e/secret.css"));
+        assert!(!is_safe_style_path("assets/%2Fsecret.css"));
+        assert!(!is_safe_style_path("assets/%5c../secret.css"));
+        let bidi_dioxus = main_rs_with_styles(
+            "dioxus",
+            "App",
+            &[],
+            &[WiredStylesheet {
+                path: "assets/a\u{202E}b.css".to_string(),
+                is_tailwind: false,
+            }],
+        );
+        assert!(!bidi_dioxus.contains('\u{202E}'), "{bidi_dioxus}");
+        assert!(bidi_dioxus.contains("asset!(\"/assets/ab.css\")"), "{bidi_dioxus}");
     }
 
     #[test]
