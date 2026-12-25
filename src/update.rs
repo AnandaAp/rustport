@@ -527,7 +527,7 @@ impl UpdateReport {
 const MAX_UPDATE_PROMPT_BYTES: usize = 1024;
 const MAX_UPDATE_ECHO_CHARS: usize = 64;
 
-fn sanitize_update_echo(raw: &str) -> String {
+pub(crate) fn sanitize_terminal_echo(raw: &str) -> String {
     let mut out = String::new();
     let mut count = 0usize;
     let mut truncated = false;
@@ -609,8 +609,8 @@ fn run_confirm_update_io<R: BufRead, W: Write>(
     current: &str,
     latest: &str,
 ) -> Result<bool, SafetyError> {
-    let safe_current = sanitize_update_echo(current);
-    let safe_latest = sanitize_update_echo(latest);
+    let safe_current = sanitize_terminal_echo(current);
+    let safe_latest = sanitize_terminal_echo(latest);
     write!(
         writer,
         "Update rustport from v{safe_current} to v{safe_latest}? [y/N]: "
@@ -632,12 +632,14 @@ fn run_confirm_update_io<R: BufRead, W: Write>(
             "input line exceeds {MAX_UPDATE_PROMPT_BYTES}-byte limit"
         )));
     }
-    let trimmed = String::from_utf8_lossy(&buf).trim().to_ascii_lowercase();
-    match trimmed.as_str() {
+    let raw_str = String::from_utf8_lossy(&buf);
+    let trimmed = raw_str.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
         "" | "n" | "no" => Ok(false),
         "y" | "yes" => Ok(true),
-        other => {
-            let safe = sanitize_update_echo(other);
+        _ => {
+            let safe = sanitize_terminal_echo(trimmed);
             Err(SafetyError::new(format!(
                 "invalid yes/no response: '{safe}' (expected y or n)"
             )))
@@ -823,7 +825,7 @@ mod tests {
         assert_eq!(err_read.kind, crate::safety::ErrorKind::Runtime);
         assert!(err_read.to_string().contains("failed to read confirmation"), "{err_read}");
 
-        let hostile = b"\x1b[31m\x1b]52;c;bad\x07\xE2\x80\xAEwat\n";
+        let hostile = b"\x1b[31m\x1bP1$qbad\x1b\\\x1b]52;c;bad\x07\xE2\x80\xAEwat\n";
         let mut r_bad = io::Cursor::new(&hostile[..]);
         let err = run_confirm_update_io(&mut r_bad, &mut out, "0.2.2", "0.2.3").unwrap_err();
         let err_s = err.to_string();
@@ -835,8 +837,13 @@ mod tests {
         assert!(err_s.contains("'wat'"), "{err_s}");
 
         // DCS, APC, PM, SOS (7-bit ST and C1 ST), and charset designations must be stripped cleanly.
+        // Original casing is preserved in error reflection before sanitization.
+        let mut r_case = io::Cursor::new(&b"Maybe\n"[..]);
+        let err_case = run_confirm_update_io(&mut r_case, &mut out, "0.2.2", "0.2.3").unwrap_err();
+        assert!(err_case.to_string().contains("'Maybe'"), "{err_case}");
+
         let esc_extra = "\x1bP1$qbad\x1b\\\x1b_apc\u{009C}\x1b^pm\x1b\\\x1bXsos\x1b\\\x1b(B\x1b-Aok";
-        assert_eq!(sanitize_update_echo(esc_extra), "ok");
+        assert_eq!(sanitize_terminal_echo(esc_extra), "ok");
 
         // Defense-in-depth: version strings written to the prompt buffer are sanitized.
         let mut s_out = Vec::new();

@@ -30,7 +30,13 @@
   `prompts/get`): `port-project` and `continue-port`. Port is dry-run by
   default; a real write requires dry_run=false and confirm=true.
 - CLI with --json on scan, frameworks, port (--only/--file/--resume), status,
-  update (/update), doctor. Human terminal output adapts to TTY / NO_COLOR /
+  update (/update), setup (-a/--agent, -g/--global, --mcp/--plugin,
+  --skip-mcp/--skip-plugin, --copy/--symlink, --all, -l/--list, -y/--yes, --dry-run, --force,
+  --no-prompt), doctor. Default setup scope is project-level (-g for global;
+  pure `cargo install rustport`, zero npm wrapper). Bare `rustport` on first
+  interactive TTY auto-launches the wizard; human subcommands prompt [y/N]
+  once on stderr (onboarding_seen marker; suppress with --json, --no-prompt,
+  CI=true, or RUSTPORT_NO_ONBOARD=1). Human terminal output adapts to TTY / NO_COLOR /
   TERM=dumb (grouped tree for scan & port --dry-run, actionable exit-2 hints,
   TTY-only stderr progress; zero ANSI codes on pipes or --json). Exit codes:
   0 ok, 1 runtime error, 2 usage or safety violation.

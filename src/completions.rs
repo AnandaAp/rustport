@@ -12,6 +12,7 @@ pub const COMMANDS: &[&str] = &[
     "port",
     "status",
     "update",
+    "setup",
     "completions",
     "doctor",
     "mcp",
@@ -42,11 +43,22 @@ pub const FLAGS: &[&str] = &[
     "--latest",
     "--release-json",
     "--no-prompt",
+    "--agent",
+    "--global",
+    "--mcp",
+    "--plugin",
+    "--skip-mcp",
+    "--skip-plugin",
+    "--copy",
+    "--symlink",
+    "--all",
+    "--list",
+    "--yes",
     "--only",
     "--file",
 ];
 
-pub const SHORT_FLAGS: &[&str] = &["-h", "-V", "-s", "-o", "-f", "-i", "-t", "-c"];
+pub const SHORT_FLAGS: &[&str] = &["-h", "-V", "-s", "-o", "-f", "-i", "-t", "-c", "-a", "-g", "-l", "-y"];
 
 pub const SHELLS: &[&str] = &["bash", "zsh", "fish", "powershell"];
 
@@ -80,6 +92,8 @@ _rustport() {{
             COMPREPLY=( $(compgen -W "dioxus leptos yew" -- "$cur") ) ;;
         --format)
             COMPREPLY=( $(compgen -W "vue svelte astro" -- "$cur") ) ;;
+        --agent|-a)
+            COMPREPLY=( $(compgen -W "claude claude-code gemini gemini-cli codex cursor antigravity opencode generic all" -- "$cur") ) ;;
         completions)
             COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "$cur") ) ;;
         *)
@@ -115,6 +129,9 @@ _rustport() {{
             return ;;
         --format)
             _values 'format' vue svelte astro
+            return ;;
+        --agent|-a)
+            _values 'agent' claude claude-code gemini gemini-cli codex cursor antigravity opencode generic all
             return ;;
     esac
     case "${{words[2]}}" in
@@ -160,6 +177,8 @@ fn fish_script() -> String {
     );
     out.push_str("complete -c rustport -l target -xa 'dioxus leptos yew'\n");
     out.push_str("complete -c rustport -l format -xa 'vue svelte astro'\n");
+    out.push_str("complete -c rustport -l agent -xa 'claude claude-code gemini gemini-cli codex cursor antigravity opencode generic all'\n");
+    out.push_str("complete -c rustport -s a -xa 'claude claude-code gemini gemini-cli codex cursor antigravity opencode generic all'\n");
     for short in SHORT_FLAGS {
         let name = short.trim_start_matches('-');
         out.push_str(&format!("complete -c rustport -s {name}\n"));
@@ -191,6 +210,8 @@ Register-ArgumentCompleter -CommandName rustport -ScriptBlock {{
             $candidates = @('dioxus', 'leptos', 'yew')
         }} elseif ($prev -eq '--format') {{
             $candidates = @('vue', 'svelte', 'astro')
+        }} elseif ($prev -eq '--agent' -or $prev -eq '-a') {{
+            $candidates = @('claude', 'claude-code', 'gemini', 'gemini-cli', 'codex', 'cursor', 'antigravity', 'opencode', 'generic', 'all')
         }}
     }}
     $candidates |

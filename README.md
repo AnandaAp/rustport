@@ -11,12 +11,15 @@
 [![Agent Safe](https://img.shields.io/badge/agent--safe-strict%20guardrails-blue)](#agent-safety-guarantees)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](#license)
 
+[![rustport MCP server](https://mcprush.com/badge/rustport-mcp/card.svg)](https://mcprush.com/to/rustport-mcp?ref=badge)
+
 ---
 
 ## Quick start
 
 ```bash
 cargo install rustport
+rustport setup             # interactive wizard (project-first MCP + optional SKILL.md, --copy or --symlink)
 rustport scan --source ./my-react-app
 rustport port --source ./my-react-app --output ./my-dioxus-app --framework dioxus --dry-run
 ```
@@ -121,7 +124,7 @@ Commands enforce the following filesystem and CLI guardrails (see [AGENTS.md](./
 - **Bounded limits:** `--max-files` (default `5000`) and `--max-bytes` (default `256 MiB`, cumulative across converted HTML/JSX/SFC sources and copied assets). `convert-html`/`convert-jsx`/`convert-sfc` input is capped at 8 MiB.
 - **Portable generated names:** asset/module filenames are sanitized for every OS (Windows reserved names like `CON.png`, invalid characters, trailing dots/spaces, length caps) and case-insensitive collisions (`Logo.png` vs `logo.PNG` on NTFS/APFS) are deduped deterministically. Windows drive/UNC/backslash traversal and case-insensitive source/output overlap are refused on any host OS.
 - **Deterministic exit codes:** `0` = success, `1` = runtime error, `2` = usage or safety violation.
-- **Machine-readable output & adaptive human UI:** `--json` supported on `frameworks`, `scan`, `port`, `status`, `update`, and `doctor`. Human terminal output adapts to `IsTerminal`, `NO_COLOR`, and `TERM=dumb` (grouped ASCII tree for `scan` & `port --dry-run`, actionable `hint:` lines on exit code `2`, TTY-only `stderr` progress; zero ANSI codes on pipes or `--json`). Port JSON reports `truncated` and `skipped_with_reason`; no scanned file is dropped silently.
+- **Machine-readable output & adaptive human UI:** `--json` supported on `frameworks`, `scan`, `port`, `status`, `update`, `setup`, and `doctor`. Human terminal output adapts to `IsTerminal`, `NO_COLOR`, and `TERM=dumb` (grouped ASCII tree for `scan` & `port --dry-run`, actionable `hint:` lines on exit code `2`, TTY-only `stderr` progress; zero ANSI codes on pipes or `--json`). Port JSON reports `truncated` and `skipped_with_reason`; no scanned file is dropped silently.
 
 ---
 
@@ -154,10 +157,10 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 - **Android / iOS:** `aarch64` (`.tar.gz`)
 
 ```bash
-# Example (Linux x86_64, current release v0.2.4)
-curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.2.4/rustport-v0.2.4-linux-x86_64.tar.gz \
+# Example (Linux x86_64, current release v0.2.5)
+curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.2.5/rustport-v0.2.5-linux-x86_64.tar.gz \
   | tar -xz
-sudo mv rustport-v0.2.4-linux-x86_64/rustport /usr/local/bin/
+sudo mv rustport-v0.2.5-linux-x86_64/rustport /usr/local/bin/
 rustport --help
 ```
 
@@ -265,14 +268,21 @@ Unknown keys warn in scan/port output, malformed config exits `2`, and excluded 
 
 > Note: `--files-only` cannot be combined with `--copy-assets` or `--resume`. For HTML-convertible frameworks (`dioxus`, `leptos`, `yew`) with `.html`/`.jsx`/`.tsx`/`.vue`/`.svelte`/`.astro` files, it writes each converted `<page>.rs` directly into `--output`. For non-HTML frameworks (or when no convertible files exist), it writes `<pkg_name>.rs` from the framework template.
 
-### 5. Self-check, update checks, and shell completions
+### 5. Self-check, update checks, agent setup, and shell completions
 
 ```bash
 rustport doctor            # version, framework catalog, live guardrail checks
 rustport doctor --json
 rustport update --json     # offline-safe SemVer check (--latest / --release-json - / --no-prompt / /update)
+rustport setup --list      # show supported harnesses & detected status (default: project scope; add -g for global)
+rustport setup -a claude -a cursor --mcp --dry-run
+rustport setup -a antigravity --plugin -g --yes
+rustport setup -a claude -a cursor --plugin --symlink --dry-run
+rustport setup --all --yes --json
 rustport completions bash  # also: zsh, fish, powershell
 ```
+
+Because `cargo install` does not execute interactive post-install hooks, running bare `rustport` (no subcommand) on the first interactive TTY launches the `rustport setup` wizard directly (default **project-level** scope, global via `-g` / `--global`; optional & independent `--mcp` / `--plugin` and `--skip-mcp` / `--skip-plugin`, plus `--copy` (default dedicated copy) or `--symlink` (canonical `.agents/skills/rustport` store with relative symlinks and Windows fallback); non-destructive — never edits existing user agent configs). Running a human subcommand on the first interactive TTY prompts once (`[y/N]`) on `stderr`, persisted via `onboarding_seen` in the global config dir. Non-TTY streams, `mcp`, `--json`, `--no-prompt`, `CI=true`, and `RUSTPORT_NO_ONBOARD=1` suppress auto-launch and prompts automatically.
 
 ### 6. MCP server mode (for coding agents)
 
@@ -321,7 +331,7 @@ Client configuration example (Claude Code / Muse / other MCP clients):
 
 ## Testing & Evidence
 
-`cargo test` runs **119 unit tests** plus **22 integration & CLI instrumentation tests** ([tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), and [tests/fixture_corpus.rs](./tests/fixture_corpus.rs)) covering the 12 scaffold matrix fixtures, a 6-project real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site), seeded mutation fuzzing of the JSX/SFC converters, semantic JSX conversion (`useState`, `useEffect`, `useRef`, handlers, lists, conditionals, `{children}`, spread props, conditional classes), stable JSON schema key-set snapshots, cross-platform path rules (Windows reserved/UNC/backslash, macOS case-insensitivity, Linux symlinks), `rustport.toml` config (precedence, malformed/hostile config, exclude accounting), asset pipeline (referenced img/font copying, reference rewrites, `referenced_by`), security-audit regression tests (doctor temp-dir, MCP argument/batch caps, JSON duplicate keys), MCP server mode, HTML/JSX/SFC conversion, `--files-only`, `--resume`, CSS pipeline, `doctor`, `completions`, `--version`/`--help`, JSON `schema_version: 1`, symlink guards, bounded convert input, and injection escaping.
+`cargo test --locked` runs **225 tests** (**177** library unit tests, **1** binary unit test, and **47** integration & E2E tests across [tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), [tests/fixture_corpus.rs](./tests/fixture_corpus.rs), and [tests/real_world_cases.rs](./tests/real_world_cases.rs)) covering the 12 scaffold matrix fixtures, an **8-project** real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site, Express -> Axum 0.8, and Electron -> Tauri v2), **9** seeded-LCG mutation fuzz suites (HTML, JSX, SFC, backend routes, Tauri IPC, glob/exclude ReDoS, `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization), semantic JSX/SFC conversion, stable JSON `schema_version: 1` key-set snapshots (including `setup --json` and `setup --list --json`), `rustport setup` (`--copy` vs `--symlink` canonical `.agents/skills/rustport` store, Windows `1314` copy fallback, NTFS reparse-point & symlink guards, interactive onboarding & `CI`/`RUSTPORT_NO_ONBOARD` env guards), `rustport update` interactive confirmation & terminal escape sanitization, `rustport status`, selective `--only`/`--file`, MCP server tools & prompts, CSS/Tailwind/asset pipelines, `--files-only`, `--resume`, `doctor`, and `completions`.
 
 | Stack / Language | Recommended Target | Scaffold Test |
 |---|---|---|

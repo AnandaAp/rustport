@@ -20,6 +20,7 @@ use rustport::mcp;
 use rustport::porter::{self, PortOptions};
 use rustport::safety::{ErrorKind, SafetyError, SafetyLimits};
 use rustport::scanner;
+use rustport::setup;
 use rustport::sfc_convert::{self, SfcFormat};
 use rustport::ui;
 use rustport::update;
@@ -47,6 +48,7 @@ USAGE:
                 [--no-config] [--json]
   rustport status --output <DIR> [--limit N] [--json]
   rustport update [--latest <VERSION>] [--release-json <FILE|->] [--no-prompt] [--json]
+  rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--copy|--symlink] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]
   rustport completions <bash|zsh|fish|powershell>
   rustport doctor [--json]
   rustport mcp   (MCP server over stdio for coding agents)
@@ -68,7 +70,13 @@ AGENT-SAFETY GUARANTEES:
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
+    if args.is_empty() {
+        if let Some(code) = maybe_run_bare_first_run_setup() {
+            return code;
+        }
+        return print_help();
+    }
+    if matches!(args[0].as_str(), "-h" | "--help" | "help") {
         return print_help();
     }
     if matches!(args[0].as_str(), "-V" | "--version" | "version") {
@@ -77,6 +85,8 @@ fn main() -> ExitCode {
 
     let cmd = args[0].as_str();
     let rest = &args[1..];
+
+    maybe_run_first_run_onboarding(cmd, rest);
 
     match cmd {
         "frameworks" => cmd_frameworks(rest),
@@ -87,6 +97,7 @@ fn main() -> ExitCode {
         "port" => cmd_port(rest),
         "status" => cmd_status(rest),
         "update" | "/update" => cmd_update(rest),
+        "setup" => cmd_setup(rest),
         "completions" => cmd_completions(rest),
         "doctor" => cmd_doctor(rest),
         "mcp" => cmd_mcp(rest),
@@ -755,6 +766,262 @@ fn cmd_doctor(args: &[String]) -> ExitCode {
         code
     } else {
         ExitCode::from(1)
+    }
+}
+
+fn run_interactive_setup_flow(
+    scope: setup::SetupScope,
+    dry_run: bool,
+    force: bool,
+    marker_config_dir: Option<&std::path::Path>,
+) -> ExitCode {
+    let scope_root = setup::resolve_scope_root(scope);
+    let detected = scope_root
+        .as_deref()
+        .map(|p| setup::detect_installed_agents(scope, p))
+        .unwrap_or_default();
+    let choice = match setup::prompt_setup_wizard(scope, &detected) {
+        Ok(v) => v,
+        Err(e) => return handle_err(&e),
+    };
+    if !dry_run {
+        if let Some(dir) = marker_config_dir {
+            if let Err(e) = setup::mark_onboarding_seen(dir) {
+                eprintln!("warning: could not save onboarding marker: {}", e.message);
+            }
+        }
+    }
+    let Some((targets, components, install_mode)) = choice else {
+        let mut err = io::stderr().lock();
+        let _ = err
+            .write_all(b"Setup skipped. Run `rustport setup` anytime.\n")
+            .and_then(|_| err.flush());
+        return ExitCode::SUCCESS;
+    };
+    match setup::run_setup_with_mode(
+        &targets,
+        scope,
+        components,
+        install_mode,
+        dry_run,
+        force,
+        None,
+        scope_root.as_deref(),
+    ) {
+        Ok(report) => {
+            let mut err = io::stderr().lock();
+            let _ = err
+                .write_all(report.to_human().as_bytes())
+                .and_then(|_| err.flush());
+            ExitCode::SUCCESS
+        }
+        Err(e) => handle_err(&e),
+    }
+}
+
+fn maybe_run_bare_first_run_setup() -> Option<ExitCode> {
+    let config_dir = setup::resolve_config_dir()?;
+    let marker_exists = setup::has_onboarding_seen(&config_dir);
+    let disabled = setup::onboarding_disabled_by_env();
+    let should = setup::should_auto_setup_bare_command(marker_exists, disabled, || {
+        io::stdin().is_terminal() && io::stderr().is_terminal()
+    });
+    if !should {
+        return None;
+    }
+    let code = run_interactive_setup_flow(
+        setup::SetupScope::Project,
+        false,
+        false,
+        Some(&config_dir),
+    );
+    if code == ExitCode::SUCCESS {
+        let mut err = io::stderr().lock();
+        let _ = err
+            .write_all(b"Run `rustport --help` to see available commands.\n")
+            .and_then(|_| err.flush());
+    }
+    Some(code)
+}
+
+fn maybe_run_first_run_onboarding(cmd: &str, args: &[String]) {
+    let Some(config_dir) = setup::resolve_config_dir() else {
+        return;
+    };
+    let marker_exists = setup::has_onboarding_seen(&config_dir);
+    let disabled = setup::onboarding_disabled_by_env();
+    let should = setup::should_prompt_onboarding(cmd, args, marker_exists, disabled, || {
+        io::stdin().is_terminal() && io::stderr().is_terminal()
+    });
+    if !should {
+        return;
+    }
+    let accepted = match setup::prompt_onboarding() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("warning: onboarding prompt skipped: {}", e.message);
+            return;
+        }
+    };
+    if let Err(e) = setup::mark_onboarding_seen(&config_dir) {
+        eprintln!("warning: could not save onboarding marker: {}", e.message);
+    }
+    if accepted {
+        let _ = run_interactive_setup_flow(setup::SetupScope::Project, false, false, None);
+    }
+}
+
+fn cmd_setup(args: &[String]) -> ExitCode {
+    let mut agent_specs: Vec<String> = Vec::new();
+    let mut all_agents = false;
+    let mut scope = setup::SetupScope::Project;
+    let mut opt_mcp: Option<bool> = None;
+    let mut opt_plugin: Option<bool> = None;
+    let mut skip_mcp = false;
+    let mut skip_plugin = false;
+    let mut opt_copy = false;
+    let mut opt_symlink = false;
+    let mut list_only = false;
+    let mut assume_yes = false;
+    let mut no_prompt = false;
+    let mut dry_run = false;
+    let mut force = false;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => return print_help(),
+            "-a" | "--agent" => match next_val(args, &mut i, "--agent") {
+                Ok(v) => agent_specs.push(v.to_string()),
+                Err(code) => return code,
+            },
+            "--all" => all_agents = true,
+            "-g" | "--global" => scope = setup::SetupScope::Global,
+            "--mcp" => opt_mcp = Some(true),
+            "--skip-mcp" => skip_mcp = true,
+            "--plugin" => opt_plugin = Some(true),
+            "--skip-plugin" => skip_plugin = true,
+            "--copy" => opt_copy = true,
+            "--symlink" => opt_symlink = true,
+            "-l" | "--list" => list_only = true,
+            "-y" | "--yes" => assume_yes = true,
+            "--no-prompt" => no_prompt = true,
+            "--dry-run" => dry_run = true,
+            "--force" => force = true,
+            "--json" => as_json = true,
+            flag => return usage_err(&format!("unknown flag '{flag}' for setup")),
+        }
+        i += 1;
+    }
+
+    if opt_mcp == Some(true) && skip_mcp {
+        return usage_err("cannot combine --mcp and --skip-mcp");
+    }
+    if opt_plugin == Some(true) && skip_plugin {
+        return usage_err("cannot combine --plugin and --skip-plugin");
+    }
+    if opt_copy && opt_symlink {
+        return usage_err("cannot combine --copy and --symlink");
+    }
+    if skip_plugin && (opt_copy || opt_symlink) {
+        return usage_err("cannot combine --skip-plugin with --copy or --symlink");
+    }
+    let install_mode = if opt_symlink {
+        setup::SkillInstallMode::Symlink
+    } else {
+        setup::SkillInstallMode::Copy
+    };
+
+    let scope_root = setup::resolve_scope_root(scope);
+    if list_only {
+        let Some(root) = scope_root.as_deref() else {
+            return handle_err(&SafetyError::runtime(
+                "could not resolve a safe directory for --list",
+            ));
+        };
+        return write_stdout(&setup::format_agent_list(scope, root, as_json));
+    }
+
+    let components = if opt_mcp.is_some() || opt_plugin.is_some() {
+        setup::SetupComponents {
+            mcp: opt_mcp.unwrap_or(false) && !skip_mcp,
+            plugin: opt_plugin.unwrap_or(false) && !skip_plugin,
+        }
+    } else {
+        setup::SetupComponents {
+            mcp: !skip_mcp,
+            plugin: !skip_plugin,
+        }
+    };
+    if !components.plugin && (opt_copy || opt_symlink) {
+        return usage_err(
+            "--copy and --symlink require plugin installation (add --plugin or omit --mcp)",
+        );
+    }
+
+    let interactive_allowed = !assume_yes
+        && !no_prompt
+        && !dry_run
+        && !as_json
+        && !all_agents
+        && agent_specs.is_empty()
+        && opt_mcp.is_none()
+        && opt_plugin.is_none()
+        && !skip_mcp
+        && !skip_plugin
+        && !opt_copy
+        && !opt_symlink
+        && io::stdin().is_terminal()
+        && io::stderr().is_terminal();
+
+    if interactive_allowed {
+        let marker_dir = setup::resolve_config_dir();
+        return run_interactive_setup_flow(scope, dry_run, force, marker_dir.as_deref());
+    }
+
+    if components.is_empty() {
+        return usage_err("both MCP and plugin setup were skipped; nothing to install");
+    }
+
+    let targets = if all_agents || agent_specs.is_empty() {
+        match setup::AgentTarget::parse("all") {
+            Ok(t) => t,
+            Err(e) => return handle_err(&e),
+        }
+    } else {
+        let joined = agent_specs.join(",");
+        match setup::AgentTarget::parse(&joined) {
+            Ok(t) => t,
+            Err(e) => return handle_err(&e),
+        }
+    };
+
+    match setup::run_setup_with_mode(
+        &targets,
+        scope,
+        components,
+        install_mode,
+        dry_run,
+        force,
+        None,
+        scope_root.as_deref(),
+    ) {
+        Ok(report) => {
+            if !dry_run {
+                if let Some(marker_dir) = setup::resolve_config_dir() {
+                    if let Err(e) = setup::mark_onboarding_seen(&marker_dir) {
+                        eprintln!("warning: could not save onboarding marker: {}", e.message);
+                    }
+                }
+            }
+            if as_json {
+                write_stdout(&report.to_json())
+            } else {
+                write_stdout(&report.to_human())
+            }
+        }
+        Err(e) => handle_err(&e),
     }
 }
 

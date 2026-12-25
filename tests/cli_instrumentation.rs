@@ -41,6 +41,7 @@ fn version_and_help_flags_exit_zero() {
         &["convert-jsx", "--help"][..],
         &["port", "--help"][..],
         &["completions", "--help"][..],
+        &["setup", "--help"][..],
         &["doctor", "--help"][..],
     ] {
         let out = run(args);
@@ -187,6 +188,35 @@ fn json_schema_key_sets_are_stable() {
     } else {
         panic!("frameworks array missing");
     }
+
+    let setup = parse_stdout_json(&run(&["setup", "--agent", "all", "--mcp", "--dry-run", "--json"]));
+    assert_eq!(
+        json_keys(&setup),
+        [
+            "schema_version", "tool", "command", "scope", "config_dir", "marker_path",
+            "dry_run", "mcp", "plugin", "install_mode", "items",
+        ]
+    );
+    assert_eq!(setup.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+    assert_eq!(setup.get("scope"), Some(&rustport::json::Value::String("project".into())));
+    assert_eq!(setup.get("dry_run"), Some(&rustport::json::Value::Bool(true)));
+    assert_eq!(setup.get("mcp"), Some(&rustport::json::Value::Bool(true)));
+    assert_eq!(setup.get("plugin"), Some(&rustport::json::Value::Bool(false)));
+    if let Some(rustport::json::Value::Array(items)) = setup.get("items") {
+        assert_eq!(items.len(), 7);
+        assert_eq!(
+            json_keys(&items[0]),
+            ["agent", "label", "kind", "detected", "snippet_path", "target_hint", "action", "snippet"]
+        );
+    } else {
+        panic!("setup items array missing");
+    }
+
+    let setup_list = parse_stdout_json(&run(&["setup", "--list", "--json"]));
+    assert_eq!(
+        json_keys(&setup_list),
+        ["schema_version", "tool", "command", "scope", "agents"]
+    );
 }
 
 #[test]
@@ -1378,4 +1408,75 @@ fn v024_alpha01_update_confirm_and_no_prompt_e2e() {
     let np_stdout = String::from_utf8_lossy(&out_np.stdout);
     assert!(np_stdout.contains("\"schema_version\": 1"), "{np_stdout}");
     assert!(np_stdout.contains("\"update_available\": true"), "{np_stdout}");
+}
+
+#[test]
+fn v025_alpha01_setup_dry_run_json_and_non_tty_no_hang() {
+    let dir = temp_root("v025_alpha01_setup");
+    let out = Command::new(bin())
+        .env("XDG_CONFIG_HOME", &dir)
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .args(["setup", "--agent", "all", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("\"schema_version\": 1"), "{stdout}");
+    assert!(stdout.contains("\"command\": \"setup\""), "{stdout}");
+    assert!(stdout.contains("\"dry_run\": true"), "{stdout}");
+    assert!(stdout.contains("would_write"), "{stdout}");
+    assert!(!dir.join("rustport").exists(), "dry-run must not create config dir");
+
+    // Non-TTY onboarding must never hang even when RUSTPORT_NO_ONBOARD is unset.
+    let fw = Command::new(bin())
+        .env("XDG_CONFIG_HOME", &dir)
+        .env_remove("RUSTPORT_NO_ONBOARD")
+        .args(["frameworks"])
+        .output()
+        .unwrap();
+    assert_eq!(fw.status.code(), Some(0));
+    assert!(!dir.join("rustport/onboarding_seen").exists());
+
+    // --symlink dry-run emits install_mode=symlink and would_symlink.
+    let sym_dry = Command::new(bin())
+        .args(["setup", "-a", "claude", "--plugin", "--symlink", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(sym_dry.status.code(), Some(0));
+    let sym_out = String::from_utf8(sym_dry.stdout).unwrap();
+    assert!(sym_out.contains("\"install_mode\": \"symlink\""), "{sym_out}");
+    assert!(sym_out.contains("would_symlink"), "{sym_out}");
+
+    // Conflicting --copy and --symlink exits 2.
+    let conflict = Command::new(bin())
+        .args(["setup", "--copy", "--symlink"])
+        .output()
+        .unwrap();
+    assert_eq!(conflict.status.code(), Some(2));
+
+    // Contradictory --skip-plugin --symlink and --mcp --symlink (without --plugin) exit 2.
+    let skip_conflict = Command::new(bin())
+        .args(["setup", "--skip-plugin", "--symlink"])
+        .output()
+        .unwrap();
+    assert_eq!(skip_conflict.status.code(), Some(2));
+    let mcp_conflict = Command::new(bin())
+        .args(["setup", "--mcp", "--symlink"])
+        .output()
+        .unwrap();
+    assert_eq!(mcp_conflict.status.code(), Some(2));
+
+    // Invalid --agent exits 2.
+    let bad = Command::new(bin())
+        .args(["setup", "--agent", "nope"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&dir);
 }

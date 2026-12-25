@@ -1,8 +1,9 @@
 # JSON Schema -> Stable Machine-Readable Output (schema_version 1)
 
 Every JSON object `rustport` emits carries `"schema_version": 1` as its
-first key: `scan --json`, `port --json`, `doctor --json`,
-`frameworks --json`, `PORTING_MANIFEST.json`, `PORTING_STATE.json`, and MCP
+first key: `scan --json`, `port --json`, `status --json`, `update --json`,
+`doctor --json`, `frameworks --json`, `setup --json`, `setup --list --json`,
+`PORTING_MANIFEST.json`, `PORTING_STATE.json`, and MCP
 `structuredContent` (the parsed form of the same JSON text). Agents can
 pin to this version: within `schema_version: 1`, fields are only added,
 never removed, renamed, or retyped; a breaking change bumps the version.
@@ -157,6 +158,26 @@ Std-only, offline-safe version check and SemVer 2.0.0 comparator (`rustport upda
   ]
 }
 ```
+
+## `setup --json`
+
+Non-destructive standalone MCP config snippet and optional `SKILL.md` installer (`rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--copy|--symlink] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]`). Defaults to **project-level** scope (global with `-g`/`--global`). Never modifies existing user agent configuration files directly.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | number | Always `1`. |
+| `tool` | string | Always `"rustport"`. |
+| `command` | string | Always `"setup"`. |
+| `scope` | string | `"project"` (default) or `"global"` (`-g`/`--global`). |
+| `config_dir` | string | Target snippet directory (`<cwd>/.rustport` or global `<config>/rustport`, `/` separators). |
+| `marker_path` | string | Path to the one-time `onboarding_seen` marker file. |
+| `dry_run` | boolean | True when no directories or files were written. |
+| `mcp` | boolean | Whether standalone MCP snippets were selected. |
+| `plugin` | boolean | Whether optional `SKILL.md` plugin files were selected. |
+| `install_mode` | string | `"copy"` (default dedicated copy) or `"symlink"` (canonical `.agents/skills/rustport` + relative symlinks). Always present in JSON; applies when `plugin` is `true` (omitted in human output when `plugin` is `false`). |
+| `items` | object[] | `{agent, label, kind, detected, snippet_path, target_hint, action, snippet}` per selected target/component (`kind` is `"mcp"` or `"plugin"`, `action` is `"would_write"`, `"written"`, `"would_symlink"`, `"symlinked"`, `"copied_fallback"`, or `"skip_exists"`). In `"symlink"` mode without `generic`, a synthetic `agent: "canonical"` item is emitted for `.agents/skills/rustport/SKILL.md`; `snippet_path` is the symlink directory path for `"would_symlink"`/`"symlinked"` and the `SKILL.md` file path for copy or `"copied_fallback"`. |
+
+Passing `-l`/`--list` with `--json` returns `{schema_version, tool, command, scope, agents}` where each entry holds `{agent, label, detected, mcp_snippet, skill_dir, target_hint}`.
 
 ## MCP structuredContent
 

@@ -87,7 +87,14 @@
 //! - **Deterministic exit codes**: `0` = success, `1` = runtime error,
 //!   `2` = usage or safety violation.
 //! - **Machine-readable output**: `--json` (`schema_version: 1`) on `frameworks`,
-//!   `scan`, `port`, and `doctor`.
+//!   `scan`, `port`, `status`, `update`, `setup`, and `doctor`.
+//! - **First-run onboarding (`setup`)**: bare `rustport` auto-launches the
+//!   interactive setup wizard on first TTY run, and human subcommands prompt
+//!   once (`[y/N]` on `stderr`); defaults to **project-level** scope (global
+//!   via `-g`/`--global`) with optional `--mcp` snippets and `--plugin`
+//!   (`SKILL.md`) files in `--copy` (default) or `--symlink` canonical-store mode (never modifies existing user agent configs); suppressed
+//!   on non-TTY, `mcp`, `--json`, `--no-prompt`, `CI=true`, or
+//!   `RUSTPORT_NO_ONBOARD=1`.
 //!
 //! ## Supported Target Frameworks
 //!
@@ -111,6 +118,9 @@
 //! rustport convert-jsx --input ./src/App.tsx --target leptos --component App
 //! rustport convert-sfc --input ./src/App.vue --target yew --component App
 //! rustport port --source ./my-app --output ./my-app-rust --framework dioxus --copy-assets --dry-run --json
+//! rustport status --output ./my-app-rust --json
+//! rustport update --json
+//! rustport setup --agent all --dry-run --json
 //! rustport doctor --json
 //! rustport completions bash
 //! rustport mcp
@@ -134,6 +144,13 @@
 //! ??? PORTING_PLAN.md           # Step-by-step migration checklist with routes, styles & pros/cons
 //! ```
 //!
+//! ## Stability & `v0.3.0` Notes
+//!
+//! No CLI flags or `schema_version: 1` JSON fields are deprecated in `0.2.x`.
+//! Compatibility flags (`setup --no-prompt`, `/update` alias) remain supported
+//! across `v0.2.x`; any breaking schema change in `v0.3.0` will bump
+//! `schema_version`.
+//!
 //! ## License
 //!
 //! `MITNC-1.0` (MIT + NO CLAUDE License) ? see the repository
@@ -153,6 +170,7 @@ pub mod paths;
 pub mod porter;
 pub mod safety;
 pub mod scanner;
+pub mod setup;
 pub mod sfc_convert;
 pub mod templates;
 pub mod ui;

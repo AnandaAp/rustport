@@ -1377,3 +1377,96 @@ const title = "Release Notes";
     assert!(!safe.contains('\u{202E}'), "{safe:?}");
     assert_eq!(safe, "public/report__fdp.exe");
 }
+
+#[test]
+fn v025_beta01_setup_onboarding_and_env_guard_e2e() {
+    use std::process::Command;
+    let bin = || env!("CARGO_BIN_EXE_rustport");
+    let base = temp_dir("v025_beta01_setup");
+    let xdg = base.join("xdg_cfg");
+
+    // 1. Dry-run with isolated XDG_CONFIG_HOME leaves disk untouched and emits valid schema_version 1 JSON.
+    let dry = Command::new(bin())
+        .args(["setup", "-g", "--agent", "claude", "--mcp", "--dry-run", "--json"])
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .output()
+        .unwrap();
+    assert_eq!(dry.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&dry.stderr));
+    let dry_json = rustport::json::parse(&String::from_utf8_lossy(&dry.stdout)).unwrap();
+    assert_eq!(dry_json.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+    assert_eq!(dry_json.get("dry_run"), Some(&rustport::json::Value::Bool(true)));
+    assert!(!xdg.exists(), "dry-run must not create XDG_CONFIG_HOME");
+
+    // 2. Real setup writes all 7 snippets, re-run skips existing, --force overwrites.
+    let write1 = Command::new(bin())
+        .args(["setup", "-g", "--agent", "all", "--mcp", "--json"])
+        .env("XDG_CONFIG_HOME", &xdg)
+        .output()
+        .unwrap();
+    assert_eq!(write1.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&write1.stderr));
+    let w1_str = String::from_utf8_lossy(&write1.stdout);
+    assert!(w1_str.matches("\"written\"").count() == 7, "{w1_str}");
+    assert!(xdg.join("rustport").join("mcp.claude.json").is_file());
+    assert!(xdg.join("rustport").join("mcp.codex.toml").is_file());
+    assert!(xdg.join("rustport").join("mcp.cursor.json").is_file());
+    assert!(xdg.join("rustport").join("mcp.antigravity.json").is_file());
+
+    let write2 = Command::new(bin())
+        .args(["setup", "-g", "--agent", "all", "--mcp", "--no-prompt", "--json"])
+        .env("XDG_CONFIG_HOME", &xdg)
+        .output()
+        .unwrap();
+    assert_eq!(write2.status.code(), Some(0));
+    let w2_str = String::from_utf8_lossy(&write2.stdout);
+    assert!(w2_str.matches("\"skip_exists\"").count() == 7, "{w2_str}");
+
+    let write3 = Command::new(bin())
+        .args(["setup", "-g", "--agent", "all", "--mcp", "--force", "--json"])
+        .env("XDG_CONFIG_HOME", &xdg)
+        .output()
+        .unwrap();
+    assert_eq!(write3.status.code(), Some(0));
+    let w3_str = String::from_utf8_lossy(&write3.stdout);
+    assert!(w3_str.matches("\"written\"").count() == 7, "{w3_str}");
+
+    // 3. Unknown mixed-case agent target exits 2 and preserves original casing in stderr.
+    let bad = Command::new(bin())
+        .args(["setup", "--agent", "MyBadAgent"])
+        .env("XDG_CONFIG_HOME", &xdg)
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    let bad_err = String::from_utf8_lossy(&bad.stderr);
+    assert!(bad_err.contains("'MyBadAgent'"), "{bad_err}");
+
+    // 4. RUSTPORT_NO_ONBOARD=1 keeps stdout pure JSON and never creates onboarding_seen.
+    let fresh_xdg = base.join("fresh_xdg");
+    let fw = Command::new(bin())
+        .args(["frameworks", "--json"])
+        .env("XDG_CONFIG_HOME", &fresh_xdg)
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .output()
+        .unwrap();
+    assert_eq!(fw.status.code(), Some(0));
+    let parsed_fw = rustport::json::parse(&String::from_utf8_lossy(&fw.stdout)).unwrap();
+    assert_eq!(parsed_fw.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+    assert!(!fresh_xdg.exists(), "RUSTPORT_NO_ONBOARD=1 must not create config dir");
+
+    // 5. On Unix, symlinked XDG_CONFIG_HOME target is rejected with exit 2.
+    #[cfg(unix)]
+    {
+        let real_dir = base.join("real_xdg");
+        let sym_dir = base.join("sym_xdg");
+        fs::create_dir_all(&real_dir).unwrap();
+        std::os::unix::fs::symlink(&real_dir, &sym_dir).unwrap();
+        let sym_run = Command::new(bin())
+            .args(["setup", "-g", "--agent", "claude", "--mcp", "--json"])
+            .env("XDG_CONFIG_HOME", &sym_dir)
+            .output()
+            .unwrap();
+        assert_eq!(sym_run.status.code(), Some(2), "symlinked XDG_CONFIG_HOME must be blocked");
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
