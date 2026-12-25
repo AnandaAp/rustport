@@ -33,8 +33,8 @@
 
 ## 4. System Integration and Release Gate Verification
 
-- [ ] 4.1 Run the local verification gate (`cargo test --locked`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps`, `python3 _tools/sync_check.py`) and confirm `Cargo.lock` contains only `rustport`, zero `unsafe` blocks exist in `src/`, and `std::process::Command` remains isolated to `src/update.rs`.
-- [ ] 4.2 Update `docs/TEST_EVIDENCE.md` with `v0.3.1` test counts and coverage across standalone `.html`, Tailwind v3/v4 web, `egui`, `iced 0.13`, React hooks, and DoS/injection regressions; verify doc parity via `python3 _tools/sync_check.py`.
+- [x] 4.1 Run the local verification gate (`cargo test --locked`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps`, `python3 _tools/sync_check.py`) and confirm `Cargo.lock` contains only `rustport`, zero `unsafe` blocks exist in `src/`, and `std::process::Command` remains isolated to `src/update.rs`.
+- [x] 4.2 Update `docs/TEST_EVIDENCE.md` with `v0.3.1` test counts and coverage across standalone `.html`, Tailwind v3/v4 web, `egui`, `iced 0.13`, React hooks, and DoS/injection regressions; verify doc parity via `python3 _tools/sync_check.py`.
 
 ## Workflow follow-up
 
