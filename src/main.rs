@@ -794,8 +794,7 @@ fn run_interactive_setup_flow(
     let Some((targets, components, install_mode)) = choice else {
         let mut err = io::stderr().lock();
         let _ = err
-            .write_all(b"Setup skipped. Run `rustport setup` anytime.
-")
+            .write_all(b"Setup skipped. Run `rustport setup` anytime.\n")
             .and_then(|_| err.flush());
         return ExitCode::SUCCESS;
     };

@@ -1398,7 +1398,7 @@ fn v025_beta01_setup_onboarding_and_env_guard_e2e() {
     assert_eq!(dry_json.get("dry_run"), Some(&rustport::json::Value::Bool(true)));
     assert!(!xdg.exists(), "dry-run must not create XDG_CONFIG_HOME");
 
-    // 2. Real setup writes all 5 snippets, re-run skips existing, --force overwrites.
+    // 2. Real setup writes all 7 snippets, re-run skips existing, --force overwrites.
     let write1 = Command::new(bin())
         .args(["setup", "-g", "--agent", "all", "--mcp", "--json"])
         .env("XDG_CONFIG_HOME", &xdg)

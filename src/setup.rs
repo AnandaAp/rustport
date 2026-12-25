@@ -908,7 +908,7 @@ fn write_or_plan_file(
 ) -> Result<&'static str, SafetyError> {
     let exists = match fs::symlink_metadata(dest) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() || meta.is_dir() {
+            if meta.file_type().is_symlink() || meta.is_dir() || is_windows_reparse_point(&meta) {
                 return Err(SafetyError::new(format!(
                     "safety block: refusing to write setup file '{label}': destination is a symlink or directory"
                 )));
@@ -1125,6 +1125,11 @@ pub fn run_setup_with_mode(
     // any files so a safety block on a later target never leaves partial artifacts.
     if components.mcp {
         validate_config_dir_no_symlink(&config_dir)?;
+        for target in targets {
+            let fname = target.snippet_file_name();
+            let dest = config_dir.join(fname);
+            let _ = write_or_plan_file(&dest, target.snippet(), true, force, fname)?;
+        }
     }
     if components.plugin {
         match install_mode {
