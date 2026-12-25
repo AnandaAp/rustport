@@ -4,6 +4,22 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0-beta.1] - 2026-12-25
+
+### Added
+- **Post-upgrade plugin & MCP sync (`rustport setup --refresh`, `src/setup.rs`, `src/main.rs`)**: Scans only already-installed `SKILL.md` files (canonical `.agents/skills/rustport/SKILL.md` and/or per-agent copies) and existing standalone MCP snippets across project/global scopes, diffs against embedded templates, and updates only outdated files without creating directories for unused harnesses (supports `--dry-run`, `--json`, `-g`/`--global`, and `--mcp`/`--plugin` component filters).
+- **Safe interactive auto-update (`rustport update`, `src/update.rs`, `src/main.rs`)**: Two-phase human-TTY upgrade flow with `std::process::Command` strictly isolated to `src/update.rs` (allowlist enforced by `_tools/sync_check.py`, zero shell invocations, MCP `update` strictly offline/read-only): Phase 1 fetches GitHub Releases JSON via HTTPS-pinned `curl` (256 KiB cap), Phase 2 prompts `[y/N]`, verifies Cargo-managed installs (with Windows `rustport.exe.old` rename + rollback), runs `cargo install rustport --version <semver> --locked --force`, and automatically runs `<new_exe> setup --refresh`.
+- **Port verification loop (`rustport verify` CLI & MCP `verify`, `src/verify.rs`, `src/main.rs`, `src/mcp.rs`)**: Read-only, symlink-safe audit of `<output>` against `PORTING_STATE.json` and `PORTING_MANIFEST.json`, reporting missing modules/assets, orphaned `src/converted/*.rs` files, manifest drift, symlink violations, and bounded `{{rustport: ...}}` placeholder scans (`--limit 1..=500`, `--strict` exits `1`, `--json` with `schema_version: 1`).
+- **Native GUI layout & widget mapping hints (`src/porter/gui_hints.rs`, `src/porter/mod.rs`, `src/porter/plan.rs`)**: Extracts layout containers, widgets, and events from HTML/JSX/SFC, Qt (C++/PyQt/QML/UI XML), Python Tkinter, and Tcl/Tk sources for `egui`, `iced`, and `slint`, generating target-idiomatic `src/ui_hints.rs` starter stubs and a `## Native GUI Layout & Widget Hints` table in `PORTING_PLAN.md` (with shared cumulative `--max-bytes` accounting).
+- **E2E regression & adversarial test suite (`tests/real_world_cases.rs`, `tests/cli_instrumentation.rs`)**: Added `v030_beta01_e2e_regression_and_adversarial_suite` plus targeted unit/CLI tests across all 4 `v0.3.0` pillars.
+
+### Security
+- **Cumulative `v0.3.0` `@egm` Goldfish hardening (`src/setup.rs`, `src/verify.rs`, `src/update.rs`, `src/porter/gui_hints.rs`, `_tools/sync_check.py`)**:
+  - Neutralized ANSI/OSC/BiDi terminal escapes in `SetupRefreshReport::to_human()` (`sanitize_terminal_text`).
+  - Made `check_no_symlink_components` in `src/verify.rs` fail-closed on non-`NotFound` metadata errors and added post-open `is_reparse_or_symlink` checks to `read_json_file_nofollow` (`src/verify.rs`) and `read_existing_file_bounded` (`src/setup.rs`).
+  - Upgraded `_tools/sync_check.py` Check #5 from regex comment stripping to a Rust state-machine lexer (preserving string/raw-string/char literals and nested `/* */` comments) with grouped `use std::{..., process}` detection.
+  - Hardened `fetch_latest_release_live()` URL validation (rejecting `..`, `?`, `#`, whitespace/control chars) and preferred `CARGO_HOME/bin/cargo` when available as a plain regular file before falling back to `PATH`.
+
 ## [0.2.5] - 2026-12-25
 
 ### Added

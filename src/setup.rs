@@ -1454,7 +1454,11 @@ impl SetupRefreshReport {
         for item in &self.items {
             out.push_str(&format!(
                 "    - [{}] {} [{}:{}]: {}\n",
-                item.scope, item.label, item.kind, item.action, item.path
+                item.scope,
+                crate::update::sanitize_terminal_text(item.label),
+                item.kind,
+                item.action,
+                crate::update::sanitize_terminal_text(&item.path)
             ));
         }
         out
@@ -1476,6 +1480,19 @@ fn read_existing_file_bounded(path: &Path, label: &str) -> Result<Vec<u8>, Safet
         )));
     }
     let mut file = safety::open_file_nofollow(path)?;
+    let fmeta = file.metadata().map_err(|e| {
+        SafetyError::runtime(format!("failed to stat opened file '{label}': {e}"))
+    })?;
+    if fmeta.file_type().is_symlink()
+        || fmeta.is_dir()
+        || is_windows_reparse_point(&fmeta)
+        || !fmeta.is_file()
+        || fmeta.len() > MAX_REFRESH_FILE_BYTES
+    {
+        return Err(SafetyError::new(format!(
+            "safety block: installed file '{label}' is not a regular file within the 1 MiB refresh limit"
+        )));
+    }
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(
         &mut std::io::Read::take(&mut file, MAX_REFRESH_FILE_BYTES + 1),
@@ -2452,4 +2469,28 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    #[test]
+    fn setup_refresh_to_human_strips_terminal_escapes() {
+        let report = SetupRefreshReport {
+            scopes: vec!["project"],
+            dry_run: true,
+            mcp: false,
+            plugin: true,
+            updated_count: 1,
+            up_to_date_count: 0,
+            items: vec![SetupRefreshItem {
+                scope: "project",
+                agent: "canonical",
+                label: "Canonical skill store",
+                kind: "plugin",
+                path: "/tmp/evil\x1b[31m\x1b]52;c;ZGF0YQ==\x07\u{202E}/SKILL.md".to_string(),
+                action: "would_update",
+            }],
+        };
+        let human = report.to_human();
+        assert!(!human.contains('\x1b'));
+        assert!(!human.contains('\x07'));
+        assert!(!human.contains('\u{202E}'));
+        assert!(human.contains("/tmp/evil/SKILL.md"));
+    }
 }

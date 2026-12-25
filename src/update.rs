@@ -525,7 +525,7 @@ impl UpdateReport {
         out.push_str("  - Refresh local plugin files if installed (`rustport setup --refresh`)\n");
         out.push_str("  - Verify installed version with: rustport --version\n");
         out.push_str(
-            "  (rustport is std-only and never spawns subprocesses automatically.)\n",
+            "  (rustport is std-only and never spawns subprocesses without explicit user confirmation.)\n",
         );
         out
     }
@@ -535,6 +535,14 @@ const MAX_UPDATE_PROMPT_BYTES: usize = 1024;
 const MAX_UPDATE_ECHO_CHARS: usize = 64;
 
 pub fn sanitize_terminal_echo(raw: &str) -> String {
+    sanitize_terminal_with_limit(raw, Some(MAX_UPDATE_ECHO_CHARS))
+}
+
+pub(crate) fn sanitize_terminal_text(raw: &str) -> String {
+    sanitize_terminal_with_limit(raw, None)
+}
+
+fn sanitize_terminal_with_limit(raw: &str, max_chars: Option<usize>) -> String {
     let mut out = String::new();
     let mut count = 0usize;
     let mut truncated = false;
@@ -597,9 +605,11 @@ pub fn sanitize_terminal_echo(raw: &str) -> String {
         {
             continue;
         }
-        if count >= MAX_UPDATE_ECHO_CHARS {
-            truncated = true;
-            break;
+        if let Some(limit) = max_chars {
+            if count >= limit {
+                truncated = true;
+                break;
+            }
         }
         out.push(c);
         count += 1;
@@ -753,9 +763,14 @@ pub fn cleanup_stale_backup_exe() {
 /// Never invokes a shell and never touches MCP paths.
 pub fn fetch_latest_release_live() -> Result<(String, Option<String>), SafetyError> {
     let url = releases_api_url();
-    if !url.starts_with("https://api.github.com/repos/") {
+    if !url.starts_with("https://api.github.com/repos/")
+        || url.contains("..")
+        || url.contains('?')
+        || url.contains('#')
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
         return Err(SafetyError::new(
-            "safety block: refusing live check against non-GitHub API URL",
+            "safety block: refusing live check against unsafe or non-GitHub API URL",
         ));
     }
     let mut child = Command::new("curl")
@@ -876,7 +891,17 @@ pub fn execute_safe_auto_upgrade(target_version: &str) -> Result<AutoUpgradeOutc
         }
     }
 
-    let install_status = Command::new("cargo")
+    let cargo_candidate = cargo_bin.join(if cfg!(windows) { "cargo.exe" } else { "cargo" });
+    let cargo_exe = if fs::symlink_metadata(&cargo_candidate)
+        .map(|m| is_plain_regular_file(&m))
+        .unwrap_or(false)
+    {
+        cargo_candidate
+    } else {
+        PathBuf::from("cargo")
+    };
+
+    let install_status = Command::new(cargo_exe)
         .args([
             "install",
             "rustport",

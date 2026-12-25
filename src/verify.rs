@@ -233,7 +233,7 @@ fn check_no_symlink_components(base: &Path, rel: &str) -> Result<(), String> {
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(_) => return Ok(()),
+            Err(e) => return Err(format!("{prefix}: cannot verify symlink status ({e})")),
         }
     }
     Ok(())
@@ -261,7 +261,7 @@ fn read_json_file_nofollow(path: &Path, label: &str) -> Result<String, SafetyErr
     let fmeta = file
         .metadata()
         .map_err(|e| SafetyError::runtime(format!("cannot stat opened {label}: {e}")))?;
-    if !fmeta.is_file() || fmeta.len() > MAX_JSON_FILE_BYTES {
+    if is_reparse_or_symlink(&fmeta) || !fmeta.is_file() || fmeta.len() > MAX_JSON_FILE_BYTES {
         return Err(SafetyError::new(format!(
             "safety block: {label} is not a regular file within the 16 MiB limit"
         )));

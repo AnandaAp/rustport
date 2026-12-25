@@ -91,18 +91,97 @@ def main() -> int:
 
     # 5. Enforce std::process::Command isolation strictly to src/update.rs (allowlist + zero shells)
     def strip_rust_comments(code: str) -> str:
-        code = re.sub(r'/\*.*?\*/', ' ', code, flags=re.DOTALL)
-        code = re.sub(r'//[^\n]*', ' ', code)
-        return code
+        out = []
+        i = 0
+        n = len(code)
+        block_depth = 0
+        while i < n:
+            ch = code[i]
+            nxt = code[i + 1] if i + 1 < n else ''
+            if block_depth > 0:
+                if ch == '/' and nxt == '*':
+                    block_depth += 1
+                    i += 2
+                elif ch == '*' and nxt == '/':
+                    block_depth -= 1
+                    out.append(' ')
+                    i += 2
+                else:
+                    if ch == '\n':
+                        out.append('\n')
+                    i += 1
+                continue
+            # Line comment
+            if ch == '/' and nxt == '/':
+                while i < n and code[i] != '\n':
+                    i += 1
+                out.append(' ')
+                continue
+            # Nested block comment
+            if ch == '/' and nxt == '*':
+                block_depth = 1
+                i += 2
+                continue
+            # Raw string literal: r"...", r#"..."#, br"...", br#"..."#
+            if ch == 'r' or (ch == 'b' and nxt == 'r'):
+                j = i + (2 if ch == 'b' else 1)
+                hashes = 0
+                while j < n and code[j] == '#':
+                    hashes += 1
+                    j += 1
+                if j < n and code[j] == '"':
+                    end_delim = '"' + ('#' * hashes)
+                    end_idx = code.find(end_delim, j + 1)
+                    if end_idx == -1:
+                        out.append(code[i:])
+                        break
+                    out.append(code[i:end_idx + len(end_delim)])
+                    i = end_idx + len(end_delim)
+                    continue
+            # Normal string literal
+            if ch == '"':
+                j = i + 1
+                while j < n:
+                    if code[j] == '\\' and j + 1 < n:
+                        j += 2
+                        continue
+                    if code[j] == '"':
+                        j += 1
+                        break
+                    j += 1
+                out.append(code[i:j])
+                i = j
+                continue
+            # Char literal (avoid confusing lifetimes like 'a with char literals)
+            if ch == "'" and i + 2 < n:
+                if code[i + 1] == '\\':
+                    j = i + 2
+                    while j < n and code[j] != "'":
+                        j += 1
+                    if j < n:
+                        out.append(code[i:j + 1])
+                        i = j + 1
+                        continue
+                elif code[i + 2] == "'":
+                    out.append(code[i:i + 3])
+                    i += 3
+                    continue
+            out.append(ch)
+            i += 1
+        return ''.join(out)
 
     shell_call_re = re.compile(
         r'Command\s*::\s*new(?:\s*::\s*<[^>]+>)?\s*\(\s*r?#*"[^"]*(?:^|[\\/])(?:sh|bash|zsh|dash|fish|csh|tcsh|ksh|ash|cmd|cmd\.exe|powershell|powershell\.exe|pwsh|pwsh\.exe|wscript|cscript|mshta)"#*',
         re.IGNORECASE,
     )
     command_call_re = re.compile(r'Command\s*::\s*new(?:\s*::\s*<[^>]+>)?\s*\(([^)]*)\)', re.DOTALL)
-    allowed_update_commands = {'"curl"', '"cargo"', 'new_exe'}
+    allowed_update_commands = {'"curl"', '"cargo"', 'cargo_exe', 'new_exe'}
     disallowed_process_re = re.compile(
-        r'\bstd\s*::\s*process\s*::\s*(?:Command|Child|Stdio|Output)\b|\buse\s+std\s*::\s*process\s*(?:as\b|;|\{|::\s*\*)|\bCommand\s*::\s*new\b|\bprocess\s*::\s*Command\b'
+        r'\bstd\s*::\s*process\s*::\s*(?:Command|Child|Stdio|Output)\b'
+        r'|\buse\s+std\s*::\s*process\s*(?:as\b|;|\{|::\s*\*)'
+        r'|\buse\s+std\s*::\s*\{[^;]*\bprocess\b'
+        r'|\bCommand\s*::\s*new\b'
+        r'|\bprocess\s*::\s*Command\b'
     )
     for rs in rs_files:
         rel = rs.relative_to(ROOT).as_posix()

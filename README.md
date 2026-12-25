@@ -22,6 +22,7 @@ cargo install rustport
 rustport setup             # interactive wizard (project-first MCP + optional SKILL.md, --copy or --symlink)
 rustport scan --source ./my-react-app
 rustport port --source ./my-react-app --output ./my-dioxus-app --framework dioxus --dry-run
+rustport verify --output ./my-dioxus-app --strict   # audit output drift, orphans, and {{rustport:...}} placeholders
 ```
 
 Or let your coding agent drive it over MCP: `rustport mcp` exposes scan, convert
@@ -90,7 +91,7 @@ For **Web, Desktop & Backend** apps, `rustport` provides a **deterministic, insp
 1. **Read-only project discovery** (`scan`) → detects stacks (React, Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Python Qt/Tk/FastAPI/Flask, Go, C/C++, C#), skips generated/dependency dirs (e.g., `.git`, `node_modules`, `target`), and recommends Rust targets.
 2. **Framework selector with trade-offs** (`frameworks`) → every supported Rust target includes a description, **pros**, **cons**, targets, and maturity.
 3. **Pure-Rust HTML/JSX/SFC → Rust UI conversion** (`convert-html`, `convert-jsx`, `convert-sfc`) → converts HTML markup, JSX/TSX components, and Vue/Svelte/Astro single-file components into `Dioxus rsx!`, `Leptos view!`, or `Yew html!`. Common JSX patterns (`useState`, `useEffect`, `useRef`, event handlers, `.map` lists, `&&`/ternary conditionals, `{children}`, spread props, conditional classes) map to target idioms; other expressions become clearly-marked placeholders and business logic is ported separately.
-4. **Non-destructive project scaffolding** (`port`) → generates `Cargo.toml`, `src/main.rs`, converted UI modules, copied static assets (optional), `PORTING_MANIFEST.json`, `PORTING_STATE.json` (agent resume state), and `PORTING_PLAN.md` into an isolated `--output` directory.
+4. **Non-destructive project scaffolding & verification** (`port`, `verify`, `setup --refresh`, `update`) → generates `Cargo.toml`, `src/main.rs`, converted UI modules, native GUI layout/widget hints (`src/ui_hints.rs` for `egui`/`iced`/`slint` from HTML/JSX/SFC/Qt/Tkinter/Tcl-Tk), copied static assets (optional), `PORTING_MANIFEST.json`, `PORTING_STATE.json`, and `PORTING_PLAN.md` into an isolated `--output` directory, with post-port drift verification (`verify --strict`) and safe interactive self-upgrade (`update` + automatic `setup --refresh`).
 
 ### How `rustport` Compares
 

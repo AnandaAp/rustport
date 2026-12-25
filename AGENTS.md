@@ -73,11 +73,12 @@ $BIN port --source /path/to/source --output /path/to/output \
 $BIN convert-jsx --input /path/to/App.tsx --target dioxus --component App
 $BIN convert-sfc --input /path/to/App.vue --target dioxus --component App
 $BIN status --output /path/to/output --json   # read-only progress summary & next_batch from PORTING_STATE.json
-$BIN update --json   # offline-safe version metadata & SemVer check (also supports --latest, --release-json -, /update)
-$BIN setup [-a|--agent <ID|all>]... [-g|--global] [--mcp|--skip-mcp] [--plugin|--skip-plugin] [--copy|--symlink] [-l|--list] [-y|--yes] [--dry-run] [--json]   # optional standalone MCP snippets & SKILL.md (default project scope; never edits user agent configs; suppress first-run TTY onboarding via --no-prompt, CI=true, or RUSTPORT_NO_ONBOARD=1)
+$BIN verify --output /path/to/output [--limit N] [--strict] [--json]   # read-only drift, orphan, symlink, and {{rustport:...}} audit (--strict exits 1 on drift)
+$BIN update --json   # offline-safe version metadata & SemVer check (interactive TTY also supports live curl check + safe cargo auto-upgrade + automatic setup --refresh; MCP update stays strictly offline)
+$BIN setup [--refresh] [-a|--agent <ID|all>]... [-g|--global] [--mcp|--skip-mcp] [--plugin|--skip-plugin] [--copy|--symlink] [-l|--list] [-y|--yes] [--dry-run] [--json]   # optional standalone MCP snippets & SKILL.md (`--refresh` updates only outdated installed files; never edits user agent configs; suppress first-run TTY onboarding via --no-prompt, CI=true, or RUSTPORT_NO_ONBOARD=1)
 $BIN doctor --json
 $BIN completions bash
-$BIN mcp   # MCP server over stdio (tools: scan, frameworks, doctor, convert_*, port dry-run by default, status, update; prompts: port-project, continue-port)
+$BIN mcp   # MCP server over stdio (tools: scan, frameworks, doctor, convert_*, port dry-run by default, status, verify, update; prompts: port-project, continue-port)
 ```
 
 Optional `rustport.toml` in the source root or cwd sets `framework`, `copy_assets`, `max_files`, and `exclude` glob patterns; CLI flags override it (`--no-copy-assets` overrides config `copy_assets = true`), `--no-config` disables lookup, unknown keys warn in the output, malformed config exits `2`, and excluded files are reported (`excluded_files` / `excluded_by_config`), never silently dropped. With `--copy-assets`, referenced images/fonts/media and unreferenced public assets are copied under `assets/` with relative structure preserved, portable sanitized names, and simple-string reference rewrites in generated code; mappings land in `PORTING_STATE.json` `assets` with `referenced_by`.
