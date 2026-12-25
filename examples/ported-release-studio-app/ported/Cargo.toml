@@ -1,0 +1,10 @@
+[package]
+name = "source"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+leptos = { version = "0.7", features = ["csr"] }
+
+[package.metadata.leptos]
+tailwind-input-file = "assets/assets/css/main.css"

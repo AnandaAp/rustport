@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "framework": "axum",
+  "truncated": false,
+  "converted_modules": [],
+  "preexisting_modules": [],
+  "module_sources": [],
+  "styles": [{"source": "assets/css/main.css", "copied_to": "assets/assets/css/main.css", "used_by": []}, {"source": "assets/css/status.module.css", "copied_to": "assets/assets/css/status.module.css", "used_by": []}],
+  "assets": [{"source": "assets/css/main.css", "copied_to": "assets/assets/css/main.css", "referenced_by": []}, {"source": "assets/css/status.module.css", "copied_to": "assets/assets/css/status.module.css", "referenced_by": []}, {"source": "public/studio-icon.svg", "copied_to": "assets/public/studio-icon.svg", "referenced_by": []}],
+  "warnings": [],
+  "pending": [{"path": "components/ArtifactCard.vue", "status": "skipped", "reason": "framework_no_html_target"}, {"path": "components/ChannelNav.vue", "status": "skipped", "reason": "framework_no_html_target"}, {"path": "electron/main.ts", "status": "pending"}, {"path": "electron/preload.ts", "status": "pending"}, {"path": "pages/channels.vue", "status": "skipped", "reason": "framework_no_html_target"}, {"path": "pages/index.vue", "status": "skipped", "reason": "framework_no_html_target"}, {"path": "pages/releases/[id].vue", "status": "skipped", "reason": "framework_no_html_target"}, {"path": "server/index.ts", "status": "pending"}, {"path": "server/routes/channels.ts", "status": "pending"}, {"path": "server/routes/releases.ts", "status": "pending"}, {"path": "tailwind.config.js", "status": "pending"}, {"path": "package.json", "status": "unclassified"}]
+}

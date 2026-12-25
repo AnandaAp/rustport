@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "framework": "leptos",
+  "truncated": false,
+  "converted_modules": ["src/converted/artifact_card.rs", "src/converted/channel_nav.rs", "src/converted/channels.rs", "src/converted/index.rs", "src/converted/id.rs"],
+  "preexisting_modules": [],
+  "module_sources": [{"module": "src/converted/artifact_card.rs", "source": "components/ArtifactCard.vue"}, {"module": "src/converted/channel_nav.rs", "source": "components/ChannelNav.vue"}, {"module": "src/converted/channels.rs", "source": "pages/channels.vue"}, {"module": "src/converted/index.rs", "source": "pages/index.vue"}, {"module": "src/converted/id.rs", "source": "pages/releases/[id].vue"}],
+  "styles": [{"source": "assets/css/main.css", "copied_to": "assets/assets/css/main.css", "used_by": []}, {"source": "assets/css/status.module.css", "copied_to": "assets/assets/css/status.module.css", "used_by": []}],
+  "assets": [{"source": "assets/css/main.css", "copied_to": "assets/assets/css/main.css", "referenced_by": []}, {"source": "assets/css/status.module.css", "copied_to": "assets/assets/css/status.module.css", "referenced_by": []}, {"source": "public/studio-icon.svg", "copied_to": "assets/public/studio-icon.svg", "referenced_by": ["src/converted/channel_nav.rs", "src/converted/index.rs"]}],
+  "warnings": [],
+  "pending": [{"path": "components/ArtifactCard.vue", "status": "pending"}, {"path": "components/ChannelNav.vue", "status": "pending"}, {"path": "electron/main.ts", "status": "pending"}, {"path": "electron/preload.ts", "status": "pending"}, {"path": "pages/channels.vue", "status": "pending"}, {"path": "pages/index.vue", "status": "pending"}, {"path": "pages/releases/[id].vue", "status": "pending"}, {"path": "server/index.ts", "status": "pending"}, {"path": "server/routes/channels.ts", "status": "pending"}, {"path": "server/routes/releases.ts", "status": "pending"}, {"path": "tailwind.config.js", "status": "pending"}, {"path": "package.json", "status": "unclassified"}]
+}

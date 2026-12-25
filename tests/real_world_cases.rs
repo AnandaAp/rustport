@@ -2250,3 +2250,205 @@ fn v031_beta02_medium_scale_ops_workbench_e2e() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn v031_beta03_medium_scale_release_studio_e2e() {
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+    use rustport::porter::read_port_status;
+    use rustport::verify::verify_port_output;
+
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("ported-release-studio-app")
+        .join("source");
+    assert!(
+        source.is_dir(),
+        "expected committed medium-scale Release Studio source at {}",
+        source.display()
+    );
+
+    let base = temp_dir("v031_beta03_release_studio");
+
+    // 1. Web UI targets (Leptos + Yew): Vue 3 SFC semantic lowering + Tailwind v3 wiring.
+    for target_id in ["leptos", "yew"] {
+        let out = base.join(format!("out_{target_id}"));
+        let fw = frameworks::find(target_id).unwrap();
+        let report = run_port(
+            &PortOptions {
+                source: source.clone(),
+                output: out.clone(),
+                copy_assets: true,
+                files_only: false,
+                resume: false,
+                exclude: vec![],
+                warnings: vec![],
+                limits: SafetyLimits::default(),
+            },
+            fw,
+        )
+        .unwrap();
+
+        assert_eq!(report.converted_sfc_count, 5, "{target_id}: expected 5 Vue SFC files converted");
+        assert_eq!(report.copied_assets_count, 3, "{target_id}: expected 3 assets copied");
+        assert!(report.skipped_files.is_empty(), "{target_id}: unexpected skipped files");
+
+        let conv_dir = out.join("src").join("converted");
+        for entry in fs::read_dir(&conv_dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                let code = fs::read_to_string(&p).unwrap();
+                assert_balanced_rust(&format!("release_studio/{target_id}/{}", p.display()), &code);
+                assert!(!code.contains('\u{2}') && !code.contains('\u{3}'));
+            }
+        }
+
+        let idx_rs = fs::read_to_string(conv_dir.join("index.rs")).unwrap();
+        assert!(idx_rs.contains("bg-studio"), "{target_id}: custom Tailwind v3 class dropped");
+        assert!(idx_rs.contains("assets/public/studio-icon.svg"), "{target_id}: asset rewrite missing");
+        assert!(out.join("tailwind.config.js").is_file(), "{target_id}: tailwind.config.js missing");
+        let idx_html = fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(idx_html.contains("assets/assets/css/main.css"), "{target_id}: main.css not wired");
+        assert!(!idx_html.contains("status.module.css"), "{target_id}: CSS module leaked globally");
+
+        let verification = verify_port_output(&out, 50).unwrap();
+        assert!(verification.passed, "{target_id}: verify failed");
+    }
+
+    // 2. Native GUI target (egui): Vue SFC + tailwind.config.js custom tokens (#4f46e5 -> 79, 70, 229).
+    let egui_out = base.join("out_egui");
+    let egui_fw = frameworks::find("egui").unwrap();
+    let egui_rep = run_port(
+        &PortOptions {
+            source: source.clone(),
+            output: egui_out.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        egui_fw,
+    )
+    .unwrap();
+    assert_eq!(egui_rep.converted_sfc_count, 5);
+    let egui_index = fs::read_to_string(egui_out.join("src/converted/index.rs")).unwrap();
+    assert_balanced_rust("release_studio/egui/index.rs", &egui_index);
+    assert!(!egui_index.contains('\u{2}') && !egui_index.contains('\u{3}'));
+    assert!(
+        egui_index.contains("SFC <script>"),
+        "expected Vue <script> summary in egui output:\n{egui_index}"
+    );
+    assert!(
+        egui_index.contains("egui::Color32::from_rgb(79, 70, 229)"),
+        "expected tailwind.config.js custom color `studio` (#4f46e5) resolved in egui:\n{egui_index}"
+    );
+    let egui_id = fs::read_to_string(egui_out.join("src/converted/id.rs")).unwrap();
+    assert_balanced_rust("release_studio/egui/id.rs", &egui_id);
+    assert!(egui_id.contains(r#"ui.add_enabled(true, egui::Button::new("Verify Signatures"))"#), "{egui_id}");
+    assert!(egui_id.contains(r#"ui.add_enabled(false, egui::Button::new("Publish (Freeze Window)"))"#), "{egui_id}");
+    assert!(verify_port_output(&egui_out, 50).unwrap().passed);
+
+    // 3. Backend target (Axum 0.8): Express routes across multiple files.
+    let axum_out = base.join("out_axum");
+    let axum_fw = frameworks::find("axum").unwrap();
+    run_port(
+        &PortOptions {
+            source: source.clone(),
+            output: axum_out.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        axum_fw,
+    )
+    .unwrap();
+    let routes_rs = fs::read_to_string(axum_out.join("src/routes.rs")).unwrap();
+    assert_balanced_rust("release_studio/axum/routes.rs", &routes_rs);
+    assert!(routes_rs.contains("/api/channels/{name}/freeze"), "{routes_rs}");
+    assert!(routes_rs.contains("/api/releases/{id}/artifacts/{*file_path}"), "{routes_rs}");
+    assert!(routes_rs.contains("get(get_api_releases_id).delete(delete_api_releases_id)"), "{routes_rs}");
+    assert!(verify_port_output(&axum_out, 50).unwrap().passed);
+
+    // 4. Desktop IPC target (Tauri v2): Electron ipcMain.handle + ipcRenderer.invoke merge.
+    let tauri_out = base.join("out_tauri");
+    let tauri_fw = frameworks::find("tauri").unwrap();
+    run_port(
+        &PortOptions {
+            source: source.clone(),
+            output: tauri_out.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        tauri_fw,
+    )
+    .unwrap();
+    let cmds_rs = fs::read_to_string(tauri_out.join("src/commands.rs")).unwrap();
+    assert_balanced_rust("release_studio/tauri/commands.rs", &cmds_rs);
+    for fn_name in [
+        "studio_open_bundle",
+        "studio_sign_artifact",
+        "studio_export_notes",
+        "studio_check_updates",
+    ] {
+        assert!(cmds_rs.contains(&format!("pub async fn {fn_name}(")), "missing {fn_name}:\n{cmds_rs}");
+    }
+    assert!(verify_port_output(&tauri_out, 50).unwrap().passed);
+
+    // 5. MCP scan/status/verify on Release Studio Leptos output within 32 KiB cap.
+    let leptos_out = base.join("out_leptos");
+    let st = read_port_status(&leptos_out, 20).unwrap();
+    assert_eq!(st.converted_modules.len(), 5);
+    let src_escaped = source.to_string_lossy().replace('\\', "\\\\");
+    let out_escaped = leptos_out.to_string_lossy().replace('\\', "\\\\");
+    let mcp_req = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"scan\",\"arguments\":{{\"source\":\"{src_escaped}\"}}}}}}\n\
+         {{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"status\",\"arguments\":{{\"output\":\"{out_escaped}\"}}}}}}\n\
+         {{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"verify\",\"arguments\":{{\"output\":\"{out_escaped}\"}}}}}}\n"
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rustport"))
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(mcp_req.as_bytes()).unwrap();
+    let mcp_out = child.wait_with_output().unwrap();
+    assert_eq!(mcp_out.status.code(), Some(0));
+    let lines: Vec<String> = String::from_utf8(mcp_out.stdout)
+        .unwrap()
+        .lines()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    for (idx, line) in lines.iter().enumerate() {
+        let parsed = rustport::json::parse(line).unwrap();
+        let result = parsed.get("result").unwrap();
+        assert_ne!(result.get("isError"), Some(&rustport::json::Value::Bool(true)), "{line}");
+        let text = result
+            .get("content")
+            .and_then(|c| match c { rustport::json::Value::Array(a) => a.first(), _ => None })
+            .and_then(|o| o.get("text"))
+            .and_then(|v| v.as_str())
+            .unwrap();
+        assert!(text.len() <= 32 * 1024);
+        let sc = result.get("structuredContent").unwrap();
+        if idx == 1 {
+            assert_eq!(sc.get("framework"), Some(&rustport::json::Value::String("leptos".to_string())));
+        } else if idx == 2 {
+            assert_eq!(sc.get("passed"), Some(&rustport::json::Value::Bool(true)));
+        }
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
