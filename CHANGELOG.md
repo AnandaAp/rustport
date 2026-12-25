@@ -4,7 +4,7 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.5] - 2026-12-25
 
 ### Added
 - **First-run plugin/MCP onboarding & `rustport setup` command (`src/setup.rs`, `src/main.rs`, `src/completions.rs`)**: Pure `cargo install rustport` setup UX mirroring `npx skills add` & `npx add-mcp` conventions — default **project-level** scope (global via `-g`/`--global`), optional & independent `--mcp`/`--plugin` (`--skip-mcp`/`--skip-plugin`, offline embedded `SKILL.md`), 7 harnesses (`claude`/`claude-code`, `gemini`/`gemini-cli`, `codex`, `cursor`, `antigravity`, `opencode`, `generic`), repeatable `-a`/`--agent`, `--all`, `-l`/`--list`, `-y`/`--yes`, `--copy` (default dedicated copy), `--symlink` (canonical `.agents/skills/rustport` store with relative symlinks & Windows privilege fallback, plus interactive wizard choice), `--dry-run`, `--force`, `--no-prompt`, and `--json`. Bare `rustport` on first interactive TTY launches the wizard directly; human subcommands prompt `[y/N]` once on `stderr` (persisted via `onboarding_seen`; suppressed on `mcp`, `--json`, `--no-prompt`, non-TTY, `CI=true`, and `RUSTPORT_NO_ONBOARD=1`).
