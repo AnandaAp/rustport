@@ -49,6 +49,8 @@ pub const FLAGS: &[&str] = &[
     "--plugin",
     "--skip-mcp",
     "--skip-plugin",
+    "--copy",
+    "--symlink",
     "--all",
     "--list",
     "--yes",

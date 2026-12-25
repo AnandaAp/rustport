@@ -48,7 +48,7 @@ USAGE:
                 [--no-config] [--json]
   rustport status --output <DIR> [--limit N] [--json]
   rustport update [--latest <VERSION>] [--release-json <FILE|->] [--no-prompt] [--json]
-  rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]
+  rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--copy|--symlink] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]
   rustport completions <bash|zsh|fish|powershell>
   rustport doctor [--json]
   rustport mcp   (MCP server over stdio for coding agents)
@@ -791,7 +791,7 @@ fn run_interactive_setup_flow(
             }
         }
     }
-    let Some((targets, components)) = choice else {
+    let Some((targets, components, install_mode)) = choice else {
         let mut err = io::stderr().lock();
         let _ = err
             .write_all(b"Setup skipped. Run `rustport setup` anytime.
@@ -799,10 +799,11 @@ fn run_interactive_setup_flow(
             .and_then(|_| err.flush());
         return ExitCode::SUCCESS;
     };
-    match setup::run_setup_with_options(
+    match setup::run_setup_with_mode(
         &targets,
         scope,
         components,
+        install_mode,
         dry_run,
         force,
         None,
@@ -879,6 +880,8 @@ fn cmd_setup(args: &[String]) -> ExitCode {
     let mut opt_plugin: Option<bool> = None;
     let mut skip_mcp = false;
     let mut skip_plugin = false;
+    let mut opt_copy = false;
+    let mut opt_symlink = false;
     let mut list_only = false;
     let mut assume_yes = false;
     let mut no_prompt = false;
@@ -900,6 +903,8 @@ fn cmd_setup(args: &[String]) -> ExitCode {
             "--skip-mcp" => skip_mcp = true,
             "--plugin" => opt_plugin = Some(true),
             "--skip-plugin" => skip_plugin = true,
+            "--copy" => opt_copy = true,
+            "--symlink" => opt_symlink = true,
             "-l" | "--list" => list_only = true,
             "-y" | "--yes" => assume_yes = true,
             "--no-prompt" => no_prompt = true,
@@ -917,6 +922,14 @@ fn cmd_setup(args: &[String]) -> ExitCode {
     if opt_plugin == Some(true) && skip_plugin {
         return usage_err("cannot combine --plugin and --skip-plugin");
     }
+    if opt_copy && opt_symlink {
+        return usage_err("cannot combine --copy and --symlink");
+    }
+    let install_mode = if opt_symlink {
+        setup::SkillInstallMode::Symlink
+    } else {
+        setup::SkillInstallMode::Copy
+    };
 
     let scope_root = setup::resolve_scope_root(scope);
     if list_only {
@@ -950,6 +963,8 @@ fn cmd_setup(args: &[String]) -> ExitCode {
         && opt_plugin.is_none()
         && !skip_mcp
         && !skip_plugin
+        && !opt_copy
+        && !opt_symlink
         && io::stdin().is_terminal()
         && io::stderr().is_terminal();
 
@@ -975,10 +990,11 @@ fn cmd_setup(args: &[String]) -> ExitCode {
         }
     };
 
-    match setup::run_setup_with_options(
+    match setup::run_setup_with_mode(
         &targets,
         scope,
         components,
+        install_mode,
         dry_run,
         force,
         None,

@@ -194,7 +194,7 @@ fn json_schema_key_sets_are_stable() {
         json_keys(&setup),
         [
             "schema_version", "tool", "command", "scope", "config_dir", "marker_path",
-            "dry_run", "mcp", "plugin", "items",
+            "dry_run", "mcp", "plugin", "install_mode", "items",
         ]
     );
     assert_eq!(setup.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
@@ -1441,6 +1441,23 @@ fn v025_alpha01_setup_dry_run_json_and_non_tty_no_hang() {
         .unwrap();
     assert_eq!(fw.status.code(), Some(0));
     assert!(!dir.join("rustport/onboarding_seen").exists());
+
+    // --symlink dry-run emits install_mode=symlink and would_symlink.
+    let sym_dry = Command::new(bin())
+        .args(["setup", "-a", "claude", "--plugin", "--symlink", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(sym_dry.status.code(), Some(0));
+    let sym_out = String::from_utf8(sym_dry.stdout).unwrap();
+    assert!(sym_out.contains("\"install_mode\": \"symlink\""), "{sym_out}");
+    assert!(sym_out.contains("would_symlink"), "{sym_out}");
+
+    // Conflicting --copy and --symlink exits 2.
+    let conflict = Command::new(bin())
+        .args(["setup", "--copy", "--symlink"])
+        .output()
+        .unwrap();
+    assert_eq!(conflict.status.code(), Some(2));
 
     // Invalid --agent exits 2.
     let bad = Command::new(bin())

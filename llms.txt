@@ -31,7 +31,7 @@
   default; a real write requires dry_run=false and confirm=true.
 - CLI with --json on scan, frameworks, port (--only/--file/--resume), status,
   update (/update), setup (-a/--agent, -g/--global, --mcp/--plugin,
-  --skip-mcp/--skip-plugin, --all, -l/--list, -y/--yes, --dry-run, --force,
+  --skip-mcp/--skip-plugin, --copy/--symlink, --all, -l/--list, -y/--yes, --dry-run, --force,
   --no-prompt), doctor. Default setup scope is project-level (-g for global;
   pure `cargo install rustport`, zero npm wrapper). Bare `rustport` on first
   interactive TTY auto-launches the wizard; human subcommands prompt [y/N]

@@ -33,6 +33,7 @@ const MAX_SETUP_PROMPT_BYTES: usize = 1024;
 const ONBOARDING_MARKER_NAME: &str = "onboarding_seen";
 const APP_DIR_NAME: &str = "rustport";
 const PROJECT_CONFIG_DIR_NAME: &str = ".rustport";
+const CANONICAL_SKILL_REL_DIR: &str = ".agents/skills/rustport";
 const SKILL_MD_CONTENT: &str = include_str!("../skills/rustport/SKILL.md");
 
 pub const MCP_SNIPPET_JSON: &str = concat!(
@@ -85,6 +86,22 @@ impl Default for SetupComponents {
 impl SetupComponents {
     pub fn is_empty(self) -> bool {
         !self.mcp && !self.plugin
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SkillInstallMode {
+    #[default]
+    Copy,
+    Symlink,
+}
+
+impl SkillInstallMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SkillInstallMode::Copy => "copy",
+            SkillInstallMode::Symlink => "symlink",
+        }
     }
 }
 
@@ -264,6 +281,7 @@ pub struct SetupReport {
     pub dry_run: bool,
     pub mcp: bool,
     pub plugin: bool,
+    pub install_mode: &'static str,
     pub items: Vec<SetupPlanItem>,
 }
 
@@ -303,6 +321,7 @@ impl SetupReport {
                 "  \"dry_run\": {},\n",
                 "  \"mcp\": {},\n",
                 "  \"plugin\": {},\n",
+                "  \"install_mode\": {},\n",
                 "  \"items\": {}\n",
                 "}}\n"
             ),
@@ -312,6 +331,7 @@ impl SetupReport {
             self.dry_run,
             self.mcp,
             self.plugin,
+            json::escape(self.install_mode),
             items_json,
         )
     }
@@ -322,8 +342,8 @@ impl SetupReport {
         out.push_str(&format!("rustport setup ({}, {mode})\n", self.scope));
         out.push_str(&format!("  config dir: {}\n", self.config_dir));
         out.push_str(&format!(
-            "  components: mcp={}, plugin={}\n",
-            self.mcp, self.plugin
+            "  components: mcp={}, plugin={} (install_mode={})\n",
+            self.mcp, self.plugin, self.install_mode
         ));
         out.push_str("  note: existing agent settings files are never modified automatically.\n");
         if self.items.is_empty() {
@@ -711,7 +731,7 @@ pub fn run_setup_wizard_io<R: BufRead, W: Write>(
     writer: &mut W,
     scope: SetupScope,
     detected: &[AgentTarget],
-) -> Result<Option<(Vec<AgentTarget>, SetupComponents)>, SafetyError> {
+) -> Result<Option<(Vec<AgentTarget>, SetupComponents, SkillInstallMode)>, SafetyError> {
     writeln!(writer, "rustport setup wizard (scope: {})", scope.as_str())
         .map_err(|e| SafetyError::runtime(format!("failed to write wizard output: {e}")))?;
     for (idx, target) in AgentTarget::ALL.iter().enumerate() {
@@ -791,7 +811,32 @@ pub fn run_setup_wizard_io<R: BufRead, W: Write>(
         }
     };
 
-    Ok(Some((targets, components)))
+    let install_mode = if components.plugin {
+        write!(
+            writer,
+            "Plugin install mode: [1] Dedicated copy (default), [2] Symlink via .agents/skills/rustport: "
+        )
+        .map_err(|e| SafetyError::runtime(format!("failed to write install mode prompt: {e}")))?;
+        writer
+            .flush()
+            .map_err(|e| SafetyError::runtime(format!("failed to flush install mode prompt: {e}")))?;
+        let raw_mode = read_prompt_line(reader, writer)?;
+        let mode_trim = raw_mode.trim();
+        match mode_trim.to_ascii_lowercase().as_str() {
+            "" | "1" | "copy" | "dedicated" => SkillInstallMode::Copy,
+            "2" | "symlink" | "link" => SkillInstallMode::Symlink,
+            _ => {
+                return Err(SafetyError::new(format!(
+                    "invalid install mode choice: '{}' (expected 1 or 2)",
+                    sanitize_terminal_echo(mode_trim)
+                )));
+            }
+        }
+    } else {
+        SkillInstallMode::Copy
+    };
+
+    Ok(Some((targets, components, install_mode)))
 }
 
 fn parse_wizard_agent_selection(raw: &str) -> Result<Vec<AgentTarget>, SafetyError> {
@@ -837,7 +882,7 @@ pub fn prompt_onboarding() -> Result<bool, SafetyError> {
 pub fn prompt_setup_wizard(
     scope: SetupScope,
     detected: &[AgentTarget],
-) -> Result<Option<(Vec<AgentTarget>, SetupComponents)>, SafetyError> {
+) -> Result<Option<(Vec<AgentTarget>, SetupComponents, SkillInstallMode)>, SafetyError> {
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return Ok(None);
     }
@@ -886,13 +931,120 @@ fn write_or_plan_file(
     }
 }
 
+pub(crate) fn canonical_relative_target(skill_rel_dir: &str) -> String {
+    let parent_depth = skill_rel_dir.matches('/').count();
+    let mut rel = String::with_capacity(parent_depth * 3 + CANONICAL_SKILL_REL_DIR.len());
+    for _ in 0..parent_depth {
+        rel.push_str("../");
+    }
+    rel.push_str(CANONICAL_SKILL_REL_DIR);
+    rel
+}
+
+fn create_dir_symlink(target_rel: &str, link_path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target_rel, link_path)
+    }
+    #[cfg(windows)]
+    {
+        let win_target = target_rel.replace('/', "\\");
+        std::os::windows::fs::symlink_dir(win_target, link_path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target_rel, link_path);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "directory symlinks are not supported on this platform",
+        ))
+    }
+}
+
+fn plan_or_create_skill_symlink(
+    link_dir: &Path,
+    canonical_rel_target: &str,
+    dry_run: bool,
+    force: bool,
+    label: &str,
+) -> Result<&'static str, SafetyError> {
+    let parent = link_dir.parent().ok_or_else(|| {
+        SafetyError::new(format!(
+            "safety block: symlink destination '{label}' has no parent directory"
+        ))
+    })?;
+    validate_config_dir_no_symlink(parent)?;
+
+    match fs::symlink_metadata(link_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                let existing = fs::read_link(link_dir).map_err(|e| {
+                    SafetyError::runtime(format!("failed to read symlink '{label}': {e}"))
+                })?;
+                let normalized = existing.to_string_lossy().replace('\\', "/");
+                if normalized == canonical_rel_target {
+                    return Ok("skip_exists");
+                }
+                return Err(SafetyError::new(format!(
+                    "safety block: existing symlink at '{label}' does not point to canonical rustport skill store"
+                )));
+            }
+            if meta.is_dir() {
+                if !force {
+                    return Ok("skip_exists");
+                }
+                return Err(SafetyError::new(format!(
+                    "safety block: cannot replace existing directory '{label}' with symlink; remove it first or use --copy"
+                )));
+            }
+            Err(SafetyError::new(format!(
+                "safety block: refusing to create symlink at '{label}': destination is a regular file"
+            )))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if dry_run {
+                return Ok("would_symlink");
+            }
+            ensure_config_dir_no_symlink(parent)?;
+            match create_dir_symlink(canonical_rel_target, link_dir) {
+                Ok(()) => Ok("symlinked"),
+                // Windows without Developer Mode / Administrator returns ERROR_PRIVILEGE_NOT_HELD (1314).
+                // Fall back cleanly to dedicated copy rather than crashing setup.
+                Err(e) if cfg!(windows) && e.raw_os_error() == Some(1314) => {
+                    let safe_dir = ensure_config_dir_no_symlink(link_dir)?;
+                    let dest = safe_dir.join("SKILL.md");
+                    write_or_plan_file(&dest, SKILL_MD_CONTENT, false, force, "SKILL.md")?;
+                    Ok("copied_fallback")
+                }
+                Err(e) => Err(SafetyError::runtime(format!(
+                    "failed to create skill symlink '{label}': {e}"
+                ))),
+            }
+        }
+        Err(e)
+            if (cfg!(unix) && e.raw_os_error() == Some(20))
+                || (cfg!(windows) && e.raw_os_error() == Some(267)) =>
+        {
+            Err(SafetyError::new(format!(
+                "safety block: symlink ancestor for '{label}' must be a real directory"
+            )))
+        }
+        Err(e) => Err(SafetyError::runtime(format!(
+            "failed to inspect symlink destination '{label}': {e}"
+        ))),
+    }
+}
+
 /// Plan or write non-destructive standalone MCP snippets and/or optional
-/// plugin/skill (`SKILL.md`) files for the chosen `targets`, `scope`, and
-/// `components`. Never modifies existing user agent settings files directly.
-pub fn run_setup_with_options(
+/// plugin/skill (`SKILL.md`) files for the chosen `targets`, `scope`,
+/// `components`, and `install_mode`. Never modifies existing user agent
+/// settings files directly.
+#[allow(clippy::too_many_arguments)]
+pub fn run_setup_with_mode(
     targets: &[AgentTarget],
     scope: SetupScope,
     components: SetupComponents,
+    install_mode: SkillInstallMode,
     dry_run: bool,
     force: bool,
     override_config_dir: Option<&Path>,
@@ -927,17 +1079,38 @@ pub fn run_setup_with_options(
     }
 
     let detected = detect_installed_agents(scope, &scope_root);
-    // Pre-validate all target directories before creating or writing any files
-    // so a safety block on a later target never leaves partial setup artifacts.
+    let canonical_dir = scope_root.join(CANONICAL_SKILL_REL_DIR);
+    let canonical_skill_dest = canonical_dir.join("SKILL.md");
+
+    // Pre-validate all target directories/destinations before creating or writing
+    // any files so a safety block on a later target never leaves partial artifacts.
     if components.mcp {
         validate_config_dir_no_symlink(&config_dir)?;
     }
     if components.plugin {
-        for target in targets {
-            let skill_dir = scope_root.join(target.skill_rel_dir(scope));
-            validate_config_dir_no_symlink(&skill_dir)?;
+        match install_mode {
+            SkillInstallMode::Copy => {
+                for target in targets {
+                    let skill_dir = scope_root.join(target.skill_rel_dir(scope));
+                    validate_config_dir_no_symlink(&skill_dir)?;
+                }
+            }
+            SkillInstallMode::Symlink => {
+                validate_config_dir_no_symlink(&canonical_dir)?;
+                let _ = write_or_plan_file(&canonical_skill_dest, SKILL_MD_CONTENT, true, force, "SKILL.md")?;
+                for target in targets {
+                    let rel_dir = target.skill_rel_dir(scope);
+                    if rel_dir == CANONICAL_SKILL_REL_DIR {
+                        continue;
+                    }
+                    let link_dir = scope_root.join(rel_dir);
+                    let rel_target = canonical_relative_target(rel_dir);
+                    let _ = plan_or_create_skill_symlink(&link_dir, &rel_target, true, force, target.as_str())?;
+                }
+            }
         }
     }
+
     let root = if components.mcp && !dry_run {
         ensure_config_dir_no_symlink(&config_dir)?
     } else {
@@ -945,8 +1118,33 @@ pub fn run_setup_with_options(
     };
 
     let mut items = Vec::with_capacity(
-        targets.len() * (usize::from(components.mcp) + usize::from(components.plugin)),
+        targets.len() * (usize::from(components.mcp) + usize::from(components.plugin)) + 1,
     );
+
+    let has_generic = targets.contains(&AgentTarget::Generic);
+    let mut canonical_action: Option<&'static str> = None;
+    if components.plugin && install_mode == SkillInstallMode::Symlink {
+        let safe_canonical = if dry_run {
+            canonical_dir.clone()
+        } else {
+            ensure_config_dir_no_symlink(&canonical_dir)?
+        };
+        let dest = safe_canonical.join("SKILL.md");
+        let action = write_or_plan_file(&dest, SKILL_MD_CONTENT, dry_run, force, "SKILL.md")?;
+        canonical_action = Some(action);
+        if !has_generic {
+            items.push(SetupPlanItem {
+                agent: "canonical",
+                label: "Canonical skill store",
+                kind: "plugin",
+                detected: detected.contains(&AgentTarget::Generic),
+                snippet_path: dest.to_string_lossy().replace('\\', "/"),
+                target_hint: CANONICAL_SKILL_REL_DIR,
+                action,
+                snippet: "SKILL.md",
+            });
+        }
+    }
 
     for target in targets {
         let is_detected = detected.contains(target);
@@ -966,25 +1164,75 @@ pub fn run_setup_with_options(
             });
         }
         if components.plugin {
-            let skill_dir = scope_root.join(target.skill_rel_dir(scope));
-            let safe_dir = if dry_run {
-                validate_config_dir_no_symlink(&skill_dir)?;
-                skill_dir.clone()
-            } else {
-                ensure_config_dir_no_symlink(&skill_dir)?
-            };
-            let dest = safe_dir.join("SKILL.md");
-            let action = write_or_plan_file(&dest, SKILL_MD_CONTENT, dry_run, force, "SKILL.md")?;
-            items.push(SetupPlanItem {
-                agent: target.as_str(),
-                label: target.label(),
-                kind: "plugin",
-                detected: is_detected,
-                snippet_path: dest.to_string_lossy().replace('\\', "/"),
-                target_hint: target.skill_rel_dir(scope),
-                action,
-                snippet: "SKILL.md",
-            });
+            let rel_dir = target.skill_rel_dir(scope);
+            match install_mode {
+                SkillInstallMode::Copy => {
+                    let skill_dir = scope_root.join(rel_dir);
+                    let safe_dir = if dry_run {
+                        validate_config_dir_no_symlink(&skill_dir)?;
+                        skill_dir.clone()
+                    } else {
+                        ensure_config_dir_no_symlink(&skill_dir)?
+                    };
+                    let dest = safe_dir.join("SKILL.md");
+                    let action =
+                        write_or_plan_file(&dest, SKILL_MD_CONTENT, dry_run, force, "SKILL.md")?;
+                    items.push(SetupPlanItem {
+                        agent: target.as_str(),
+                        label: target.label(),
+                        kind: "plugin",
+                        detected: is_detected,
+                        snippet_path: dest.to_string_lossy().replace('\\', "/"),
+                        target_hint: rel_dir,
+                        action,
+                        snippet: "SKILL.md",
+                    });
+                }
+                SkillInstallMode::Symlink => {
+                    if rel_dir == CANONICAL_SKILL_REL_DIR {
+                        let dest = canonical_dir.join("SKILL.md");
+                        items.push(SetupPlanItem {
+                            agent: target.as_str(),
+                            label: target.label(),
+                            kind: "plugin",
+                            detected: is_detected,
+                            snippet_path: dest.to_string_lossy().replace('\\', "/"),
+                            target_hint: CANONICAL_SKILL_REL_DIR,
+                            action: canonical_action.unwrap_or("skip_exists"),
+                            snippet: "SKILL.md",
+                        });
+                    } else {
+                        let link_dir = scope_root.join(rel_dir);
+                        let rel_target = canonical_relative_target(rel_dir);
+                        let action = plan_or_create_skill_symlink(
+                            &link_dir,
+                            &rel_target,
+                            dry_run,
+                            force,
+                            target.as_str(),
+                        )?;
+                        let shown_path = if action == "copied_fallback" {
+                            link_dir.join("SKILL.md")
+                        } else {
+                            link_dir
+                        };
+                        items.push(SetupPlanItem {
+                            agent: target.as_str(),
+                            label: target.label(),
+                            kind: "plugin",
+                            detected: is_detected,
+                            snippet_path: shown_path.to_string_lossy().replace('\\', "/"),
+                            target_hint: CANONICAL_SKILL_REL_DIR,
+                            action,
+                            snippet: if action == "copied_fallback" {
+                                "SKILL.md"
+                            } else {
+                                "symlink -> .agents/skills/rustport"
+                            },
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -1003,8 +1251,32 @@ pub fn run_setup_with_options(
         dry_run,
         mcp: components.mcp,
         plugin: components.plugin,
+        install_mode: install_mode.as_str(),
         items,
     })
+}
+
+/// Plan or write non-destructive standalone MCP snippets and/or optional
+/// plugin/skill (`SKILL.md`) files using dedicated copy mode.
+pub fn run_setup_with_options(
+    targets: &[AgentTarget],
+    scope: SetupScope,
+    components: SetupComponents,
+    dry_run: bool,
+    force: bool,
+    override_config_dir: Option<&Path>,
+    override_scope_root: Option<&Path>,
+) -> Result<SetupReport, SafetyError> {
+    run_setup_with_mode(
+        targets,
+        scope,
+        components,
+        SkillInstallMode::Copy,
+        dry_run,
+        force,
+        override_config_dir,
+        override_scope_root,
+    )
 }
 
 /// Convenience wrapper for legacy MCP-only global setup callers.
@@ -1087,17 +1359,18 @@ mod tests {
         let mut out = Vec::new();
         let detected = vec![AgentTarget::Claude, AgentTarget::Antigravity];
 
-        // Enter accepts detected agents; "2" picks MCP only.
+        // Enter accepts detected agents; "2" picks MCP only (skips install mode prompt).
         let mut r1 = io::Cursor::new(&b"\n2\n"[..]);
-        let (t1, c1) = run_setup_wizard_io(&mut r1, &mut out, SetupScope::Project, &detected)
+        let (t1, c1, m1) = run_setup_wizard_io(&mut r1, &mut out, SetupScope::Project, &detected)
             .unwrap()
             .unwrap();
         assert_eq!(t1, detected);
         assert!(c1.mcp && !c1.plugin);
+        assert_eq!(m1, SkillInstallMode::Copy);
 
-        // Numbers/aliases + "3" picks Plugin/Skill only.
-        let mut r2 = io::Cursor::new(&b"1,cursor,antigravity\n3\n"[..]);
-        let (t2, c2) = run_setup_wizard_io(&mut r2, &mut out, SetupScope::Project, &[])
+        // Numbers/aliases + "3" picks Plugin/Skill only + "2" picks Symlink mode.
+        let mut r2 = io::Cursor::new(&b"1,cursor,antigravity\n3\n2\n"[..]);
+        let (t2, c2, m2) = run_setup_wizard_io(&mut r2, &mut out, SetupScope::Project, &[])
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -1105,6 +1378,7 @@ mod tests {
             vec![AgentTarget::Claude, AgentTarget::Cursor, AgentTarget::Antigravity]
         );
         assert!(!c2.mcp && c2.plugin);
+        assert_eq!(m2, SkillInstallMode::Symlink);
 
         // "skip" returns None without selecting anything.
         let mut r3 = io::Cursor::new(&b"skip\n"[..]);
@@ -1369,6 +1643,122 @@ mod tests {
             !scope_root.join(".claude/skills/rustport/SKILL.md").exists(),
             "first target must not be partially written when a later target fails validation"
         );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn symlink_mode_plans_canonical_store_and_handles_live_idempotency_and_guards() {
+        assert_eq!(
+            canonical_relative_target(".claude/skills/rustport"),
+            "../../.agents/skills/rustport"
+        );
+        assert_eq!(
+            canonical_relative_target(".gemini/antigravity/global_skills/rustport"),
+            "../../../.agents/skills/rustport"
+        );
+
+        let base = std::env::temp_dir().join(format!(
+            "rustport_setup_symlink_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let cfg = base.join(".rustport");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        // 1) Dry-run plans canonical SKILL.md + agent symlink without writing anything.
+        let dry = run_setup_with_mode(
+            &[AgentTarget::Claude, AgentTarget::Cursor],
+            SetupScope::Project,
+            SetupComponents {
+                mcp: false,
+                plugin: true,
+            },
+            SkillInstallMode::Symlink,
+            true,
+            false,
+            Some(&cfg),
+            Some(&base),
+        )
+        .unwrap();
+        assert_eq!(dry.install_mode, "symlink");
+        assert_eq!(dry.items.len(), 3);
+        assert_eq!(dry.items[0].agent, "canonical");
+        assert_eq!(dry.items[0].action, "would_write");
+        assert_eq!(dry.items[1].agent, "claude");
+        assert_eq!(dry.items[1].action, "would_symlink");
+        assert_eq!(dry.items[2].agent, "cursor");
+        assert_eq!(dry.items[2].action, "would_symlink");
+        assert!(!base.join(".agents").exists(), "dry-run must not write canonical store");
+        assert!(!base.join(".claude").exists(), "dry-run must not write agent dir");
+
+        // 2) Live symlink install writes canonical SKILL.md and creates symlinks (or copied_fallback on Windows without Developer Mode).
+        let live = run_setup_with_mode(
+            &[AgentTarget::Claude, AgentTarget::Generic],
+            SetupScope::Project,
+            SetupComponents {
+                mcp: false,
+                plugin: true,
+            },
+            SkillInstallMode::Symlink,
+            false,
+            false,
+            Some(&cfg),
+            Some(&base),
+        )
+        .unwrap();
+        // Generic is in targets so no separate "canonical" item is duplicated.
+        assert_eq!(live.items.len(), 2);
+        assert!(base.join(".agents/skills/rustport/SKILL.md").is_file());
+        let claude_action = live.items[0].action;
+        assert!(
+            matches!(claude_action, "symlinked" | "copied_fallback"),
+            "unexpected action: {claude_action}"
+        );
+        assert_eq!(live.items[1].agent, "generic");
+        assert_eq!(live.items[1].action, "written");
+
+        // 3) Re-run without --force is idempotent (skip_exists).
+        let rerun = run_setup_with_mode(
+            &[AgentTarget::Claude, AgentTarget::Generic],
+            SetupScope::Project,
+            SetupComponents {
+                mcp: false,
+                plugin: true,
+            },
+            SkillInstallMode::Symlink,
+            false,
+            false,
+            Some(&cfg),
+            Some(&base),
+        )
+        .unwrap();
+        assert_eq!(rerun.items[0].action, "skip_exists");
+        assert_eq!(rerun.items[1].action, "skip_exists");
+
+        // 4) Existing real directory with --force is refused rather than deleting user dir.
+        let cursor_dir = base.join(".cursor/skills/rustport");
+        fs::create_dir_all(&cursor_dir).unwrap();
+        let err_dir = run_setup_with_mode(
+            &[AgentTarget::Cursor],
+            SetupScope::Project,
+            SetupComponents {
+                mcp: false,
+                plugin: true,
+            },
+            SkillInstallMode::Symlink,
+            false,
+            true,
+            Some(&cfg),
+            Some(&base),
+        )
+        .unwrap_err();
+        assert_eq!(err_dir.kind, crate::safety::ErrorKind::Safety);
+        assert!(err_dir.message.contains("cannot replace existing directory"), "{}", err_dir.message);
 
         let _ = fs::remove_dir_all(&base);
     }

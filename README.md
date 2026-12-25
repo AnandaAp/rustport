@@ -276,11 +276,12 @@ rustport update --json     # offline-safe SemVer check (--latest / --release-jso
 rustport setup --list      # show supported harnesses & detected status (default: project scope; add -g for global)
 rustport setup -a claude -a cursor --mcp --dry-run
 rustport setup -a antigravity --plugin -g --yes
+rustport setup -a claude -a cursor --plugin --symlink --dry-run
 rustport setup --all --yes --json
 rustport completions bash  # also: zsh, fish, powershell
 ```
 
-Because `cargo install` does not execute interactive post-install hooks, running bare `rustport` (no subcommand) on the first interactive TTY launches the `rustport setup` wizard directly (default **project-level** scope, global via `-g` / `--global`; optional & independent `--mcp` / `--plugin` and `--skip-mcp` / `--skip-plugin`; non-destructive — never edits existing user agent configs). Running a human subcommand on the first interactive TTY prompts once (`[y/N]`) on `stderr`, persisted via `onboarding_seen` in the global config dir. Non-TTY streams, `mcp`, `--json`, `--no-prompt`, `CI=true`, and `RUSTPORT_NO_ONBOARD=1` suppress auto-launch and prompts automatically.
+Because `cargo install` does not execute interactive post-install hooks, running bare `rustport` (no subcommand) on the first interactive TTY launches the `rustport setup` wizard directly (default **project-level** scope, global via `-g` / `--global`; optional & independent `--mcp` / `--plugin` and `--skip-mcp` / `--skip-plugin`, plus `--copy` (default dedicated copy) or `--symlink` (canonical `.agents/skills/rustport` store with relative symlinks and Windows fallback); non-destructive — never edits existing user agent configs). Running a human subcommand on the first interactive TTY prompts once (`[y/N]`) on `stderr`, persisted via `onboarding_seen` in the global config dir. Non-TTY streams, `mcp`, `--json`, `--no-prompt`, `CI=true`, and `RUSTPORT_NO_ONBOARD=1` suppress auto-launch and prompts automatically.
 
 ### 6. MCP server mode (for coding agents)
 

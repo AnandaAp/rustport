@@ -92,7 +92,7 @@
 //!   interactive setup wizard on first TTY run, and human subcommands prompt
 //!   once (`[y/N]` on `stderr`); defaults to **project-level** scope (global
 //!   via `-g`/`--global`) with optional `--mcp` snippets and `--plugin`
-//!   (`SKILL.md`) files (never modifies existing user agent configs); suppressed
+//!   (`SKILL.md`) files in `--copy` (default) or `--symlink` canonical-store mode (never modifies existing user agent configs); suppressed
 //!   on non-TTY, `mcp`, `--json`, `--no-prompt`, `CI=true`, or
 //!   `RUSTPORT_NO_ONBOARD=1`.
 //!
