@@ -307,7 +307,7 @@ coverage with version finalized to `0.2.5` across `Cargo.toml`, `Cargo.lock`,
 - **Security & hygiene invariants (`src_rs_files=28`):** **0** UTF-8 BOMs (`bom_hits=[]`), **0** `unsafe` blocks/items (only string literals/assertions and the safety keyword list), **0** `std::process::Command` in `src/` (`command_hits=[]`), and `Cargo.lock` contains only `['rustport']`.
 
 
-## v0.3.0-beta.1 Verification Summary
+## v0.3.0-rc.1 Verification Summary
 
 Cumulative verification across all four `v0.3.0` pillars (`setup --refresh`, safe interactive `update`, `verify` CLI + MCP, and native GUI layout/widget hints for `egui`/`iced`/`slint`), parallel `@egm` Goldfish security & code reviews, and `v030_beta01_e2e_regression_and_adversarial_suite` on `feat/v0.3.0-beta01`:
 
@@ -319,6 +319,6 @@ Cumulative verification across all four `v0.3.0` pillars (`setup --refresh`, saf
   - `tests/porting_matrix.rs`: **4 passed**
   - `tests/real_world_cases.rs`: **14 passed** (adds `v030_beta01_e2e_regression_and_adversarial_suite`)
 - **Lint & MSRV (`1.70`):** `cargo clippy --all-targets --locked -- -D warnings` -> **0 warnings, 0 errors**.
-- **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (`version=0.3.0-beta.1, 11 manifests, 30 modules, 8 frameworks`, with Rust state-machine lexer Check #5).
+- **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (`version=0.3.0-rc.1, 11 manifests, 30 modules, 8 frameworks`, with Rust state-machine lexer Check #5).
 - **Alpha CI Gates:** `feat/v0.3.0-alpha01` (`51728668590`), `feat/v0.3.0-alpha02` (`51734619058`), and `feat/v0.3.0-alpha03` (`51738020864`) -> **100% GREEN** across Linux, Windows, macOS cross-check, and Android `aarch64`.
 - **Security & hygiene invariants (`src_rs_files=30`):** **0** `unsafe` blocks, **0** external crates in `Cargo.lock`, and `std::process::Command` strictly isolated to `src/update.rs` (allowlisted binaries only, zero shell invocations).

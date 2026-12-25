@@ -4,7 +4,7 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.0-beta.1] - 2026-12-25
+## [0.3.0-rc.1] - 2026-12-25
 
 ### Added
 - **Post-upgrade plugin & MCP sync (`rustport setup --refresh`, `src/setup.rs`, `src/main.rs`)**: Scans only already-installed `SKILL.md` files (canonical `.agents/skills/rustport/SKILL.md` and/or per-agent copies) and existing standalone MCP snippets across project/global scopes, diffs against embedded templates, and updates only outdated files without creating directories for unused harnesses (supports `--dry-run`, `--json`, `-g`/`--global`, and `--mcp`/`--plugin` component filters).
