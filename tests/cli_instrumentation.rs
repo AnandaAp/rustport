@@ -1459,6 +1459,18 @@ fn v025_alpha01_setup_dry_run_json_and_non_tty_no_hang() {
         .unwrap();
     assert_eq!(conflict.status.code(), Some(2));
 
+    // Contradictory --skip-plugin --symlink and --mcp --symlink (without --plugin) exit 2.
+    let skip_conflict = Command::new(bin())
+        .args(["setup", "--skip-plugin", "--symlink"])
+        .output()
+        .unwrap();
+    assert_eq!(skip_conflict.status.code(), Some(2));
+    let mcp_conflict = Command::new(bin())
+        .args(["setup", "--mcp", "--symlink"])
+        .output()
+        .unwrap();
+    assert_eq!(mcp_conflict.status.code(), Some(2));
+
     // Invalid --agent exits 2.
     let bad = Command::new(bin())
         .args(["setup", "--agent", "nope"])

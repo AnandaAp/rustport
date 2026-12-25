@@ -925,6 +925,9 @@ fn cmd_setup(args: &[String]) -> ExitCode {
     if opt_copy && opt_symlink {
         return usage_err("cannot combine --copy and --symlink");
     }
+    if skip_plugin && (opt_copy || opt_symlink) {
+        return usage_err("cannot combine --skip-plugin with --copy or --symlink");
+    }
     let install_mode = if opt_symlink {
         setup::SkillInstallMode::Symlink
     } else {
@@ -952,6 +955,11 @@ fn cmd_setup(args: &[String]) -> ExitCode {
             plugin: !skip_plugin,
         }
     };
+    if !components.plugin && (opt_copy || opt_symlink) {
+        return usage_err(
+            "--copy and --symlink require plugin installation (add --plugin or omit --mcp)",
+        );
+    }
 
     let interactive_allowed = !assume_yes
         && !no_prompt

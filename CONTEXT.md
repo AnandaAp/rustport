@@ -30,7 +30,7 @@ Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 12 commands; exit co
 | [src/completions.rs](src/completions.rs) | 255 | Static shell completion scripts (bash/zsh/fish/PowerShell) | *(leaf)* | yes |
 | [src/doctor.rs](src/doctor.rs) | 265 | `doctor` self-check: catalog + live guardrail checks in a temp dir | `frameworks`, `json`, `porter`, `safety` | yes |
 | [src/frameworks.rs](src/frameworks.rs) | 585 | `HtmlTarget`, `FrameworkInfo`, `FRAMEWORKS`, human/JSON render, interactive TTY wizard (`prompt_interactive_wizard`, `prompt_confirm_write`) | `json`, `templates` | yes |
-| [src/setup.rs](src/setup.rs) | 1765 | First-run interactive TTY onboarding marker & `rustport setup` project-first non-destructive MCP/plugin (`SKILL.md`) writer (`std`-only, symlink-safe staged writes) | `json`, `safety`, `update` | yes |
+| [src/setup.rs](src/setup.rs) | 1852 | First-run interactive TTY onboarding marker & `rustport setup` project-first non-destructive MCP/plugin (`SKILL.md`) writer (`std`-only, symlink-safe staged writes) | `json`, `safety`, `update` | yes |
 | [src/templates.rs](src/templates.rs) | 564 | `cargo_toml_with_routes()`, `index_html()`, and `main_rs_with_styles()` scaffold templates | `safety` | yes |
 | [src/update.rs](src/update.rs) | 857 | Std-only SemVer 2.0.0 comparator, GitHub/crates.io release JSON parser, interactive TTY confirmation (`--no-prompt`), and `rustport update` / MCP `update` report builder | `json`, `safety` | yes |
 | [src/ui.rs](src/ui.rs) | 314 | Adaptive `std`-only CLI UI/UX helpers (`NO_COLOR`/`IsTerminal` ANSI styling, grouped ASCII tree renderer, actionable exit-2 hints, TTY progress counter) | *(leaf)* | yes |

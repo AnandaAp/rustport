@@ -174,8 +174,8 @@ Non-destructive standalone MCP config snippet and optional `SKILL.md` installer 
 | `dry_run` | boolean | True when no directories or files were written. |
 | `mcp` | boolean | Whether standalone MCP snippets were selected. |
 | `plugin` | boolean | Whether optional `SKILL.md` plugin files were selected. |
-| `install_mode` | string | `"copy"` (default dedicated copy) or `"symlink"` (canonical `.agents/skills/rustport` + relative symlinks). |
-| `items` | object[] | `{agent, label, kind, detected, snippet_path, target_hint, action, snippet}` per selected target/component (`kind` is `"mcp"` or `"plugin"`, `action` is `"would_write"`, `"written"`, `"would_symlink"`, `"symlinked"`, `"copied_fallback"`, or `"skip_exists"`). |
+| `install_mode` | string | `"copy"` (default dedicated copy) or `"symlink"` (canonical `.agents/skills/rustport` + relative symlinks). Always present in JSON; applies when `plugin` is `true` (omitted in human output when `plugin` is `false`). |
+| `items` | object[] | `{agent, label, kind, detected, snippet_path, target_hint, action, snippet}` per selected target/component (`kind` is `"mcp"` or `"plugin"`, `action` is `"would_write"`, `"written"`, `"would_symlink"`, `"symlinked"`, `"copied_fallback"`, or `"skip_exists"`). In `"symlink"` mode without `generic`, a synthetic `agent: "canonical"` item is emitted for `.agents/skills/rustport/SKILL.md`; `snippet_path` is the symlink directory path for `"would_symlink"`/`"symlinked"` and the `SKILL.md` file path for copy or `"copied_fallback"`. |
 
 Passing `-l`/`--list` with `--json` returns `{schema_version, tool, command, scope, agents}` where each entry holds `{agent, label, detected, mcp_snippet, skill_dir, target_hint}`.
 

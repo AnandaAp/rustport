@@ -341,10 +341,17 @@ impl SetupReport {
         let mode = if self.dry_run { "dry-run" } else { "applied" };
         out.push_str(&format!("rustport setup ({}, {mode})\n", self.scope));
         out.push_str(&format!("  config dir: {}\n", self.config_dir));
-        out.push_str(&format!(
-            "  components: mcp={}, plugin={} (install_mode={})\n",
-            self.mcp, self.plugin, self.install_mode
-        ));
+        if self.plugin {
+            out.push_str(&format!(
+                "  components: mcp={}, plugin={} (install_mode={})\n",
+                self.mcp, self.plugin, self.install_mode
+            ));
+        } else {
+            out.push_str(&format!(
+                "  components: mcp={}, plugin={}\n",
+                self.mcp, self.plugin
+            ));
+        }
         out.push_str("  note: existing agent settings files are never modified automatically.\n");
         if self.items.is_empty() {
             out.push_str("  integrations: (none selected)\n");
@@ -827,7 +834,7 @@ pub fn run_setup_wizard_io<R: BufRead, W: Write>(
             "2" | "symlink" | "link" => SkillInstallMode::Symlink,
             _ => {
                 return Err(SafetyError::new(format!(
-                    "invalid install mode choice: '{}' (expected 1 or 2)",
+                    "invalid install mode choice: '{}' (expected 1/copy or 2/symlink)",
                     sanitize_terminal_echo(mode_trim)
                 )));
             }
@@ -931,7 +938,28 @@ fn write_or_plan_file(
     }
 }
 
+#[cfg(windows)]
+fn is_windows_reparse_point(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_windows_reparse_point(_meta: &fs::Metadata) -> bool {
+    false
+}
+
 pub(crate) fn canonical_relative_target(skill_rel_dir: &str) -> String {
+    debug_assert!(
+        !skill_rel_dir.is_empty()
+            && !skill_rel_dir.starts_with('/')
+            && !skill_rel_dir.ends_with('/')
+            && !skill_rel_dir.contains("//")
+            && !skill_rel_dir.contains('\\')
+            && !skill_rel_dir.split('/').any(|seg| seg == "." || seg == ".."),
+        "skill_rel_dir must be a normalized relative POSIX path: {skill_rel_dir}"
+    );
     let parent_depth = skill_rel_dir.matches('/').count();
     let mut rel = String::with_capacity(parent_depth * 3 + CANONICAL_SKILL_REL_DIR.len());
     for _ in 0..parent_depth {
@@ -982,11 +1010,22 @@ fn plan_or_create_skill_symlink(
                     SafetyError::runtime(format!("failed to read symlink '{label}': {e}"))
                 })?;
                 let normalized = existing.to_string_lossy().replace('\\', "/");
-                if normalized == canonical_rel_target {
+                let normalized_trimmed = normalized.trim_end_matches('/');
+                let matches_canonical = if cfg!(windows) {
+                    normalized_trimmed.eq_ignore_ascii_case(canonical_rel_target)
+                } else {
+                    normalized_trimmed == canonical_rel_target
+                };
+                if matches_canonical {
                     return Ok("skip_exists");
                 }
                 return Err(SafetyError::new(format!(
                     "safety block: existing symlink at '{label}' does not point to canonical rustport skill store"
+                )));
+            }
+            if is_windows_reparse_point(&meta) {
+                return Err(SafetyError::new(format!(
+                    "safety block: existing reparse point/junction at '{label}' is not a canonical rustport symlink"
                 )));
             }
             if meta.is_dir() {
@@ -1093,6 +1132,8 @@ pub fn run_setup_with_mode(
                 for target in targets {
                     let skill_dir = scope_root.join(target.skill_rel_dir(scope));
                     validate_config_dir_no_symlink(&skill_dir)?;
+                    let skill_dest = skill_dir.join("SKILL.md");
+                    let _ = write_or_plan_file(&skill_dest, SKILL_MD_CONTENT, true, force, "SKILL.md")?;
                 }
             }
             SkillInstallMode::Symlink => {
@@ -1222,7 +1263,11 @@ pub fn run_setup_with_mode(
                             kind: "plugin",
                             detected: is_detected,
                             snippet_path: shown_path.to_string_lossy().replace('\\', "/"),
-                            target_hint: CANONICAL_SKILL_REL_DIR,
+                            target_hint: if action == "copied_fallback" {
+                                rel_dir
+                            } else {
+                                CANONICAL_SKILL_REL_DIR
+                            },
                             action,
                             snippet: if action == "copied_fallback" {
                                 "SKILL.md"
@@ -1759,6 +1804,48 @@ mod tests {
         .unwrap_err();
         assert_eq!(err_dir.kind, crate::safety::ErrorKind::Safety);
         assert!(err_dir.message.contains("cannot replace existing directory"), "{}", err_dir.message);
+
+        // 5) Copy pre-validation blocks before writing earlier targets if a later target's SKILL.md is a directory.
+        let copy_base = base.join("copy_atomic");
+        let copy_cfg = copy_base.join(".rustport");
+        fs::create_dir_all(copy_base.join(".cursor/skills/rustport/SKILL.md")).unwrap();
+        let err_copy = run_setup_with_mode(
+            &[AgentTarget::Claude, AgentTarget::Cursor],
+            SetupScope::Project,
+            SetupComponents {
+                mcp: false,
+                plugin: true,
+            },
+            SkillInstallMode::Copy,
+            false,
+            true,
+            Some(&copy_cfg),
+            Some(&copy_base),
+        )
+        .unwrap_err();
+        assert_eq!(err_copy.kind, crate::safety::ErrorKind::Safety);
+        assert!(
+            !copy_base.join(".claude/skills/rustport/SKILL.md").exists(),
+            "pre-validation must prevent partial copy writes on earlier targets"
+        );
+
+        // 6) Human report omits install_mode when plugin=false and includes it when plugin=true.
+        let mcp_only = run_setup_with_mode(
+            &[AgentTarget::Claude],
+            SetupScope::Project,
+            SetupComponents {
+                mcp: true,
+                plugin: false,
+            },
+            SkillInstallMode::Copy,
+            true,
+            false,
+            Some(&cfg),
+            Some(&base),
+        )
+        .unwrap();
+        assert!(!mcp_only.to_human().contains("install_mode="));
+        assert!(dry.to_human().contains("install_mode=symlink"));
 
         let _ = fs::remove_dir_all(&base);
     }
