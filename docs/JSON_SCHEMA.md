@@ -1,7 +1,7 @@
 # JSON Schema -> Stable Machine-Readable Output (schema_version 1)
 
 Every JSON object `rustport` emits carries `"schema_version": 1` as its
-first key: `scan --json`, `port --json`, `status --json`, `update --json`,
+first key: `scan --json`, `port --json`, `status --json`, `verify --json`, `update --json`,
 `doctor --json`, `frameworks --json`, `setup --json`, `setup --list --json`,
 `PORTING_MANIFEST.json`, `PORTING_STATE.json`, and MCP
 `structuredContent` (the parsed form of the same JSON text). Agents can
@@ -136,6 +136,35 @@ Safely reads `<output>/PORTING_STATE.json` (read-only, symlink-safe, 16 MiB cap)
 }
 ```
 
+## `verify --json`
+
+Read-only, symlink-safe output auditor (`rustport verify --output <DIR> [--limit N] [--strict] [--json]` and MCP `verify` tool). Compares `<DIR>` against `PORTING_STATE.json` and `PORTING_MANIFEST.json`, detecting missing modules/assets, orphaned `.rs` files in `src/converted/`, manifest/state drift, symlink/reparse violations, and remaining `{{rustport: ...}}` placeholders.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | number | Always `1`. |
+| `tool` | string | Always `"rustport"`. |
+| `command` | string | Always `"verify"`. |
+| `output_dir` | string | Canonical output directory path (`/` separators). |
+| `framework` | string | Target framework id from `PORTING_STATE.json`. |
+| `passed` | boolean | True when all finding counts and `placeholder_total` are `0`. |
+| `truncated` | boolean | True when any finding list exceeded `--limit` or a scan/byte/depth cap was hit. |
+| `expected_modules_count` | number | Unique modules recorded in `PORTING_STATE.json` (`converted_modules` + `preexisting_modules`). |
+| `missing_modules_count` | number | Expected modules missing on disk. |
+| `missing_assets_count` | number | Expected assets missing on disk. |
+| `orphaned_modules_count` | number | `.rs` files in `src/converted/` (excluding `mod.rs`) absent from `PORTING_STATE.json`. |
+| `manifest_drift_count` | number | Framework, field, or `module_sources` mismatches between state and manifest. |
+| `symlink_violations_count` | number | Deduplicated symlink/reparse or non-regular-file violations. |
+| `placeholder_total` | number | Total `{{rustport:` occurrences scanned across `src/`. |
+| `missing_modules` | string[] | Up to `limit` missing module paths. |
+| `missing_assets` | string[] | Up to `limit` missing asset paths. |
+| `orphaned_modules` | string[] | Up to `limit` orphaned module paths. |
+| `manifest_drift` | string[] | Up to `limit` drift diagnostic messages. |
+| `symlink_violations` | string[] | Up to `limit` symlink/reparse violation messages. |
+| `placeholders` | object[] | Up to `limit` `{file, line, snippet}` entries for remaining placeholders. |
+
+CLI exit codes: `0` when clean or when drift is reported without `--strict`; `1` when `--strict` is passed and `passed` is `false` (or on runtime I/O error); `2` on usage or safety blocks. Over MCP (`rustport mcp`), `verify` intentionally returns `isError: false` even when `passed` is `false` so agents can parse `structuredContent` directly (unlike `doctor`, which returns `isError: true` on self-check failure).
+
 ## `update --json`
 
 Std-only, offline-safe version check and SemVer 2.0.0 comparator (`rustport update` / `rustport /update` / MCP `update`). Pass `--latest <VERSION>` or `--release-json <FILE|->` (GitHub Releases or crates.io JSON, max 1 MiB) to compare against the installed version; omit both to receive endpoint metadata (`status: "check_required"`). Interactive TTY confirmation when `update_available` is `true` is automatically suppressed on `--json`, non-TTY streams, `--release-json -`, or `--no-prompt`.
@@ -182,7 +211,7 @@ Passing `-l`/`--list` with `--json` returns `{schema_version, tool, command, sco
 ## MCP structuredContent
 
 `rustport mcp` tool results include `structuredContent` whenever the tool
-text is a JSON object (scan, port, status, update, doctor, frameworks). It is the same
+text is a JSON object (scan, port, status, verify, update, doctor, frameworks). It is the same
 object as the CLI JSON above, and `schema_version: 1` is guaranteed: an
 object without the marker gains it as the first key. Convert tools return
 Rust source text only, so they have no `structuredContent`. The MCP server also advertises `prompts` (`prompts/list`, `prompts/get`) with built-in dry-run-first workflows (`port-project`, `continue-port`).
@@ -192,7 +221,7 @@ Rust source text only, so they have no `structuredContent`. The MCP server also 
 | Code | Meaning | Agent action |
 |---|---|---|
 | `0` | Success. | Parse JSON stdout and proceed. |
-| `1` | Runtime error (I/O failure, or `doctor` check failure). | Log stderr, check permissions/disk, stop. |
+| `1` | Runtime error (I/O failure, `doctor` check failure, or `verify --strict` drift). | Log stderr / inspect `verify` JSON, fix drift or permissions, stop. |
 | `2` | Usage error or safety block (traversal, system dir, source/output overlap, symlink root, oversize convert input, malformed resume state, malformed `rustport.toml`). | Do not bypass or retry blindly; fix arguments. |
 
 When selective porting flags (`--only <GLOB>` / `--file <PATH>`, or MCP `port`

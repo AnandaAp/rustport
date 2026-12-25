@@ -657,7 +657,7 @@ fn tools_list() -> Value {
         ),
         tool(
             "verify",
-            "Audit a ported output directory against PORTING_STATE.json and PORTING_MANIFEST.json (read-only, symlink-safe), detecting missing modules/assets, orphaned files in src/converted/, manifest drift, and remaining {{rustport: ...}} placeholders. Returns JSON.",
+            "Audit a ported output directory against PORTING_STATE.json and PORTING_MANIFEST.json (read-only, symlink-safe), detecting missing modules/assets, orphaned files in src/converted/, manifest drift, and remaining {{rustport: ...}} placeholders. Returns JSON (schema_version: 1); audit drift is reported via passed=false with isError=false so agents can inspect structured findings.",
             schema(
                 vec![
                     ("output", "string", "Path to the ported output directory containing PORTING_STATE.json"),

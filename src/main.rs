@@ -610,7 +610,7 @@ fn cmd_status(args: &[String]) -> ExitCode {
 
 fn cmd_verify(args: &[String]) -> ExitCode {
     let mut output: Option<PathBuf> = None;
-    let mut limit = verify::DEFAULT_VERIFY_LIMIT;
+    let mut limit: Option<usize> = None;
     let mut strict = false;
     let mut as_json = false;
 
@@ -619,6 +619,9 @@ fn cmd_verify(args: &[String]) -> ExitCode {
         match args[i].as_str() {
             "-h" | "--help" => return print_help(),
             "-o" | "--output" => {
+                if output.is_some() {
+                    return usage_err("--output may only be specified once");
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return usage_err("--output requires a directory path");
@@ -626,23 +629,32 @@ fn cmd_verify(args: &[String]) -> ExitCode {
                 output = Some(PathBuf::from(val));
             }
             "--limit" => {
+                if limit.is_some() {
+                    return usage_err("--limit may only be specified once");
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return usage_err("--limit requires a positive integer");
                 };
                 match val.parse::<usize>() {
-                    Ok(n) if (1..=verify::MAX_VERIFY_LIMIT).contains(&n) => limit = n,
+                    Ok(n) if (1..=verify::MAX_VERIFY_LIMIT).contains(&n) => limit = Some(n),
                     _ => {
                         return usage_err(&format!(
-                            "--limit must be an integer between 1 and {} (got '{val}')",
-                            verify::MAX_VERIFY_LIMIT
+                            "--limit must be an integer between 1 and {} (got '{}')",
+                            verify::MAX_VERIFY_LIMIT,
+                            update::sanitize_terminal_echo(val)
                         ));
                     }
                 }
             }
             "--strict" => strict = true,
             "--json" => as_json = true,
-            flag => return usage_err(&format!("unknown flag '{flag}' for verify")),
+            flag => {
+                return usage_err(&format!(
+                    "unknown flag '{}' for verify",
+                    update::sanitize_terminal_echo(flag)
+                ));
+            }
         }
         i += 1;
     }
@@ -651,7 +663,7 @@ fn cmd_verify(args: &[String]) -> ExitCode {
         return usage_err("verify requires --output <DIR>");
     };
 
-    match verify::verify_port_output(&output_dir, limit) {
+    match verify::verify_port_output(&output_dir, limit.unwrap_or(verify::DEFAULT_VERIFY_LIMIT)) {
         Ok(report) => {
             let write_code = if as_json {
                 write_stdout(&report.to_json())

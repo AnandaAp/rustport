@@ -52,10 +52,11 @@ Only `dioxus`, `leptos`, and `yew` get HTML/JSX/SFC converted automatically. For
 `$BIN convert-jsx --input App.tsx --target dioxus --component App`, or
 `$BIN convert-sfc --input App.vue --target dioxus --component App` (directives/expressions become placeholders; stdin needs `--format <vue|svelte|astro>`).
 Check read-only progress and next batch suggestions with `$BIN status --output <OUT> [--limit N] --json`.
+Audit an output directory for drift, orphaned files, and remaining `{{rustport: ...}}` placeholders with `$BIN verify --output <OUT> [--limit N] [--strict] [--json]` (`--strict` exits `1` on drift; MCP `verify` returns `passed: false` with `isError: false`).
 To port selectively in small batches, pass repeatable `--only <GLOB>` or `--file <PATH>` (non-matching UI files are recorded as `filtered_by_only`).
 To continue a previous port without touching converted modules, re-run `port` with `--resume` and check `already_done`/`retried`/`newly_converted` in the JSON.
 Self-check with `$BIN doctor --json`; shell completions via `$BIN completions <bash|zsh|fish|powershell>`; configure optional MCP snippets and/or `SKILL.md` plugin files non-destructively via `$BIN setup [-a|--agent <ID|all>]... [-g|--global] [--mcp|--skip-mcp] [--plugin|--skip-plugin] [--copy|--symlink] [-l|--list] [-y|--yes] [--dry-run] [--json]` (default project scope; suppress first-run TTY onboarding with `--no-prompt`, `CI=true`, or `RUSTPORT_NO_ONBOARD=1`).
-MCP clients can run `$BIN mcp` (stdio JSON-RPC) for native `scan`/`frameworks`/`doctor`/`convert_html`/`convert_jsx`/`convert_sfc`/`port`/`status`/`update` tools plus `prompts/list` & `prompts/get` (`port-project`, `continue-port`); MCP `port` is dry-run by default and writes only with `dry_run: false` plus `confirm: true`.
+MCP clients can run `$BIN mcp` (stdio JSON-RPC) for native `scan`/`frameworks`/`doctor`/`convert_html`/`convert_jsx`/`convert_sfc`/`port`/`status`/`verify`/`update` tools plus `prompts/list` & `prompts/get` (`port-project`, `continue-port`); MCP `port` is dry-run by default and writes only with `dry_run: false` plus `confirm: true`.
 For standalone `.rs` file(s) from a folder (no `Cargo.toml`, `assets/`, manifest, state, or plan):
 `$BIN port --source <SRC> --output <OUT> --framework <id> --files-only --json` (cannot combine with `--copy-assets` or `--resume`).
 

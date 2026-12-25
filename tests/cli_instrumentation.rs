@@ -212,6 +212,40 @@ fn json_schema_key_sets_are_stable() {
         panic!("setup items array missing");
     }
 
+    let vbase = temp_root("schema_keys_verify");
+    let vout = vbase.join("out");
+    let vport = run(&[
+        "port",
+        "--source",
+        fixture,
+        "--output",
+        vout.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--json",
+    ]);
+    assert_eq!(vport.status.code(), Some(0));
+    let verify = parse_stdout_json(&run(&[
+        "verify",
+        "--output",
+        vout.to_str().unwrap(),
+        "--json",
+    ]));
+    assert_eq!(
+        json_keys(&verify),
+        [
+            "schema_version", "tool", "command", "output_dir", "framework", "passed",
+            "truncated", "expected_modules_count", "missing_modules_count",
+            "missing_assets_count", "orphaned_modules_count", "manifest_drift_count",
+            "symlink_violations_count", "placeholder_total", "missing_modules",
+            "missing_assets", "orphaned_modules", "manifest_drift", "symlink_violations",
+            "placeholders",
+        ]
+    );
+    assert_eq!(verify.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+    assert_eq!(verify.get("command"), Some(&rustport::json::Value::String("verify".into())));
+    let _ = fs::remove_dir_all(&vbase);
+
     let setup_list = parse_stdout_json(&run(&["setup", "--list", "--json"]));
     assert_eq!(
         json_keys(&setup_list),
@@ -1638,7 +1672,7 @@ fn v030_alpha02_verify_cli_strict_and_mcp_e2e() {
     let strict_human = String::from_utf8(strict_fail.stdout).unwrap();
     assert!(strict_human.contains("DRIFT DETECTED"), "{strict_human}");
 
-    // Invalid --limit exits 2
+    // Invalid --limit and duplicate --output / --limit exit 2
     let bad_limit = Command::new(bin())
         .args(["verify", "--output"])
         .arg(&out)
@@ -1646,6 +1680,23 @@ fn v030_alpha02_verify_cli_strict_and_mcp_e2e() {
         .output()
         .unwrap();
     assert_eq!(bad_limit.status.code(), Some(2));
+
+    let dup_out = Command::new(bin())
+        .args(["verify", "--output"])
+        .arg(&out)
+        .arg("--output")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert_eq!(dup_out.status.code(), Some(2));
+
+    let dup_limit = Command::new(bin())
+        .args(["verify", "--output"])
+        .arg(&out)
+        .args(["--limit", "10", "--limit", "20"])
+        .output()
+        .unwrap();
+    assert_eq!(dup_limit.status.code(), Some(2));
 
     // 4. MCP `verify` tool returns structured verify JSON
     let out_escaped = out.to_string_lossy().replace('\\', "\\\\");

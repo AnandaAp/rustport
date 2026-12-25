@@ -534,7 +534,7 @@ impl UpdateReport {
 const MAX_UPDATE_PROMPT_BYTES: usize = 1024;
 const MAX_UPDATE_ECHO_CHARS: usize = 64;
 
-pub(crate) fn sanitize_terminal_echo(raw: &str) -> String {
+pub fn sanitize_terminal_echo(raw: &str) -> String {
     let mut out = String::new();
     let mut count = 0usize;
     let mut truncated = false;
