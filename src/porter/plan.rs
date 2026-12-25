@@ -124,16 +124,17 @@ pub(super) fn build_porting_plan(
             "Detected HTML/JSX/SFC, Qt, and Tkinter/Tk layout & widget patterns mapped to **{}** (starter reference table generated at `src/ui_hints.rs`):\n\n",
             fw.name
         ));
-        md.push_str("| Category | Source Pattern | Source Kind | Target Mapping | Count | Source Files |\n");
-        md.push_str("| --- | --- | --- | --- | --- | --- |\n");
+        md.push_str("| Category | Source Pattern | Source Kind | Target Mapping | Notes | Count | Source Files |\n");
+        md.push_str("| --- | --- | --- | --- | --- | --- | --- |\n");
         for hint in gui_hints {
             let sources = format_hint_sources(hint);
             md.push_str(&format!(
-                "| {} | `{}` | {} | `{}` | {} | `{}` |\n",
+                "| {} | `{}` | {} | `{}` | {} | {} | `{}` |\n",
                 hint.category,
                 escape_md_cell(&hint.source_pattern),
                 hint.source_kind,
                 escape_md_cell(hint.target_mapping),
+                escape_md_cell(hint.notes),
                 hint.occurrences,
                 escape_md_cell(&sources)
             ));

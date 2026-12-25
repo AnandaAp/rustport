@@ -1762,12 +1762,15 @@ fn v030_alpha03_native_gui_hints_egui_iced_slint_e2e() {
         );
         let ui_hints = fs::read_to_string(out.join("src/ui_hints.rs")).unwrap();
         assert!(ui_hints.contains("pub const GUI_HINTS"), "{fw}: {ui_hints}");
+        assert!(ui_hints.contains("pub notes: &'static str,"), "{fw}: {ui_hints}");
         assert!(ui_hints.contains(expected_api), "{fw}: {ui_hints}");
         let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
         assert!(main_rs.contains("pub mod ui_hints;"), "{fw}: {main_rs}");
         let plan = fs::read_to_string(out.join("PORTING_PLAN.md")).unwrap();
         assert!(plan.contains("## Native GUI Layout & Widget Mapping Hints"), "{fw}: {plan}");
+        assert!(plan.contains("| Notes |"), "{fw}: {plan}");
         assert!(plan.contains("QVBoxLayout"), "{fw}: {plan}");
+        assert!(plan.contains("Top-to-bottom container layout"), "{fw}: {plan}");
 
         // `rustport verify --strict` must pass cleanly on the scaffolded GUI output
         let verify = Command::new(bin())
@@ -1783,6 +1786,48 @@ fn v030_alpha03_native_gui_hints_egui_iced_slint_e2e() {
             String::from_utf8_lossy(&verify.stdout)
         );
     }
+
+    // --dry-run plans src/ui_hints.rs without writing to disk
+    let out_dry = dir.join("out_egui_dry");
+    let dry_run = Command::new(bin())
+        .args(["port", "--source"])
+        .arg(&src)
+        .arg("--output")
+        .arg(&out_dry)
+        .args(["--framework", "egui", "--dry-run", "--json", "--no-config"])
+        .output()
+        .unwrap();
+    assert_eq!(dry_run.status.code(), Some(0));
+    let dry_stdout = String::from_utf8(dry_run.stdout).unwrap();
+    assert!(dry_stdout.contains("src/ui_hints.rs"), "{dry_stdout}");
+    assert!(!out_dry.join("src/ui_hints.rs").exists());
+
+    // --resume emits warning when src/ui_hints.rs is newly generated while src/main.rs is preserved
+    let out_resume = dir.join("out_egui_resume");
+    let first_port = Command::new(bin())
+        .args(["port", "--source"])
+        .arg(&src)
+        .arg("--output")
+        .arg(&out_resume)
+        .args(["--framework", "egui", "--no-config"])
+        .output()
+        .unwrap();
+    assert_eq!(first_port.status.code(), Some(0));
+    fs::remove_file(out_resume.join("src/ui_hints.rs")).unwrap();
+    let resume_port = Command::new(bin())
+        .args(["port", "--source"])
+        .arg(&src)
+        .arg("--output")
+        .arg(&out_resume)
+        .args(["--framework", "egui", "--resume", "--json", "--no-config"])
+        .output()
+        .unwrap();
+    assert_eq!(resume_port.status.code(), Some(0));
+    let resume_stdout = String::from_utf8(resume_port.stdout).unwrap();
+    assert!(
+        resume_stdout.contains("src/ui_hints.rs was generated during --resume while existing src/main.rs was preserved"),
+        "{resume_stdout}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -47,7 +47,7 @@ Follow the safety rules and exit-code contract in [AGENTS.md](../../AGENTS.md) s
 2. Port logic, state, routing, and API calls module by module.
 3. Run `cargo check` and `cargo test` inside `<OUT>` and fix what breaks.
 
-Only `dioxus`, `leptos`, and `yew` get HTML/JSX/SFC converted automatically. For one file:
+Only `dioxus`, `leptos`, and `yew` get HTML/JSX/SFC converted automatically; native GUI targets (`egui`, `iced`, `slint`) receive layout & widget mapping hints in `PORTING_PLAN.md` and `src/ui_hints.rs`. For one file:
 `$BIN convert-html --input page.html --target dioxus --component Page`,
 `$BIN convert-jsx --input App.tsx --target dioxus --component App`, or
 `$BIN convert-sfc --input App.vue --target dioxus --component App` (directives/expressions become placeholders; stdin needs `--format <vue|svelte|astro>`).

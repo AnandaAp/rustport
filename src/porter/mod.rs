@@ -910,7 +910,10 @@ pub fn run_port_with_only(
     if tauri_ipc_stub.is_some() {
         main_mod_list.push("commands".to_string());
     }
-    if gui_hints_stub.is_some() {
+    let ui_hints_available = ui_hints_written
+        || (gui_hints_stub.is_some()
+            && (opts.limits.dry_run || out_root.join("src/ui_hints.rs").is_file()));
+    if ui_hints_available {
         main_mod_list.push("ui_hints".to_string());
     }
     let before_cargo_skip = report.skipped_files.len();
