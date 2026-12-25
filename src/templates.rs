@@ -543,15 +543,20 @@ fn main() {{
             )
         }
         "egui" => {
-            let ui_hints_mod = if converted_mods.iter().any(|m| m == "ui_hints") {
-                "pub mod ui_hints;\n\n"
-            } else {
-                ""
-            };
+            let mut extra_mods = String::new();
+            if converted_mods.iter().any(|m| m == "converted") {
+                extra_mods.push_str("pub mod converted;\n");
+            }
+            if converted_mods.iter().any(|m| m == "ui_hints") {
+                extra_mods.push_str("pub mod ui_hints;\n");
+            }
+            if !extra_mods.is_empty() {
+                extra_mods.push('\n');
+            }
             format!(
                 r#"use eframe::egui;
 
-{ui_hints_mod}struct App;
+{extra_mods}struct App;
 
 impl eframe::App for App {{
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {{
@@ -574,16 +579,21 @@ fn main() -> eframe::Result {{
             )
         }
         "iced" => {
-            let ui_hints_mod = if converted_mods.iter().any(|m| m == "ui_hints") {
-                "pub mod ui_hints;\n\n"
-            } else {
-                ""
-            };
+            let mut extra_mods = String::new();
+            if converted_mods.iter().any(|m| m == "converted") {
+                extra_mods.push_str("pub mod converted;\n");
+            }
+            if converted_mods.iter().any(|m| m == "ui_hints") {
+                extra_mods.push_str("pub mod ui_hints;\n");
+            }
+            if !extra_mods.is_empty() {
+                extra_mods.push('\n');
+            }
             format!(
                 r#"use iced::widget::{{column, text}};
 use iced::{{Element, Task}};
 
-{ui_hints_mod}#[derive(Default)]
+{extra_mods}#[derive(Default)]
 struct App;
 
 #[derive(Debug, Clone)]

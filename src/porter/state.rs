@@ -383,6 +383,7 @@ pub struct PortStatus {
     pub skipped_with_reason: Vec<SkippedEntry>,
     pub styles_count: usize,
     pub assets_count: usize,
+    pub hook_todo_count: usize,
     pub warnings: Vec<String>,
     pub next_batch: Vec<String>,
 }
@@ -442,7 +443,16 @@ pub fn read_port_status(output_dir: &Path, batch_limit: usize) -> Result<PortSta
     let text = String::from_utf8(bytes).map_err(|_| {
         SafetyError::new("safety block: PORTING_STATE.json is not valid UTF-8; refusing to read status")
     })?;
-    parse_port_status(&text, &crate::paths::normalize_display(&canon.to_string_lossy()), batch_limit)
+    let mut status = parse_port_status(&text, &crate::paths::normalize_display(&canon.to_string_lossy()), batch_limit)?;
+    let (hook_todos, capped) = count_status_hook_todos(&canon, &status);
+    status.hook_todo_count = hook_todos;
+    if capped {
+        status.warnings.push(
+            "hook_todo_count scan reached 16 MiB cumulative byte cap; count may be partial"
+                .to_string(),
+        );
+    }
+    Ok(status)
 }
 
 fn status_err(msg: &str) -> SafetyError {
@@ -627,9 +637,72 @@ fn parse_port_status(
         skipped_with_reason,
         styles_count,
         assets_count,
+        hook_todo_count: 0,
         warnings,
         next_batch,
     })
+}
+
+
+fn count_status_hook_todos(out_root: &Path, status: &PortStatus) -> (usize, bool) {
+    const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+    const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
+    let mut total_bytes = 0u64;
+    let mut count = 0usize;
+    let mut capped = false;
+    let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for rel in status
+        .converted_modules
+        .iter()
+        .chain(status.preexisting_modules.iter())
+    {
+        if !seen.insert(rel.as_str()) || !is_safe_module_path(rel) {
+            continue;
+        }
+        let remaining = MAX_TOTAL_BYTES.saturating_sub(total_bytes);
+        if remaining == 0 {
+            capped = true;
+            break;
+        }
+        if safety::ensure_no_symlink_components(out_root, Path::new(rel)).is_err() {
+            continue;
+        }
+        let path = out_root.join(rel);
+        let Ok(mut file) = safety::open_file_nofollow(&path) else {
+            continue;
+        };
+        let Ok(opened_meta) = file.metadata() else {
+            continue;
+        };
+        if !opened_meta.is_file() || opened_meta.len() > MAX_FILE_BYTES {
+            continue;
+        }
+        let read_limit = remaining.min(MAX_FILE_BYTES);
+        let mut bytes = Vec::new();
+        if std::io::Read::read_to_end(
+            &mut std::io::Read::take(&mut file, read_limit + 1),
+            &mut bytes,
+        )
+        .is_err()
+        {
+            continue;
+        }
+        if bytes.len() as u64 > read_limit {
+            if read_limit == remaining {
+                capped = true;
+                break;
+            }
+            continue;
+        }
+        total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+        let content = String::from_utf8_lossy(&bytes);
+        for line in content.lines() {
+            if line.contains("TODO(rustport): hook") || line.contains("TODO(rustport): cleanup") {
+                count += 1;
+            }
+        }
+    }
+    (count, capped)
 }
 
 impl PortStatus {
@@ -685,6 +758,7 @@ impl PortStatus {
                 "  \"pending\": {},\n",
                 "  \"unclassified\": {},\n",
                 "  \"skipped_with_reason\": [{}],\n",
+                "  \"hook_todo_count\": {},\n",
                 "  \"warnings\": {},\n",
                 "  \"next_batch\": {}\n",
                 "}}\n"
@@ -706,6 +780,7 @@ impl PortStatus {
             json::string_array(&self.pending_files),
             json::string_array(&self.unclassified_files),
             skipped_json,
+            self.hook_todo_count,
             json::string_array(&self.warnings),
             json::string_array(&self.next_batch),
         )
@@ -731,8 +806,8 @@ impl PortStatus {
             self.unclassified_files.len(),
         ));
         out.push_str(&format!(
-            "  styles: {} | assets: {}\n",
-            self.styles_count, self.assets_count
+            "  styles: {} | assets: {} | hook_todos: {}\n",
+            self.styles_count, self.assets_count, self.hook_todo_count
         ));
         if !self.warnings.is_empty() {
             out.push_str(&format!("  warnings ({}):\n", self.warnings.len()));

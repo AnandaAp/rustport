@@ -26,6 +26,7 @@ pub enum OpaqueSpanKind {
     TailwindConfig,
     HookDeps,
     Srcset,
+    GuiTree,
 }
 
 /// Reason a bounded single-pass scanner halted and emitted an [`OpaqueSpan`].

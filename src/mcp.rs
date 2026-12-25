@@ -28,6 +28,8 @@ use crate::verify;
 /// JSON escaping overhead).
 const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CONVERT_INPUT_BYTES: usize = 8 * 1024 * 1024;
+/// Hard cumulative byte cap on MCP tool output payloads (32 KiB).
+pub const MAX_MCP_TOOL_OUTPUT_BYTES: usize = 32 * 1024;
 /// Cap on JSON-RPC batch size so one line cannot amplify into
 /// unbounded tool executions.
 const MAX_BATCH_ITEMS: usize = 64;
@@ -297,20 +299,31 @@ fn error_response(id: Value, code: i64, message: &str) -> String {
     .to_json()
 }
 
-fn tool_result(text: String, is_error: bool) -> Value {
-    let mut pairs = vec![(
-        "content".into(),
-        Value::Array(vec![Value::Object(vec![
-            ("type".into(), Value::String("text".into())),
-            ("text".into(), Value::String(text.clone())),
-        ])]),
-    )];
-    // structuredContent when the text is itself JSON (scan/port/etc.).
-    // Guarantee the stable schema marker: JSON objects without
-    // `schema_version` gain `"schema_version": 1` as the first key
-    // (see docs/JSON_SCHEMA.md).
-    if let Ok(structured) = json::parse(&text) {
-        let structured = match structured {
+fn set_or_insert_field(fields: &mut Vec<(String, Value)>, key: &str, val: Value) {
+    if let Some((_, existing)) = fields.iter_mut().find(|(k, _)| k == key) {
+        *existing = val;
+    } else {
+        fields.push((key.to_string(), val));
+    }
+}
+
+fn serialize_object_fields(fields: &mut Vec<(String, Value)>) -> String {
+    let taken = std::mem::take(fields);
+    let obj = Value::Object(taken);
+    let out = obj.to_json();
+    if let Value::Object(orig) = obj {
+        *fields = orig;
+    }
+    out
+}
+
+/// Deterministically cap MCP tool outputs to [`MAX_MCP_TOOL_OUTPUT_BYTES`] (32 KiB).
+/// For JSON payloads, compacts or truncates array fields from the tail and
+/// records `output_truncated: true` and `truncated_files_count` in both text
+/// and `structuredContent`.
+fn enforce_mcp_output_cap(text: String) -> (String, Option<Value>) {
+    if let Ok(parsed) = json::parse(&text) {
+        let mut structured = match parsed {
             Value::Object(mut fields)
                 if !fields.iter().any(|(k, _)| k == "schema_version") =>
             {
@@ -319,6 +332,159 @@ fn tool_result(text: String, is_error: bool) -> Value {
             }
             other => other,
         };
+        if text.len() <= MAX_MCP_TOOL_OUTPUT_BYTES {
+            return (text, Some(structured));
+        }
+        // Normalize oversized non-object JSON (e.g. arrays/strings) into a bounded JSON object.
+        if !matches!(structured, Value::Object(_)) {
+            let mut fields = match structured {
+                Value::Array(items) => vec![
+                    ("schema_version".into(), Value::Number(1.0)),
+                    ("items".into(), Value::Array(items)),
+                ],
+                other => vec![
+                    ("schema_version".into(), Value::Number(1.0)),
+                    ("value".into(), other),
+                ],
+            };
+            structured = Value::Object(std::mem::take(&mut fields));
+        }
+        if let Value::Object(ref mut fields) = structured {
+            let mut truncated_count: usize = 0;
+            // Deterministic per-file and diagnostic array truncation priority order.
+            let priority_arrays = [
+                "other_files",
+                "code_files",
+                "asset_files",
+                "css_files",
+                "html_files",
+                "jsx_files",
+                "sfc_files",
+                "written_files",
+                "skipped_files",
+                "skipped_with_reason",
+                "pending",
+                "unclassified",
+                "converted_modules",
+                "preexisting_modules",
+                "lowering_losses",
+                "placeholders",
+                "next_batch",
+                "warnings",
+                "items",
+            ];
+            let mut serialized = serialize_object_fields(fields);
+            if serialized.len() <= MAX_MCP_TOOL_OUTPUT_BYTES {
+                return (serialized, Some(structured));
+            }
+            set_or_insert_field(fields, "output_truncated", Value::Bool(true));
+            set_or_insert_field(fields, "truncated_files_count", Value::Number(0.0));
+            serialized = serialize_object_fields(fields);
+            for key in priority_arrays {
+                if serialized.len() <= MAX_MCP_TOOL_OUTPUT_BYTES {
+                    break;
+                }
+                if let Some(pos) = fields.iter().position(|(k, _)| k == key) {
+                    loop {
+                        let dropped = match &mut fields[pos].1 {
+                            Value::Array(items) if !items.is_empty() => {
+                                let drop_n = if items.len() > 32 { items.len() / 2 } else { 1 };
+                                let new_len = items.len().saturating_sub(drop_n);
+                                let d = items.len() - new_len;
+                                items.truncate(new_len);
+                                d
+                            }
+                            _ => 0,
+                        };
+                        if dropped == 0 {
+                            break;
+                        }
+                        truncated_count = truncated_count.saturating_add(dropped);
+                        set_or_insert_field(
+                            fields,
+                            "truncated_files_count",
+                            Value::Number(truncated_count as f64),
+                        );
+                        serialized = serialize_object_fields(fields);
+                        if serialized.len() <= MAX_MCP_TOOL_OUTPUT_BYTES {
+                            break;
+                        }
+                    }
+                }
+            }
+            // Fallback: trim any remaining arrays in key order if still above 32 KiB.
+            if serialized.len() > MAX_MCP_TOOL_OUTPUT_BYTES {
+                let array_keys: Vec<String> = fields
+                    .iter()
+                    .filter_map(|(k, v)| match v {
+                        Value::Array(a) if !a.is_empty() => Some(k.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                for key in array_keys {
+                    if serialized.len() <= MAX_MCP_TOOL_OUTPUT_BYTES {
+                        break;
+                    }
+                    if let Some((_, Value::Array(items))) =
+                        fields.iter_mut().find(|(k, _)| k == &key)
+                    {
+                        truncated_count = truncated_count.saturating_add(items.len());
+                        items.clear();
+                    }
+                    set_or_insert_field(
+                        fields,
+                        "truncated_files_count",
+                        Value::Number(truncated_count as f64),
+                    );
+                    serialized = serialize_object_fields(fields);
+                }
+            }
+            if serialized.len() > MAX_MCP_TOOL_OUTPUT_BYTES {
+                let summary = Value::Object(vec![
+                    ("schema_version".into(), Value::Number(1.0)),
+                    ("output_truncated".into(), Value::Bool(true)),
+                    (
+                        "truncated_files_count".into(),
+                        Value::Number(truncated_count as f64),
+                    ),
+                    (
+                        "note".into(),
+                        Value::String(
+                            "MCP tool output exceeded 32 KiB cap and was summarized".into(),
+                        ),
+                    ),
+                ]);
+                let s = summary.to_json();
+                return (s, Some(summary));
+            }
+            return (serialized, Some(structured));
+        }
+    }
+    if text.len() <= MAX_MCP_TOOL_OUTPUT_BYTES {
+        return (text, None);
+    }
+    const TRAILER: &str = "\n// ... truncated by rustport MCP 32 KiB output cap\n";
+    let budget = MAX_MCP_TOOL_OUTPUT_BYTES.saturating_sub(TRAILER.len());
+    let mut end = budget.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end + TRAILER.len());
+    out.push_str(&text[..end]);
+    out.push_str(TRAILER);
+    (out, None)
+}
+
+fn tool_result(text: String, is_error: bool) -> Value {
+    let (capped_text, structured_opt) = enforce_mcp_output_cap(text);
+    let mut pairs = vec![(
+        "content".into(),
+        Value::Array(vec![Value::Object(vec![
+            ("type".into(), Value::String("text".into())),
+            ("text".into(), Value::String(capped_text)),
+        ])]),
+    )];
+    if let Some(structured) = structured_opt {
         pairs.push(("structuredContent".into(), structured));
     }
     pairs.push(("isError".into(), Value::Bool(is_error)));
@@ -1301,4 +1467,104 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn enforces_32kib_output_cap_with_deterministic_truncated_files_count() {
+        // 1. Oversized JSON payload triggers deterministic per-file truncation <= 32 KiB.
+        let mut files = Vec::new();
+        for i in 0..800 {
+            files.push(Value::String(format!(
+                "src/pages/very_long_nested_directory_name/component_{i:04}.tsx"
+            )));
+        }
+        let big_json = Value::Object(vec![
+            ("schema_version".into(), Value::Number(1.0)),
+            ("tool".into(), Value::String("rustport".into())),
+            ("jsx_files".into(), Value::Array(files)),
+            ("hook_todo_count".into(), Value::Number(3.0)),
+        ])
+        .to_json();
+        assert!(big_json.len() > MAX_MCP_TOOL_OUTPUT_BYTES);
+
+        let res = tool_result(big_json, false);
+        let text = res
+            .get("content")
+            .and_then(|c| match c {
+                Value::Array(a) => a.first(),
+                _ => None,
+            })
+            .and_then(|item| item.get("text"))
+            .and_then(|t| t.as_str())
+            .expect("text content");
+        assert!(
+            text.len() <= MAX_MCP_TOOL_OUTPUT_BYTES,
+            "capped JSON len {} > {}",
+            text.len(),
+            MAX_MCP_TOOL_OUTPUT_BYTES
+        );
+        let sc = res.get("structuredContent").expect("structuredContent");
+        assert_eq!(sc.get("output_truncated"), Some(&Value::Bool(true)));
+        let trunc_count = match sc.get("truncated_files_count") {
+            Some(Value::Number(n)) => *n as usize,
+            other => panic!("expected numeric truncated_files_count, got {other:?}"),
+        };
+        assert!(trunc_count > 0, "expected truncated_files_count > 0");
+        assert_eq!(sc.get("hook_todo_count"), Some(&Value::Number(3.0)));
+
+        // 2. Oversized plain text (e.g., convert_html output) truncates cleanly on UTF-8 boundary <= 32 KiB.
+        let big_code = "<div>Halo 🌍</div>
+".repeat(3000);
+        assert!(big_code.len() > MAX_MCP_TOOL_OUTPUT_BYTES);
+        let text_res = tool_result(big_code, false);
+        let capped_code = text_res
+            .get("content")
+            .and_then(|c| match c {
+                Value::Array(a) => a.first(),
+                _ => None,
+            })
+            .and_then(|item| item.get("text"))
+            .and_then(|t| t.as_str())
+            .expect("capped text");
+        assert!(capped_code.len() <= MAX_MCP_TOOL_OUTPUT_BYTES);
+        assert!(capped_code.contains("truncated by rustport MCP 32 KiB output cap"));
+
+        // 3. Pretty-printed JSON object > 32 KiB whose compact form fits stays valid JSON with structuredContent.
+        let mut pretty = String::from("{\n  \"schema_version\": 1,\n  \"items\": [\n");
+        for i in 0..900 {
+            let comma = if i + 1 == 900 { "" } else { "," };
+            pretty.push_str(&format!("                                        \"f{i}\"{comma}\n"));
+        }
+        pretty.push_str("  ]\n}\n");
+        assert!(pretty.len() > MAX_MCP_TOOL_OUTPUT_BYTES);
+        let pretty_res = tool_result(pretty, false);
+        let pretty_text = pretty_res
+            .get("content")
+            .and_then(|c| match c { Value::Array(a) => a.first(), _ => None })
+            .and_then(|item| item.get("text"))
+            .and_then(|t| t.as_str())
+            .expect("pretty text");
+        assert!(pretty_text.len() <= MAX_MCP_TOOL_OUTPUT_BYTES);
+        assert!(json::parse(pretty_text).is_ok(), "compacted JSON must remain valid");
+        let pretty_sc = pretty_res.get("structuredContent").expect("structuredContent preserved");
+        assert!(pretty_sc.get("output_truncated").is_none());
+
+        // 4. Oversized non-object JSON array > 32 KiB stays valid JSON with structuredContent.
+        let arr: Vec<Value> = (0..900)
+            .map(|i| Value::String(format!("src/components/very_long_array_entry_{i:04}.tsx")))
+            .collect();
+        let big_arr = Value::Array(arr).to_json();
+        assert!(big_arr.len() > MAX_MCP_TOOL_OUTPUT_BYTES);
+        let arr_res = tool_result(big_arr, false);
+        let arr_text = arr_res
+            .get("content")
+            .and_then(|c| match c { Value::Array(a) => a.first(), _ => None })
+            .and_then(|item| item.get("text"))
+            .and_then(|t| t.as_str())
+            .expect("arr text");
+        assert!(arr_text.len() <= MAX_MCP_TOOL_OUTPUT_BYTES);
+        assert!(json::parse(arr_text).is_ok(), "capped JSON array must remain valid JSON");
+        let arr_sc = arr_res.get("structuredContent").expect("array structuredContent");
+        assert_eq!(arr_sc.get("output_truncated"), Some(&Value::Bool(true)));
+    }
+
 }

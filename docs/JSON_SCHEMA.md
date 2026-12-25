@@ -131,10 +131,13 @@ Safely reads `<output>/PORTING_STATE.json` (read-only, symlink-safe, 16 MiB cap)
   "pending": ["src/api.ts", "src/store.ts"],
   "unclassified": ["package.json"],
   "skipped_with_reason": [{"path": "src/huge.tsx", "reason": "exceeds cumulative --max-bytes limit"}],
+  "hook_todo_count": 0,
   "warnings": [],
   "next_batch": ["src/api.ts", "src/store.ts", "src/huge.tsx"]
 }
 ```
+
+`hook_todo_count` (number) counts `TODO(rustport): hook` and `TODO(rustport): cleanup` lines across deduplicated `converted_modules` and `preexisting_modules` (bounded by a 16 MiB cumulative read cap; a warning is appended to `warnings` if the cap is reached).
 
 ## `verify --json`
 
@@ -156,7 +159,7 @@ Read-only, symlink-safe output auditor (`rustport verify --output <DIR> [--limit
 | `manifest_drift_count` | number | Framework, field, or `module_sources` mismatches between state and manifest. |
 | `symlink_violations_count` | number | Deduplicated symlink/reparse or non-regular-file violations. |
 | `placeholder_total` | number | Total `{{rustport:` occurrences scanned across `src/` (plus unresolved `TODO(rustport)` placeholders in present `src/routes.rs`, `src/commands.rs`, and `src/ui_hints.rs`). |
-| `hook_todo_count` | number | Count of emitted `TODO(rustport): hook` stubs across `src/`. |
+| `hook_todo_count` | number | Count of emitted `TODO(rustport): hook` and `TODO(rustport): cleanup` stubs across `src/`. |
 | `lowering_loss_count` | number | Total non-mappable or overridden styling tokens recorded in `PORTING_MANIFEST.json`. |
 | `missing_modules` | string[] | Up to `limit` missing module paths. |
 | `missing_assets` | string[] | Up to `limit` missing asset paths. |
@@ -234,7 +237,7 @@ Scans only already-installed `SKILL.md` files (canonical `.agents/skills/rustpor
 text is a JSON object (scan, port, status, verify, update, doctor, frameworks). It is the same
 object as the CLI JSON above, and `schema_version: 1` is guaranteed: an
 object without the marker gains it as the first key. Convert tools return
-Rust source text only, so they have no `structuredContent`. The MCP server also advertises `prompts` (`prompts/list`, `prompts/get`) with built-in dry-run-first workflows (`port-project`, `continue-port`).
+Rust source text only, so they have no `structuredContent`. All MCP tool outputs enforce a cumulative `32 KiB` (`32_768` bytes) cap: when a JSON tool payload exceeds `32 KiB` even after compact serialization, file and diagnostic arrays are deterministically truncated from the tail and additive `output_truncated` (boolean `true`) and `truncated_files_count` (number of dropped array entries across file and diagnostic arrays) fields are added to both text and `structuredContent`. The MCP server also advertises `prompts` (`prompts/list`, `prompts/get`) with built-in dry-run-first workflows (`port-project`, `continue-port`).
 
 ## Exit codes
 

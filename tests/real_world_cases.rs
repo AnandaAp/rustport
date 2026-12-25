@@ -168,8 +168,8 @@ export function CheckoutPanel({
         assert!(out.contains("discount_code: Option<String>"), "{name}:\n{out}");
 
         // Hook preludes present (including useMemo and useCallback)
-        assert!(out.contains("TODO port useMemo"), "{name}:\n{out}");
-        assert!(out.contains("TODO port useCallback"), "{name}:\n{out}");
+        assert!(out.contains("TODO(rustport): hook useMemo"), "{name}:\n{out}");
+        assert!(out.contains("TODO(rustport): hook useCallback"), "{name}:\n{out}");
         assert!(out.contains("TODO port useEffect"), "{name}:\n{out}");
 
         // Target-specific idioms
@@ -493,13 +493,13 @@ fn real_world_monorepo_cross_os_portability_and_non_html_targets() {
         }
     }
 
-    // 2. Non-HTML target (egui): JSX files accounted in skipped_with_reason, never dropped
-    let fw_egui = frameworks::find("egui").expect("egui");
-    let out_egui = base.join("out-egui");
-    let report_egui = run_port(
+    // 2. Non-HTML target (slint): JSX files accounted in skipped_with_reason, never dropped
+    let fw_slint = frameworks::find("slint").expect("slint");
+    let out_slint = base.join("out-slint");
+    let report_slint = run_port(
         &PortOptions {
             source: root.clone(),
-            output: out_egui.clone(),
+            output: out_slint.clone(),
             copy_assets: false,
             files_only: false,
             resume: false,
@@ -507,12 +507,12 @@ fn real_world_monorepo_cross_os_portability_and_non_html_targets() {
             warnings: Vec::new(),
             limits: SafetyLimits::default(),
         },
-        fw_egui,
+        fw_slint,
     )
-    .expect("monorepo egui port");
+    .expect("monorepo slint port");
 
-    assert_eq!(report_egui.converted_jsx_count, 0);
-    let no_html_skips = report_egui
+    assert_eq!(report_slint.converted_jsx_count, 0);
+    let no_html_skips = report_slint
         .skipped_with_reason
         .iter()
         .filter(|(_, reason)| reason == "framework_no_html_target")
@@ -520,18 +520,18 @@ fn real_world_monorepo_cross_os_portability_and_non_html_targets() {
     assert_eq!(
         no_html_skips, 2,
         "expected 2 skipped JSX files with framework_no_html_target: {:?}",
-        report_egui.skipped_with_reason
+        report_slint.skipped_with_reason
     );
     assert!(
-        report_egui
+        report_slint
             .skipped_with_reason
             .iter()
             .any(|(f, r)| f.ends_with("debug.log") && r == "excluded_by_config"),
         "expected debug.log excluded_by_config: {:?}",
-        report_egui.skipped_with_reason
+        report_slint.skipped_with_reason
     );
-    assert!(out_egui.join("Cargo.toml").is_file());
-    assert!(out_egui.join("PORTING_STATE.json").is_file());
+    assert!(out_slint.join("Cargo.toml").is_file());
+    assert!(out_slint.join("PORTING_STATE.json").is_file());
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -1939,6 +1939,90 @@ fn v030_beta01_e2e_regression_and_adversarial_suite() {
             "verify --strict failed for {fw}: {}",
             String::from_utf8_lossy(&v_gui.stdout)
         );
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn v031_e2e_native_gui_egui_and_iced_emit_converted_modules_and_manifest_losses() {
+    let base = temp_dir("v031_native_gui_e2e");
+    let src = base.join("src_app");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(
+        src.join("index.html"),
+        r#"<!DOCTYPE html>
+<html>
+<head><style>.hero { box-shadow: 0 4px 12px #000; }</style></head>
+<body>
+  <div class="flex flex-col gap-4 p-4 bg-white dark:bg-slate-900 shadow-lg">
+    <h1>Native Control Panel</h1>
+    <input name="endpoint" placeholder="https://api.example.com" />
+    <input name="auto_sync" type="checkbox" checked />
+    <button class="bg-blue-600 hover:bg-blue-700" onclick="triggerSync()">Sync Now</button>
+  </div>
+</body>
+</html>"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/Panel.tsx"),
+        r#"export function Panel() {
+  return (
+    <section className="grid grid-cols-1 md:grid-cols-2 gap-3 p-2">
+      <p>Status: Ready</p>
+      <button onClick={() => refresh()}>Refresh</button>
+    </section>
+  );
+}"#,
+    )
+    .unwrap();
+
+    for (fw_id, expected_marker) in [
+        ("egui", "pub fn show(&mut self, ui: &mut egui::Ui)"),
+        ("iced", "pub fn update(&mut self, message: Message) -> Task<Message>"),
+    ] {
+        let fw = frameworks::find(fw_id).expect("native gui fw");
+        let out = base.join(format!("out-{fw_id}"));
+        let report = run_port(
+            &PortOptions {
+                source: src.clone(),
+                output: out.clone(),
+                copy_assets: false,
+                files_only: false,
+                resume: false,
+                exclude: Vec::new(),
+                warnings: Vec::new(),
+                limits: SafetyLimits::default(),
+            },
+            fw,
+        )
+        .unwrap_or_else(|e| panic!("native gui port {fw_id} failed: {e}"));
+
+        assert_eq!(report.converted_html_count, 1, "{fw_id} html count");
+        assert_eq!(report.converted_jsx_count, 1, "{fw_id} jsx count");
+
+        let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
+        assert!(main_rs.contains("pub mod converted;"), "{fw_id} main.rs:
+{main_rs}");
+        assert!(main_rs.contains("pub mod ui_hints;"), "{fw_id} main.rs:
+{main_rs}");
+
+        let mut checked = 0usize;
+        for rel in &report.written_files {
+            if rel.starts_with("src/converted/") && rel.ends_with(".rs") && !rel.ends_with("mod.rs") {
+                let code = fs::read_to_string(out.join(rel)).unwrap();
+                assert_balanced_rust(&format!("{fw_id}/{rel}"), &code);
+                assert!(code.contains(expected_marker), "{fw_id}/{rel} missing {expected_marker}:
+{code}");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 2, "{fw_id} converted module count");
+
+        let manifest = fs::read_to_string(out.join("PORTING_MANIFEST.json")).unwrap();
+        assert!(manifest.contains("lowering_loss_totals"), "{fw_id} manifest missing totals");
+        assert!(manifest.contains("shadow-lg"), "{fw_id} manifest missing shadow-lg loss sample");
     }
 
     let _ = fs::remove_dir_all(&base);

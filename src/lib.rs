@@ -163,6 +163,8 @@ pub mod completions;
 pub mod config;
 pub mod doctor;
 pub mod frameworks;
+pub mod gui_emit;
+pub mod gui_ir;
 pub mod html_convert;
 pub mod html_parser;
 pub mod json;

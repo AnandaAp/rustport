@@ -1816,6 +1816,7 @@ fn extract_hook_prelude(source: &str, target: HtmlTarget) -> Vec<String> {
     positioned.extend(extract_use_ref_prelude(source, target));
     positioned.extend(extract_memo_callback_prelude(source, target, "useMemo"));
     positioned.extend(extract_memo_callback_prelude(source, target, "useCallback"));
+    positioned.extend(extract_use_context_prelude(source, target));
     positioned.sort_by_key(|(pos, _)| *pos);
     positioned.into_iter().map(|(_, line)| line).collect()
 }
@@ -1837,13 +1838,160 @@ fn extract_memo_callback_prelude(
     scan_hook_calls(source, hook_name)
         .into_iter()
         .map(|call| {
+            let args = split_top_level_commas(&call.args);
+            let deps_tag = match args.get(1).map(|s| s.trim()) {
+                Some(d) if !d.is_empty() => collapse_expr_cap(d, 64),
+                _ => "no-deps".to_string(),
+            };
             let summary = collapse_expr_cap(&call.args, 120);
             (
                 call.pos,
-                format!("// TODO port {hook_name} ({hint}): {summary}"),
+                format!("// TODO(rustport): hook {hook_name} [{deps_tag}] ({hint}): {summary}"),
             )
         })
         .collect()
+}
+
+fn extract_use_context_prelude(source: &str, target: HtmlTarget) -> Vec<(usize, String)> {
+    let hint = match target {
+        HtmlTarget::DioxusRsx => "dioxus use_context",
+        HtmlTarget::LeptosView => "leptos use_context",
+        HtmlTarget::YewHtml => "yew use_context",
+        HtmlTarget::None => return Vec::new(),
+    };
+    scan_hook_calls(source, "useContext")
+        .into_iter()
+        .map(|call| {
+            let ctx = collapse_expr_cap(call.args.trim(), 64);
+            let ctx_tag = if ctx.is_empty() { "unknown" } else { &ctx };
+            (
+                call.pos,
+                format!("// TODO(rustport): hook useContext [{ctx_tag}] ({hint})"),
+            )
+        })
+        .collect()
+}
+
+fn skip_ws_and_comments(chars: &[char], mut p: usize) -> usize {
+    loop {
+        p = skip_ws(chars, p);
+        if p + 1 < chars.len() && chars[p] == '/' && chars[p + 1] == '/' {
+            while p < chars.len() && chars[p] != '\n' {
+                p += 1;
+            }
+            continue;
+        }
+        if p + 1 < chars.len() && chars[p] == '/' && chars[p + 1] == '*' {
+            p = skip_block_comment(chars, p);
+            continue;
+        }
+        break;
+    }
+    p
+}
+
+/// Detect a top-level `return () => ...` / `return x => ...` / `return function ...` cleanup
+/// inside a `useEffect` body using bounded brace-depth scanning that skips strings,
+/// templates, comments, and regex literals.
+fn has_top_level_cleanup_return(body: &str) -> bool {
+    let chars: Vec<char> = body.chars().collect();
+    let mut pos = 0usize;
+    let mut depth = 0usize;
+    let mut prev_sig: Option<char> = None;
+    let mut last_word = String::new();
+
+    while pos < chars.len() {
+        let c = chars[pos];
+        if c == '\'' || c == '"' {
+            pos = skip_quoted(&chars, pos, c);
+            prev_sig = Some(c);
+            last_word.clear();
+            continue;
+        }
+        if c == '`' {
+            pos = skip_template(&chars, pos);
+            prev_sig = Some('`');
+            last_word.clear();
+            continue;
+        }
+        if c == '/' && chars.get(pos + 1) == Some(&'/') {
+            while pos < chars.len() && chars[pos] != '\n' {
+                pos += 1;
+            }
+            continue;
+        }
+        if c == '/' && chars.get(pos + 1) == Some(&'*') {
+            pos = skip_block_comment(&chars, pos);
+            continue;
+        }
+        if c == '/' && regex_allowed(prev_sig, &last_word) {
+            if let Some(end) = skip_regex(&chars, pos) {
+                pos = end;
+                prev_sig = Some('/');
+                last_word.clear();
+                continue;
+            }
+        }
+        match c {
+            '{' => {
+                depth = depth.saturating_add(1);
+                prev_sig = Some(c);
+                last_word.clear();
+                pos += 1;
+                continue;
+            }
+            '}' => {
+                depth = depth.saturating_sub(1);
+                prev_sig = Some(c);
+                last_word.clear();
+                pos += 1;
+                continue;
+            }
+            _ => {}
+        }
+        if depth == 0 && matches_keyword_at(&chars, pos, "return") {
+            let mut p = skip_ws_and_comments(&chars, pos + 6);
+            if matches_keyword_at(&chars, p, "async") {
+                p = skip_ws_and_comments(&chars, p + 5);
+            }
+            if matches_keyword_at(&chars, p, "function") {
+                return true;
+            }
+            if chars.get(p) == Some(&'(') {
+                if let Some((_, after_paren)) = capture_balanced(&chars, p, '(', ')') {
+                    let check = skip_ws_and_comments(&chars, after_paren);
+                    if chars.get(check) == Some(&'=') && chars.get(check + 1) == Some(&'>') {
+                        return true;
+                    }
+                }
+            } else if chars
+                .get(p)
+                .map(|ch| ch.is_ascii_alphabetic() || *ch == '_' || *ch == '$')
+                .unwrap_or(false)
+            {
+                let mut end = p + 1;
+                while end < chars.len()
+                    && (chars[end].is_ascii_alphanumeric() || chars[end] == '_' || chars[end] == '$')
+                {
+                    end += 1;
+                }
+                let check = skip_ws_and_comments(&chars, end);
+                if chars.get(check) == Some(&'=') && chars.get(check + 1) == Some(&'>') {
+                    return true;
+                }
+            }
+        }
+        if c.is_ascii_alphanumeric() || c == '_' || c == '$' {
+            last_word.push(c);
+        } else if !c.is_whitespace() {
+            last_word.clear();
+        }
+        if !c.is_whitespace() {
+            prev_sig = Some(c);
+        }
+        pos += 1;
+    }
+    false
 }
 
 /// One `name<generic>(args)` hook call site found outside strings/comments.
@@ -2061,14 +2209,53 @@ fn extract_use_effect_prelude(source: &str, target: HtmlTarget) -> Vec<(usize, S
                 collapse_expr_cap(&body, 200).replace("*/", "* /")
             )
         };
+        let has_cleanup = has_top_level_cleanup_return(&body);
+        let is_empty_deps_array = deps
+            .as_deref()
+            .and_then(|d| d.strip_prefix('[').and_then(|s| s.strip_suffix(']')))
+            .map(|inner| inner.trim().is_empty())
+            .unwrap_or(false);
+        let deps_are_opaque = match deps.as_deref() {
+            None => false,
+            Some(_) if is_empty_deps_array => false,
+            Some(other) => {
+                if let Some(inner) = other.strip_prefix('[').and_then(|d| d.strip_suffix(']')) {
+                    let parts = split_top_level_commas(inner);
+                    let total = parts.iter().filter(|d| !d.trim().is_empty()).count();
+                    let valid = parts
+                        .iter()
+                        .filter_map(|d| html_convert::rust_member_expr(d.trim()))
+                        .count();
+                    total == 0 || valid != total
+                } else {
+                    true
+                }
+            }
+        };
         let deps_note = match deps.as_deref() {
-            None => None,
-            Some("[]") => Some("// useEffect deps: [] (run once on mount)".to_string()),
+            None => Some(
+                "// TODO(rustport): hook useEffect [every-render] (omitted dependency array)"
+                    .to_string(),
+            ),
+            Some(_) if is_empty_deps_array => {
+                Some("// useEffect deps: [] (run once on mount)".to_string())
+            }
+            Some(other) if deps_are_opaque => Some(format!(
+                "// TODO(rustport): hook useEffect [opaque-deps: {}]",
+                collapse_expr_cap(other, 120)
+            )),
             Some(other) => Some(format!(
                 "// useEffect deps: {}",
                 collapse_expr_cap(other, 120)
             )),
         };
+        if has_cleanup && target != HtmlTarget::None {
+            lines.push((
+                call.pos,
+                "// TODO(rustport): cleanup detected in useEffect (port teardown manually)"
+                    .to_string(),
+            ));
+        }
         match target {
             HtmlTarget::DioxusRsx => {
                 if let Some(note) = &deps_note {
@@ -2090,9 +2277,12 @@ fn extract_use_effect_prelude(source: &str, target: HtmlTarget) -> Vec<(usize, S
             }
             HtmlTarget::YewHtml => match deps.as_deref() {
                 None => {
+                    if let Some(note) = &deps_note {
+                        lines.push((call.pos, note.clone()));
+                    }
                     lines.push((call.pos, format!("use_effect(move || {{{todo}}});")));
                 }
-                Some("[]") => {
+                Some(_) if is_empty_deps_array => {
                     lines.push((
                         call.pos,
                         format!("use_effect_with((), move |_| {{{todo}}});"),
@@ -3086,4 +3276,54 @@ export function Card({ $active, $$id }: BadProps) {
             assert!(!out.contains("disabled: true"), "{out}");
         }
     }
+
+    #[test]
+    fn v031_bounded_hooks_deps_cleanup_and_context() {
+        let src = r#"
+            function Demo() {
+                const theme = useContext(ThemeContext);
+                const total = useMemo(() => items.length, [items]);
+                const onSave = useCallback(() => save(), [save]);
+                useEffect(() => {
+                    const id = setInterval(tick, 1000);
+                    return () => clearInterval(id);
+                }, []);
+                useEffect(() => {
+                    sync();
+                });
+                useEffect(() => {
+                    compute();
+                }, [a + b]);
+                return <div>{theme}</div>;
+            }
+        "#;
+        let out = convert_jsx(src, HtmlTarget::DioxusRsx, "Demo");
+        assert!(out.contains("TODO(rustport): hook useContext [ThemeContext]"), "{out}");
+        assert!(out.contains("TODO(rustport): hook useMemo [[items]]"), "{out}");
+        assert!(out.contains("TODO(rustport): hook useCallback [[save]]"), "{out}");
+        assert!(out.contains("TODO(rustport): cleanup detected in useEffect"), "{out}");
+        assert!(out.contains("TODO(rustport): hook useEffect [every-render]"), "{out}");
+        assert!(out.contains("TODO(rustport): hook useEffect [opaque-deps: [a + b]]"), "{out}");
+
+        // Nested cleanup return inside an inner function or string/comment must not trigger.
+        assert!(!has_top_level_cleanup_return("const f = () => { return () => {}; };"));
+        assert!(!has_top_level_cleanup_return("// return () => {}
+const s = 'return function() {}';"));
+        assert!(has_top_level_cleanup_return("setup(); return function() { teardown(); }"));
+        assert!(has_top_level_cleanup_return("setup(); return /* cleanup */ () => stop();"));
+        assert!(has_top_level_cleanup_return("setup(); return id => clearInterval(id);"));
+        assert!(has_top_level_cleanup_return("} return () => stop();"));
+
+        // Whitespace-padded empty deps `[ ]` is treated as mount-only, not opaque.
+        let ws_deps = "function M() { useEffect(() => { init(); }, [ ]); return <div/>; }";
+        let ws_out = convert_jsx(ws_deps, HtmlTarget::YewHtml, "M");
+        assert!(ws_out.contains("use_effect_with((), move |_|"), "{ws_out}");
+        assert!(!ws_out.contains("opaque-deps"), "{ws_out}");
+
+        // Yew emits opaque-deps note too.
+        let yew_opaque = "function O() { useEffect(() => { f(); }, [a + b]); return <div/>; }";
+        let yew_out = convert_jsx(yew_opaque, HtmlTarget::YewHtml, "O");
+        assert!(yew_out.contains("TODO(rustport): hook useEffect [opaque-deps: [a + b]]"), "{yew_out}");
+    }
+
 }

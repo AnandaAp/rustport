@@ -576,3 +576,46 @@ fn fixture_corpus_electron_app_to_tauri() {
         tauri_status
     );
 }
+
+#[test]
+fn fixture_corpus_native_gui_egui_and_iced_have_balanced_syntax() {
+    for (fw_id, marker) in [
+        ("egui", "pub fn show(&mut self, ui: &mut egui::Ui)"),
+        ("iced", "pub fn view(&self) -> Element<'_, Message>"),
+    ] {
+        let fw = frameworks::find(fw_id).expect("known native gui target");
+        for fixture in FIXTURES {
+            let output = temp_output(&format!("native_gui_{fw_id}_{}", fixture.dir));
+            let report = run_port(
+                &PortOptions {
+                    source: fixture_root(fixture.dir),
+                    output: output.clone(),
+                    copy_assets: false,
+                    files_only: false,
+                    resume: false,
+                    exclude: Vec::new(),
+                    warnings: Vec::new(),
+                    limits: SafetyLimits::default(),
+                },
+                fw,
+            )
+            .unwrap_or_else(|e| panic!("native gui port {fw_id}/{} failed: {e}", fixture.dir));
+
+            let mut checked = 0usize;
+            for rel in &report.written_files {
+                if let Some(name) = rel.strip_prefix("src/converted/") {
+                    if name == "mod.rs" {
+                        continue;
+                    }
+                    let content = fs::read_to_string(output.join(rel)).unwrap();
+                    let label = format!("{fw_id}/{}/{rel}", fixture.dir);
+                    assert_rust_output_syntax_guardrail(&label, &content);
+                    assert!(content.contains(marker), "{label}: missing {marker}");
+                    checked += 1;
+                }
+            }
+            assert!(checked > 0, "{fw_id}/{}: no converted modules checked", fixture.dir);
+            let _ = fs::remove_dir_all(&output);
+        }
+    }
+}

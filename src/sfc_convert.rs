@@ -53,6 +53,17 @@ impl SfcFormat {
     }
 }
 
+/// Extract lowered semantic [`Node`]s and raw `<script>` bodies from an SFC for native GUI IR ingestion.
+pub(crate) fn extract_sfc_nodes(source: &str, format: SfcFormat) -> (Vec<Node>, Vec<String>) {
+    let clean_source = html_convert::strip_internal_sentinels(source);
+    let (markup, scripts, mut notes) = extract_sfc_parts(&clean_source, format);
+    let rewritten = rewrite_markup(&markup, format);
+    let mut nodes: Vec<Node> = notes.drain(..).map(Node::Comment).collect();
+    let parsed = parse_nodes(&rewritten);
+    nodes.extend(transform_sfc_nodes(parsed, format, 0));
+    (nodes, scripts)
+}
+
 /// Convert one SFC source file into a Rust component for `target`.
 pub fn convert_sfc(
     source: &str,

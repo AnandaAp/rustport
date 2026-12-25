@@ -454,8 +454,23 @@ pub fn run_port_with_only(
         opts.limits.clone()
     };
 
-    // 1. Convert HTML, JSX/TSX, and SFC files when the target framework uses HTML-like Rust macros.
-    if fw.html_target != HtmlTarget::None {
+    let native_gui_target = crate::gui_emit::NativeGuiTarget::from_framework_id(fw.id);
+    let mut lowering_losses = crate::tailwind::LoweringLossCollector::new();
+    let custom_tokens = if native_gui_target.is_some() {
+        let mut config_candidates: Vec<String> = Vec::new();
+        config_candidates.extend(scan.code_files.iter().cloned());
+        config_candidates.extend(scan.other_files.iter().cloned());
+        crate::tailwind::extract_project_custom_tokens(
+            &scan.root,
+            &scan.css_files,
+            &config_candidates,
+        )
+    } else {
+        crate::tailwind::CustomTokenMap::default()
+    };
+
+    // 1. Convert HTML, JSX/TSX, and SFC files for web macro targets or native GUI (`egui`/`iced`) targets.
+    if fw.html_target != HtmlTarget::None || native_gui_target.is_some() {
         let mut used_mods: Vec<String> = Vec::new();
         let convert_list: Vec<(&String, ConvertKind)> = scan
             .html_files
@@ -577,15 +592,44 @@ pub fn run_port_with_only(
             used_mods.push(mod_name.clone());
 
             let component_name = to_pascal_case(&mod_name);
-            let converted = match kind {
-                ConvertKind::Html => {
-                    html_convert::convert_html(&source_text, fw.html_target, &component_name)
-                }
-                ConvertKind::Jsx => {
-                    jsx_convert::convert_jsx(&source_text, fw.html_target, &component_name)
-                }
-                ConvertKind::Sfc(format) => {
-                    sfc_convert::convert_sfc(&source_text, format, fw.html_target, &component_name)
+            let converted = if let Some(gui_target) = native_gui_target {
+                let doc = match kind {
+                    ConvertKind::Html => crate::gui_ir::lower_html(
+                        &source_text,
+                        rel_html,
+                        &component_name,
+                        &custom_tokens,
+                    ),
+                    ConvertKind::Jsx => crate::gui_ir::lower_jsx(
+                        &source_text,
+                        rel_html,
+                        &component_name,
+                        &custom_tokens,
+                    ),
+                    ConvertKind::Sfc(format) => crate::gui_ir::lower_sfc(
+                        &source_text,
+                        format,
+                        rel_html,
+                        &component_name,
+                        &custom_tokens,
+                    ),
+                };
+                lowering_losses.merge(&doc.losses);
+                crate::gui_emit::emit_gui_module(&doc, gui_target)
+            } else {
+                match kind {
+                    ConvertKind::Html => {
+                        html_convert::convert_html(&source_text, fw.html_target, &component_name)
+                    }
+                    ConvertKind::Jsx => {
+                        jsx_convert::convert_jsx(&source_text, fw.html_target, &component_name)
+                    }
+                    ConvertKind::Sfc(format) => sfc_convert::convert_sfc(
+                        &source_text,
+                        format,
+                        fw.html_target,
+                        &component_name,
+                    ),
                 }
             };
             let asset_refs = extract_asset_refs(&source_text, rel_html, &scan);
@@ -601,7 +645,7 @@ pub fn run_port_with_only(
         }
     }
 
-    if fw.html_target == HtmlTarget::None {
+    if fw.html_target == HtmlTarget::None && native_gui_target.is_none() {
         for rel in scan
             .html_files
             .iter()
@@ -1092,7 +1136,6 @@ pub fn run_port_with_only(
     }
 
     // 5. Write agent-friendly manifest and human migration guide.
-    let lowering_losses = crate::tailwind::LoweringLossCollector::new();
     let manifest_json = build_porting_manifest(&scan, fw, &report, &lowering_losses);
     write_guarded(
         &out_root,

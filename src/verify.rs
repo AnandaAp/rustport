@@ -40,6 +40,7 @@ const MAX_SCAN_DEPTH: usize = 8;
 const PLACEHOLDER_NEEDLE: &str = "{{rustport:";
 const TODO_NEEDLE: &str = "TODO(rustport)";
 const HOOK_TODO_NEEDLE: &str = "TODO(rustport): hook";
+const CLEANUP_TODO_NEEDLE: &str = "TODO(rustport): cleanup";
 const GATED_ARTIFACTS: &[&str] = &["src/routes.rs", "src/commands.rs", "src/ui_hints.rs"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -832,7 +833,7 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
             manifest_drift.push(format!("{rel} has unbalanced Rust delimiters"));
         }
         for (idx, line) in content.lines().enumerate() {
-            if line.contains(HOOK_TODO_NEEDLE) {
+            if line.contains(HOOK_TODO_NEEDLE) || line.contains(CLEANUP_TODO_NEEDLE) {
                 hook_todo_count += 1;
             }
             if line.contains(PLACEHOLDER_NEEDLE)
