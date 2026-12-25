@@ -87,9 +87,11 @@ Focus: zero-npm agent onboarding ergonomics and a clean handoff to `0.3.x`.
 
 ## `v0.3.x` Direction — Next-Gen Porting & Ecosystem
 
-* **`v0.3.0` — Native GUI Intelligence & Verification Loop:**
+* **`v0.3.0` — Native GUI Intelligence, Verification Loop & Self-Update Ergonomics:**
   * Layout and widget mapping hints for `egui`, `iced`, and `slint` from HTML/JSX/Qt/Tk sources.
   * `verify` CLI command and MCP tool to audit an output directory against `PORTING_STATE.json` and `PORTING_MANIFEST.json` (detecting drift, orphaned files, and remaining `{{rustport: ...}}` placeholders).
+  * **`rustport setup --refresh` (post-upgrade skill sync):** Scan only already-installed `SKILL.md` locations (canonical `.agents/skills/rustport/SKILL.md` and/or per-agent copies in project/global scope), diff against the binary's embedded `SKILL.md`, and update only outdated installations without creating directories for unused harnesses (preserving symlink/reparse guards and `--dry-run`).
+  * **Safe interactive auto-update (`rustport update`):** Optional 2-phase human-TTY upgrade flow with `std::process::Command` strictly isolated to `src/update.rs` (enforced by CI/`sync_check`, zero shell `sh -c`/`cmd /C`, and MCP `update` strictly offline/read-only): Phase 1 runs `curl` against hardcoded HTTPS release URLs (`--proto =https --tlsv1.2 -fsSL --max-time 10 --max-filesize 262144`) parsed through `parse_release_json`; Phase 2 prompts `[y/N]` (default `N`) and runs `cargo install rustport --version <verified_semver> --locked` for Cargo installs (with Windows rename-before-install `rustport.exe.old` + rollback handling for running-executable locks, and post-upgrade `rustport setup --refresh` hint).
 * **`v0.3.1` — Monorepo & Multi-Crate Workspaces:**
   * Detect `pnpm-workspace`, Turborepo, Nx, and Yarn workspaces and scaffold multi-crate Cargo workspaces (`crates/web`, `crates/api`, `crates/shared`).
 * **`v0.3.2` — Custom Mapping Rules (`rustport.toml` v2):**
