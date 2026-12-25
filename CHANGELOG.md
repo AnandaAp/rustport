@@ -4,7 +4,7 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.0-rc.2] - 2026-12-25
+## [0.3.0] - 2026-12-25
 
 ### Added
 - **Post-upgrade plugin & MCP sync (`rustport setup --refresh`, `src/setup.rs`, `src/main.rs`)**: Scans only already-installed `SKILL.md` files (canonical `.agents/skills/rustport/SKILL.md` and/or per-agent copies) and existing standalone MCP snippets across project/global scopes, diffs against embedded templates, and updates only outdated files without creating directories for unused harnesses (supports `--dry-run`, `--json`, `-g`/`--global`, and `--mcp`/`--plugin` component filters).
@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Hardened `fetch_latest_release_live()` URL validation (rejecting `..`, `?`, `#`, whitespace/control chars) and preferred `CARGO_HOME/bin/cargo` when available as a plain regular file before falling back to `PATH`.
 
 ### Documentation
-- **Full `v0.3.0-rc.2` documentation parity (`README.md`, `CONTEXT.md`, `AGENTS.md`, `llms.txt`, `SECURITY.md`, `CONTRIBUTING.md`, `skills/rustport/SKILL.md`, `commands/update.{md,toml}`, `docs/SECURITY_AUDIT.md`, `docs/TEST_EVIDENCE.md`, `docs/JSON_SCHEMA.md`, `docs/ROADMAP.md`, `src/lib.rs`)**: Added the `v0.3.0` Security Audit section, `v0.3.x` Deprecation & Compatibility Policy, `v0.3.1` structural HTML/Tailwind -> native GUI converter roadmap item, `setup --refresh --json` schema, 10 MCP tools & 241-test/10-fuzz-suite counts, live `CONTEXT.md` module line counts, and `v0.3.0-rc.1` Release Pipeline (`51749449674`) evidence.
+- **Full `v0.3.0` documentation parity (`README.md`, `CONTEXT.md`, `AGENTS.md`, `llms.txt`, `SECURITY.md`, `CONTRIBUTING.md`, `skills/rustport/SKILL.md`, `commands/update.{md,toml}`, `docs/SECURITY_AUDIT.md`, `docs/TEST_EVIDENCE.md`, `docs/JSON_SCHEMA.md`, `docs/ROADMAP.md`, `src/lib.rs`)**: Added the `v0.3.0` Security Audit section, `v0.3.x` Deprecation & Compatibility Policy, `v0.3.1` structural HTML/Tailwind -> native GUI converter roadmap item, `setup --refresh --json` schema, 10 MCP tools & 241-test/10-fuzz-suite counts, live `CONTEXT.md` module line counts, and pre-release pipeline evidence (`v0.3.0-rc.1` `51749449674` & `v0.3.0-rc.2` `51753931978`).
 
 ## [0.2.5] - 2026-12-25
 

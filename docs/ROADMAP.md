@@ -1,6 +1,6 @@
 # rustport Roadmap (`v0.2.x` -> `v0.3.x`)
 
-Current baseline: **`v0.3.0-rc.2`** (native GUI hints for `egui`/`iced`/`slint`, `verify` CLI + MCP drift audit, `setup --refresh` post-upgrade sync, safe interactive `update` with automatic refresh, full `@egm` security/code hardening, and `241` passing tests; zero external dependencies, `std`-only CLI + MCP server).
+Current baseline: **`v0.3.0`** (native GUI hints for `egui`/`iced`/`slint`, `verify` CLI + MCP drift audit, `setup --refresh` post-upgrade sync, safe interactive `update` with automatic refresh, full `@egm` security/code hardening, and `241` passing tests; zero external dependencies, `std`-only CLI + MCP server).
 
 This roadmap defines the planned release sequence for `rustport` so human contributors and AI coding agents share the same scope, priorities, and invariants.
 
@@ -88,7 +88,7 @@ Focus: zero-npm agent onboarding ergonomics and a clean handoff to `0.3.x`.
 
 ## `v0.3.x` Direction — Next-Gen Porting & Ecosystem
 
-* **`v0.3.0` — Native GUI Intelligence, Verification Loop & Self-Update Ergonomics *(Implemented in `v0.3.0-rc.2`)*:**
+* **`v0.3.0` — Native GUI Intelligence, Verification Loop & Self-Update Ergonomics *(Implemented in `v0.3.0`)*:**
   * Layout and widget mapping hints for `egui`, `iced`, and `slint` from HTML/JSX/Qt/Tk sources.
   * `verify` CLI command and MCP tool to audit an output directory against `PORTING_STATE.json` and `PORTING_MANIFEST.json` (detecting drift, orphaned files, and remaining `{{rustport: ...}}` placeholders).
   * **`rustport setup --refresh` (post-upgrade plugin & MCP sync):** Scan only already-installed `SKILL.md` locations (canonical `.agents/skills/rustport/SKILL.md` and/or per-agent copies) and existing standalone MCP snippet files across project/global scope, diff against the binary's embedded templates, and update only outdated installations without creating directories for unused harnesses (preserving symlink/reparse guards and `--dry-run`).

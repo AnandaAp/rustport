@@ -67,11 +67,16 @@ def main() -> int:
                 f"version drift in {rel}: {data['version']} != Cargo.toml {cargo_ver}"
             )
         if rel == "server.json" and isinstance(data, dict):
-            for idx, pkg in enumerate(data.get("packages", [])):
-                if isinstance(pkg, dict) and "version" in pkg and pkg["version"] != cargo_ver:
-                    errors.append(
-                        f"version drift in {rel} packages[{idx}].version: {pkg['version']} != Cargo.toml {cargo_ver}"
-                    )
+            pkgs = data.get("packages")
+            if not isinstance(pkgs, list) or not pkgs:
+                errors.append(f"missing or empty packages list in {rel}")
+            else:
+                for idx, pkg in enumerate(pkgs):
+                    if not isinstance(pkg, dict) or pkg.get("version") != cargo_ver:
+                        got = pkg.get("version") if isinstance(pkg, dict) else type(pkg).__name__
+                        errors.append(
+                            f"version drift in {rel} packages[{idx}].version: {got} != Cargo.toml {cargo_ver}"
+                        )
 
     # 2. Every src/**/*.rs module is mapped in CONTEXT.md
     context_md = (ROOT / "CONTEXT.md").read_text(encoding="utf-8")

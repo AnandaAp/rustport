@@ -765,6 +765,8 @@ pub fn fetch_latest_release_live() -> Result<(String, Option<String>), SafetyErr
     let url = releases_api_url();
     if !url.starts_with("https://api.github.com/repos/")
         || url.contains("..")
+        || url.contains('%')
+        || url.contains('\\')
         || url.contains('?')
         || url.contains('#')
         || url.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -784,6 +786,8 @@ pub fn fetch_latest_release_live() -> Result<(String, Option<String>), SafetyErr
             "-fsSL",
             "--max-time",
             "10",
+            "--max-redirs",
+            "5",
             "--max-filesize",
             "262144",
             "--",
