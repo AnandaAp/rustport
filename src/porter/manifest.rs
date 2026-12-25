@@ -17,8 +17,13 @@ pub(super) fn build_porting_manifest(
     scan: &ProjectScan,
     fw: &FrameworkInfo,
     report: &PortReport,
+    losses: &crate::tailwind::LoweringLossCollector,
 ) -> String {
     let target_ver_json = match fw.target_crate_version() {
+        Some(v) => json::escape(v),
+        None => "null".to_string(),
+    };
+    let tailwind_ver_json = match scan.tailwind_version.as_deref() {
         Some(v) => json::escape(v),
         None => "null".to_string(),
     };
@@ -30,6 +35,7 @@ pub(super) fn build_porting_manifest(
             "  \"source_root\": {},\n",
             "  \"framework\": {},\n",
             "  \"target_crate_version\": {},\n",
+            "  \"tailwind_version\": {},\n",
             "  \"detected_stacks\": {},\n",
             "  \"html_files\": {},\n",
             "  \"jsx_files\": {},\n",
@@ -38,6 +44,8 @@ pub(super) fn build_porting_manifest(
             "  \"asset_files\": {},\n",
             "  \"code_files_pending_port\": {},\n",
             "  \"excluded_files\": {},\n",
+            "  \"lowering_loss_totals\": {},\n",
+            "  \"lowering_losses\": {},\n",
             "  \"warnings\": {}\n",
             "}}\n"
         ),
@@ -46,6 +54,7 @@ pub(super) fn build_porting_manifest(
         )),
         fw.to_json(),
         target_ver_json,
+        tailwind_ver_json,
         json::string_array(&scan.detected_stacks),
         json::string_array(&scan.html_files),
         json::string_array(&scan.jsx_files),
@@ -54,6 +63,8 @@ pub(super) fn build_porting_manifest(
         json::string_array(&scan.asset_files),
         json::string_array(&scan.code_files),
         json::string_array(&scan.excluded_files),
+        losses.to_manifest_totals_json(),
+        losses.to_manifest_samples_json(),
         json::string_array(&report.warnings),
     )
 }

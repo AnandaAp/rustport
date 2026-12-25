@@ -931,17 +931,33 @@ pub fn run_port_with_only(
     if ui_hints_available {
         main_mod_list.push("ui_hints".to_string());
     }
+    let wired_styles = select_wired_stylesheets(&styles);
+    let tailwind_css_path = wired_styles
+        .iter()
+        .find(|s| s.is_tailwind)
+        .or_else(|| wired_styles.first())
+        .map(|s| s.path.as_str());
+    let is_web_target = matches!(fw.id, "dioxus" | "leptos" | "yew");
+    let leptos_tw_path = if fw.id == "leptos" && scan.tailwind_version.is_some() {
+        Some(tailwind_css_path.unwrap_or("assets/tailwind.css"))
+    } else {
+        None
+    };
     let before_cargo_skip = report.skipped_files.len();
     write_guarded(
         &out_root,
         Path::new("Cargo.toml"),
-        crate::templates::cargo_toml_with_routes(fw.id, &pkg_name, router_stub.is_some())
-            .as_bytes(),
+        crate::templates::cargo_toml_with_options(
+            fw.id,
+            &pkg_name,
+            router_stub.is_some(),
+            leptos_tw_path,
+        )
+        .as_bytes(),
         &opts.limits,
         &mut report,
     )?;
     let cargo_skipped = report.skipped_files.len() > before_cargo_skip;
-    let wired_styles = select_wired_stylesheets(&styles);
     let before_main_skip = report.skipped_files.len();
     write_guarded(
         &out_root,
@@ -994,8 +1010,90 @@ pub fn run_port_with_only(
         )?;
     }
 
+    // Web target Tailwind v3/v4 config-only build wiring (zero subprocesses).
+    if is_web_target {
+        if let Some(tw_ver) = scan.tailwind_version.as_deref() {
+            if tw_ver == "v3" {
+                write_guarded(
+                    &out_root,
+                    Path::new("tailwind.config.js"),
+                    crate::templates::tailwind_v3_config().as_bytes(),
+                    &opts.limits,
+                    &mut report,
+                )?;
+            } else if tw_ver == "v4" {
+                let v4_css_rel = tailwind_css_path
+                    .filter(|p| crate::tailwind::is_safe_rel_path(p))
+                    .unwrap_or("assets/tailwind.css");
+                if tailwind_css_path.is_none() {
+                    report.warnings.push(
+                        "Tailwind v4 detected without copied CSS assets (--copy-assets omitted); scaffolding minimal assets/tailwind.css with @source directive."
+                            .to_string(),
+                    );
+                }
+                let copied_this_run = report.written_files.iter().any(|w| w == v4_css_rel);
+                let mut skip_v4_write = false;
+                let updated_css = if !opts.limits.dry_run {
+                    match crate::tailwind::read_text_capped_nofollow(
+                        &out_root.join(v4_css_rel),
+                        1024 * 1024,
+                    ) {
+                        Some((_, true)) => {
+                            report.warnings.push(format!(
+                                "Skipped injecting Tailwind v4 @source into `{v4_css_rel}` because file exceeds 1 MiB cap."
+                            ));
+                            skip_v4_write = true;
+                            String::new()
+                        }
+                        Some((text, false)) => {
+                            crate::templates::ensure_tailwind_v4_source_directive(&text)
+                        }
+                        None => crate::templates::ensure_tailwind_v4_source_directive(
+                            "@import \"tailwindcss\";\n",
+                        ),
+                    }
+                } else {
+                    crate::templates::ensure_tailwind_v4_source_directive(
+                        "@import \"tailwindcss\";\n",
+                    )
+                };
+                if !skip_v4_write {
+                    let mut v4_limits = opts.limits.clone();
+                    if copied_this_run {
+                        v4_limits.allow_overwrite = true;
+                    }
+                    write_guarded(
+                        &out_root,
+                        Path::new(v4_css_rel),
+                        updated_css.as_bytes(),
+                        &v4_limits,
+                        &mut report,
+                    )?;
+                }
+            }
+            if fw.id == "dioxus" {
+                write_guarded(
+                    &out_root,
+                    Path::new("Dioxus.toml"),
+                    crate::templates::dioxus_toml(&pkg_name, tailwind_css_path).as_bytes(),
+                    &opts.limits,
+                    &mut report,
+                )?;
+            } else if fw.id == "yew" {
+                write_guarded(
+                    &out_root,
+                    Path::new("Trunk.toml"),
+                    crate::templates::trunk_toml(Some(tw_ver), tailwind_css_path).as_bytes(),
+                    &opts.limits,
+                    &mut report,
+                )?;
+            }
+        }
+    }
+
     // 5. Write agent-friendly manifest and human migration guide.
-    let manifest_json = build_porting_manifest(&scan, fw, &report);
+    let lowering_losses = crate::tailwind::LoweringLossCollector::new();
+    let manifest_json = build_porting_manifest(&scan, fw, &report, &lowering_losses);
     write_guarded(
         &out_root,
         Path::new("PORTING_MANIFEST.json"),

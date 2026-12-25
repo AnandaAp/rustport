@@ -536,6 +536,7 @@ mod tests {
             other_files: vec![],
             excluded_files: vec![],
             warnings: vec![],
+            tailwind_version: None,
         };
 
         let routes = extract_page_routes(&scan, &[]);
@@ -648,6 +649,7 @@ mod tests {
             other_files: vec![],
             excluded_files: vec![],
             warnings: vec![],
+            tailwind_version: None,
         };
 
         let routes = extract_page_routes(&scan, &[]);

@@ -93,9 +93,9 @@ Each entry: `id`, `name`, `category` (strings), `targets` (string[]),
 
 Both carry `schema_version: 1` and `tool: "rustport"`. Note that MSRV `1.70` applies to the `rustport` CLI binary itself; generated desktop scaffolds pin upstream crates (`eframe = "0.31"`, `iced = "0.13"`) that follow their own crate MSRVs. The manifest lists
 `source_root`, the full `framework` object (same shape as one
-`frameworks --json` entry), `target_crate_version` (pinned minor version string such as `"0.31"` for `egui`/`eframe` or `"0.13"` for `iced`, or `null` when not pinned), `detected_stacks`, the scanned
+`frameworks --json` entry), `target_crate_version` (pinned minor version string such as `"0.31"` for `egui`/`eframe` or `"0.13"` for `iced`, or `null` when not pinned), `tailwind_version` (`"v3"`, `"v4"`, or `null` when no Tailwind markers are detected), `detected_stacks`, the scanned
 `html_files`/`jsx_files`/`sfc_files`/`css_files`/`asset_files`,
-`code_files_pending_port`, `excluded_files`, and `warnings`. The state file lists `framework` (id),
+`code_files_pending_port`, `excluded_files`, `warnings`, `lowering_loss_totals` (per-category totals always emitting all four canonical keys `{cosmetic_breakpoint, css_effect, inline_style, unmapped_token}`, populated by native GUI lowering), and `lowering_losses` (bounded array of at most `64` unique `{category, token, occurrences}` sample entries per project; per-file generated comments are separately capped at `12` unique tokens plus `+K more`). The state file lists `framework` (id),
 `truncated`, `converted_modules`, `preexisting_modules`,
 `module_sources` (`{module, source}`), `styles`
 (`{source, copied_to, used_by}`), `assets`

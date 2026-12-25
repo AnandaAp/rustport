@@ -474,3 +474,34 @@ native GUI layout/widget hints in `src/porter/gui_hints.rs`):
    `safety::escape_rust_str` and Markdown table cells via `escape_md_cell`, and adds
    seeded-LCG mutation fuzz coverage (`mutated_gui_hints_never_panics_seeded_lcg`,
    bringing the crate to 10 fuzz suites).
+
+## `v0.3.1` Security Audit & Hardening (PR #1–#2)
+
+Hardening controls introduced for the unified UI & Tailwind lowering pipeline:
+
+1. **Shared `O(n)` scanner caps & identifier/comment hygiene (`src/safety.rs`):**
+   Centralizes `MAX_BLOCK_SCAN_BYTES = 64 KiB`, `MAX_NESTING_DEPTH = 64`,
+   `MAX_EXTRACTED_ITEMS = 256`, `MAX_SRCSET_CANDIDATES = 32`, and
+   `MAX_SRCSET_URL_BYTES = 2048` alongside structured `OpaqueSpan` fallback
+   markers, ASCII identifier sanitization (`item` fallback, `r_` prefix on
+   leading digits/keywords, deterministic `_2`/`_3` collision suffixes),
+   mandatory `escape_debug()` Rust string escaping, C0/DEL/BiDi/zero-width
+   stripping, and escaped single-line `//` comment formatting.
+2. **HTML Living Standard `srcset` tokenizer (`src/html_convert.rs`):**
+   Replaces comma splitting with a bounded state-machine tokenizer that preserves
+   comma-bearing CDN URLs, enforces `MAX_SRCSET_CANDIDATES = 32` and
+   `MAX_SRCSET_URL_BYTES = 2048` before allocating buffers, and unconditionally
+   rejects `javascript:`, `data:`, `vbscript:`, and protocol-relative `//` URLs
+   inside `srcset` while keeping existing non-`srcset` raster `data:` handling.
+3. **Pure-`std` Tailwind config & `@theme` scanner bounds (`src/tailwind.rs`, `src/templates.rs`, `src/porter/mod.rs`):**
+   Detects Tailwind v3/v4 markers and extracts custom tokens from CSS `@theme`
+   (`--color-*`, `--spacing-*`) and static string/numeric literal pairs in
+   `tailwind.config.*` (`theme.extend.colors`/`theme.extend.spacing`) in linear
+   `O(n)` time capped at `MAX_BLOCK_SCAN_BYTES` (64 KiB), `MAX_NESTING_DEPTH`
+   (64), and `MAX_EXTRACTED_ITEMS` (256). Dynamic JavaScript expressions or cap
+   breaches degrade cleanly to `OpaqueSpan` without evaluating JS or spawning
+   external processes (`tailwindcss`, `node`, `npm`); web targets use config-only
+   source scanning (`content: ["./src/**/*.rs"]` for v3, `@source "./src/**/*.rs";`
+   for v4). Native GUI `LoweringLossCollector` caps emitted per-file comments at
+   `12` unique tokens (`+K more`) and manifest samples at `64` unique entries to
+   prevent unbounded output amplification.

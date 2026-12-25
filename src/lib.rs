@@ -174,6 +174,7 @@ pub mod safety;
 pub mod scanner;
 pub mod setup;
 pub mod sfc_convert;
+pub mod tailwind;
 pub mod templates;
 pub mod ui;
 pub mod update;
