@@ -2027,3 +2027,226 @@ fn v031_e2e_native_gui_egui_and_iced_emit_converted_modules_and_manifest_losses(
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn v031_beta02_medium_scale_ops_workbench_e2e() {
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+    use rustport::porter::read_port_status;
+    use rustport::verify::verify_port_output;
+
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("ported-ops-workbench-app")
+        .join("source");
+    assert!(
+        source.is_dir(),
+        "expected committed medium-scale example source at {}",
+        source.display()
+    );
+
+    let base = temp_dir("v031_beta02_ops_workbench");
+    let targets = ["dioxus", "egui", "iced"];
+
+    for target_id in targets {
+        let out = base.join(format!("out_{target_id}"));
+        let fw = frameworks::find(target_id).unwrap();
+        let report = run_port(
+            &PortOptions {
+                source: source.clone(),
+                output: out.clone(),
+                copy_assets: true,
+                files_only: false,
+                resume: false,
+                exclude: vec![],
+                warnings: vec![],
+                limits: SafetyLimits::default(),
+            },
+            fw,
+        )
+        .unwrap();
+
+        assert_eq!(report.converted_html_count, 1, "{target_id}: expected index.html converted");
+        assert_eq!(report.converted_jsx_count, 9, "{target_id}: expected 9 TSX files converted");
+        assert_eq!(report.copied_assets_count, 4, "{target_id}: expected 4 assets copied");
+        assert!(report.skipped_files.is_empty(), "{target_id}: unexpected skipped files: {:?}", report.skipped_files);
+
+        // Every generated Rust file under src/converted/ must be syntactically balanced
+        // and free of leaked internal JSX sentinel bytes (\u{2}, \u{3}).
+        let conv_dir = out.join("src").join("converted");
+        let mut rs_count = 0usize;
+        for entry in fs::read_dir(&conv_dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                rs_count += 1;
+                let code = fs::read_to_string(&p).unwrap();
+                assert_balanced_rust(&format!("ops_workbench/{target_id}/{}", p.display()), &code);
+                assert!(
+                    !code.contains('\u{2}') && !code.contains('\u{3}'),
+                    "{target_id}: leaked internal JSX sentinel in {}:\n{code}",
+                    p.display()
+                );
+            }
+        }
+        assert!(rs_count >= 11, "{target_id}: expected 10 converted modules + mod.rs, got {rs_count}");
+
+        // Status & verify consistency on the medium-scale app.
+        let status = read_port_status(&out, 20).unwrap();
+        assert_eq!(status.converted_modules.len(), 10, "{target_id}: status converted count");
+        assert!(
+            status.pending_files.iter().any(|p| p == "src/api/opsClient.ts"),
+            "{target_id}: non-UI API client must be tracked in pending"
+        );
+        assert!(
+            status.pending_files.iter().any(|p| p == "src/store/incidentStore.ts"),
+            "{target_id}: non-UI store must be tracked in pending"
+        );
+
+        let verification = verify_port_output(&out, 50).unwrap();
+        assert!(
+            verification.passed,
+            "{target_id}: verify_port_output failed: missing={:?} drift={:?} placeholders={:?}",
+            verification.missing_modules,
+            verification.manifest_drift,
+            verification.placeholders
+        );
+        assert_eq!(
+            status.hook_todo_count, verification.hook_todo_count,
+            "{target_id}: status and verify must agree on hook_todo_count"
+        );
+
+        let manifest_raw = fs::read_to_string(out.join("PORTING_MANIFEST.json")).unwrap();
+        let manifest = rustport::json::parse(&manifest_raw).unwrap();
+        let dashboard_rs = fs::read_to_string(conv_dir.join("dashboard.rs")).unwrap();
+        let incident_rs = fs::read_to_string(conv_dir.join("incident_row.rs")).unwrap();
+
+        match target_id {
+            "dioxus" => {
+                // Tailwind v4 @source wiring + Dioxus.toml + raw classes preserved.
+                let theme_css = fs::read_to_string(out.join("assets/src/styles/theme.css")).unwrap();
+                assert!(theme_css.contains("@source"), "expected Tailwind v4 @source injection:\n{theme_css}");
+                assert!(out.join("Dioxus.toml").is_file(), "expected Dioxus.toml");
+                assert!(
+                    dashboard_rs.contains("grid-cols-1 md:grid-cols-2 lg:grid-cols-4"),
+                    "Dioxus must preserve raw Tailwind responsive classes"
+                );
+                assert!(
+                    dashboard_rs.contains("use_effect")
+                        && dashboard_rs.contains("hook useContext")
+                        && dashboard_rs.contains("hook useMemo")
+                        && dashboard_rs.contains("hook useCallback")
+                        && dashboard_rs.contains("cleanup detected in useEffect")
+                        && dashboard_rs.contains("opaque-deps"),
+                    "Dioxus dashboard missing expected v0.3.1 hook lowering:\n{dashboard_rs}"
+                );
+                assert_eq!(status.hook_todo_count, 8, "expected 8 hook TODOs across ops workbench");
+                assert_eq!(verification.lowering_loss_count, 0);
+            }
+            "egui" => {
+                let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
+                assert!(main_rs.contains("pub mod converted;"), "{main_rs}");
+                assert!(main_rs.contains("pub mod ui_hints;"), "{main_rs}");
+                // Custom @theme tokens resolved (`--color-brand: #2563eb`, `--color-accent: #10b981`).
+                assert!(
+                    dashboard_rs.contains("egui::Color32::from_rgb(16, 185, 129)"),
+                    "expected @theme --color-accent resolved in egui:\n{dashboard_rs}"
+                );
+                // Typed state slots extracted cleanly from JSX value/checked expressions.
+                assert!(dashboard_rs.contains("pub search_query: String,"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("pub only_unacked: bool,"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("search_query: String::new(),"), "{dashboard_rs}");
+                // Responsive grid branching + dark mode + HTML disabled vs Tailwind disabled:.
+                assert!(dashboard_rs.contains("ui.available_width() >= 1024.0"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("ui.available_width() >= 768.0"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("ui.visuals().dark_mode"), "{dashboard_rs}");
+                assert!(incident_rs.contains("ui.add_enabled(true, egui::Button::new(\"Acknowledge\"))"), "{incident_rs}");
+                assert!(incident_rs.contains("ui.add_enabled(false, egui::Button::new(\"Escalate (Locked)\"))"), "{incident_rs}");
+                assert_eq!(
+                    manifest.get("target_crate_version"),
+                    Some(&rustport::json::Value::String("0.31".to_string()))
+                );
+                assert_eq!(verification.lowering_loss_count, 33, "expected 33 lowering losses for egui ops workbench");
+            }
+            "iced" => {
+                let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
+                assert!(main_rs.contains("pub mod converted;"), "{main_rs}");
+                assert!(main_rs.contains("pub mod ui_hints;"), "{main_rs}");
+                assert!(dashboard_rs.contains("pub search_query: String,"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("pub only_unacked: bool,"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("SetSearchQuery(String),"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("SetOnlyUnacked(bool),"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("theme.extended_palette().is_dark"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("responsive(move |size|"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("scrollable("), "{dashboard_rs}");
+                assert!(incident_rs.contains(".on_press(Message::OnAcknowledge)"), "{incident_rs}");
+                assert!(!incident_rs.contains(".on_press(Message::OnEscalateLocked)"), "{incident_rs}");
+                assert_eq!(
+                    manifest.get("target_crate_version"),
+                    Some(&rustport::json::Value::String("0.13".to_string()))
+                );
+                assert_eq!(verification.lowering_loss_count, 33, "expected 33 lowering losses for iced ops workbench");
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    // Verify MCP server handles scan/status/verify on the medium-scale app within the 32 KiB cap.
+    let dioxus_out = base.join("out_dioxus");
+    let src_escaped = source.to_string_lossy().replace('\\', "\\\\");
+    let out_escaped = dioxus_out.to_string_lossy().replace('\\', "\\\\");
+    let mcp_req = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"scan\",\"arguments\":{{\"source\":\"{src_escaped}\"}}}}}}\n\
+         {{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"status\",\"arguments\":{{\"output\":\"{out_escaped}\"}}}}}}\n\
+         {{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"verify\",\"arguments\":{{\"output\":\"{out_escaped}\"}}}}}}\n"
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rustport"))
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(mcp_req.as_bytes()).unwrap();
+    let mcp_out = child.wait_with_output().unwrap();
+    assert_eq!(mcp_out.status.code(), Some(0));
+    let lines: Vec<String> = String::from_utf8(mcp_out.stdout)
+        .unwrap()
+        .lines()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(lines.len(), 3, "expected 3 MCP responses");
+    for (idx, line) in lines.iter().enumerate() {
+        let parsed = rustport::json::parse(line)
+            .unwrap_or_else(|e| panic!("MCP response #{idx} invalid JSON ({e}): {line}"));
+        let result = parsed.get("result").expect("missing MCP result");
+        let text = result
+            .get("content")
+            .and_then(|c| match c { rustport::json::Value::Array(a) => a.first(), _ => None })
+            .and_then(|o| o.get("text"))
+            .and_then(|v| v.as_str())
+            .expect("missing MCP content[0].text");
+        assert!(
+            text.len() <= 32 * 1024,
+            "MCP response #{idx} exceeded 32 KiB cap: {} bytes",
+            text.len()
+        );
+        assert_ne!(
+            result.get("isError"),
+            Some(&rustport::json::Value::Bool(true)),
+            "MCP response #{idx} returned isError=true: {line}"
+        );
+        let sc = result
+            .get("structuredContent")
+            .unwrap_or_else(|| panic!("MCP response #{idx} missing structuredContent"));
+        if idx == 1 {
+            assert_eq!(sc.get("framework"), Some(&rustport::json::Value::String("dioxus".to_string())));
+            assert_eq!(sc.get("hook_todo_count"), Some(&rustport::json::Value::Number(8.0)));
+        } else if idx == 2 {
+            assert_eq!(sc.get("passed"), Some(&rustport::json::Value::Bool(true)));
+            assert_eq!(sc.get("hook_todo_count"), Some(&rustport::json::Value::Number(8.0)));
+        }
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}

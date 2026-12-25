@@ -597,11 +597,22 @@ impl<'a> LowerCtx<'a> {
             return;
         }
 
-        // Compile Tailwind classes from `class` or `className`.
-        let class_attr = find_attr(attrs, "class")
-            .or_else(|| find_attr(attrs, "className"))
-            .unwrap_or("");
-        let compiled = tailwind::compile_classes(class_attr, self.custom);
+        // Compile Tailwind classes from `class` or `className`. If the attribute
+        // carries internal JSX expression sentinels (`\u{2}...`), extract any
+        // static template tokens safely and record a `dynamic_class` loss.
+        let raw_class = find_attr(attrs, "class").or_else(|| find_attr(attrs, "className"));
+        let (class_attr_owned, had_dynamic_class) = match raw_class {
+            Some(raw) if raw.contains('\u{2}') || raw.contains('\u{3}') => {
+                (extract_static_class_tokens(raw), true)
+            }
+            Some(raw) => (raw.to_string(), false),
+            None => (String::new(), false),
+        };
+        if had_dynamic_class {
+            self.losses
+                .record(LoweringLossCategory::UnmappedToken, "dynamic_class");
+        }
+        let compiled = tailwind::compile_classes(&class_attr_owned, self.custom);
         for loss in &compiled.losses {
             self.losses.record_loss(loss);
         }
@@ -614,13 +625,7 @@ impl<'a> LowerCtx<'a> {
             }
         };
 
-        let is_disabled = attrs.iter().any(|(k, v)| {
-            k.eq_ignore_ascii_case("disabled")
-                && !matches!(
-                    v.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref(),
-                    Some("false")
-                )
-        });
+        let is_disabled = parse_bool_attr(attrs, "disabled");
 
         let mut meta = NodeMeta {
             style: compiled.base.clone(),
@@ -654,15 +659,20 @@ impl<'a> LowerCtx<'a> {
         let mut gap = compiled.base.gap;
 
         // Apply allowlisted inline `style="..."` declarations (standalone HTML).
-        if let Some(inline_style) = find_attr(attrs, "style") {
-            apply_inline_style(
-                inline_style,
-                &mut meta,
-                &mut axis,
-                &mut gap,
-                self._source_file,
-                &mut self.losses,
-            );
+        if let Some(raw_style) = find_attr(attrs, "style") {
+            if raw_style.contains('\u{2}') || raw_style.contains('\u{3}') {
+                self.losses
+                    .record(LoweringLossCategory::InlineStyle, "style:dynamic");
+            } else {
+                apply_inline_style(
+                    raw_style,
+                    &mut meta,
+                    &mut axis,
+                    &mut gap,
+                    self._source_file,
+                    &mut self.losses,
+                );
+            }
         }
 
         // Extract inline `on*` event handler if present.
@@ -690,7 +700,7 @@ impl<'a> LowerCtx<'a> {
             "button" => {
                 let label = collect_inline_text(children);
                 let label = if label.is_empty() {
-                    find_attr(attrs, "aria-label")
+                    find_literal_attr(attrs, "aria-label")
                         .unwrap_or("Button")
                         .to_string()
                 } else {
@@ -711,15 +721,17 @@ impl<'a> LowerCtx<'a> {
                 return;
             }
             "input" | "textarea" => {
-                let input_type = find_attr(attrs, "type")
+                let input_type = find_literal_attr(attrs, "type")
                     .unwrap_or("text")
                     .to_ascii_lowercase();
-                let name_hint = find_attr(attrs, "name")
-                    .or_else(|| find_attr(attrs, "id"))
-                    .or_else(|| find_attr(attrs, "placeholder"))
+                let name_hint = find_literal_attr(attrs, "name")
+                    .or_else(|| find_literal_attr(attrs, "id"))
+                    .or_else(|| extract_sentinel_ident(attrs, "value"))
+                    .or_else(|| extract_sentinel_ident(attrs, "checked"))
+                    .or_else(|| find_literal_attr(attrs, "placeholder"))
                     .unwrap_or("input");
                 if input_type == "checkbox" || input_type == "radio" {
-                    let checked = attrs.iter().any(|(k, _)| k.eq_ignore_ascii_case("checked"));
+                    let checked = parse_bool_attr(attrs, "checked");
                     let state_slot_id = self.alloc_state_slot(
                         name_hint,
                         StateValueType::Bool,
@@ -727,9 +739,10 @@ impl<'a> LowerCtx<'a> {
                     );
                     let action_id = handler_attr
                         .and_then(|(ev, body)| self.alloc_action(&format!("on_{name_hint}"), ev, body));
-                    let label = find_attr(attrs, "aria-label")
-                        .or_else(|| find_attr(attrs, "value"))
-                        .unwrap_or(name_hint)
+                    let safe_fallback = state_slot_id.as_deref().unwrap_or(name_hint);
+                    let label = find_literal_attr(attrs, "aria-label")
+                        .or_else(|| find_literal_attr(attrs, "value"))
+                        .unwrap_or(safe_fallback)
                         .to_string();
                     self.node_count += 1;
                     out.push(LayoutNode::Leaf {
@@ -741,17 +754,23 @@ impl<'a> LowerCtx<'a> {
                         state_slot_id,
                     });
                 } else {
-                    let init_val = find_attr(attrs, "value").unwrap_or("");
+                    let init_val = find_literal_attr(attrs, "value").unwrap_or("");
+                    let initial_literal = if init_val.is_empty() {
+                        "String::new()".to_string()
+                    } else {
+                        format!("String::from(\"{}\")", safety::escape_rust_str(init_val))
+                    };
                     let state_slot_id = self.alloc_state_slot(
                         name_hint,
                         StateValueType::String,
-                        format!("String::from(\"{}\")", safety::escape_rust_str(init_val)),
+                        initial_literal,
                     );
                     let action_id = handler_attr
                         .and_then(|(ev, body)| self.alloc_action(&format!("on_{name_hint}"), ev, body));
-                    let placeholder = find_attr(attrs, "placeholder").map(|s| s.to_string());
-                    let label = find_attr(attrs, "aria-label")
-                        .unwrap_or(name_hint)
+                    let placeholder = find_literal_attr(attrs, "placeholder").map(|s| s.to_string());
+                    let safe_fallback = state_slot_id.as_deref().unwrap_or(name_hint);
+                    let label = find_literal_attr(attrs, "aria-label")
+                        .unwrap_or(safe_fallback)
                         .to_string();
                     self.node_count += 1;
                     out.push(LayoutNode::Leaf {
@@ -766,9 +785,9 @@ impl<'a> LowerCtx<'a> {
                 return;
             }
             "img" | "svg" => {
-                let alt = find_attr(attrs, "alt")
-                    .or_else(|| find_attr(attrs, "aria-label"))
-                    .or_else(|| find_attr(attrs, "src"))
+                let alt = find_literal_attr(attrs, "alt")
+                    .or_else(|| find_literal_attr(attrs, "aria-label"))
+                    .or_else(|| find_literal_attr(attrs, "src"))
                     .unwrap_or("image")
                     .to_string();
                 self.node_count += 1;
@@ -892,6 +911,56 @@ fn find_attr<'a>(attrs: &'a [(String, Option<String>)], name: &str) -> Option<&'
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(name))
         .and_then(|(_, v)| v.as_deref())
+}
+
+fn find_literal_attr<'a>(attrs: &'a [(String, Option<String>)], name: &str) -> Option<&'a str> {
+    find_attr(attrs, name).filter(|v| !v.contains('\u{2}') && !v.contains('\u{3}'))
+}
+
+fn parse_bool_attr(attrs: &[(String, Option<String>)], name: &str) -> bool {
+    attrs.iter().any(|(k, v)| {
+        if !k.eq_ignore_ascii_case(name) {
+            return false;
+        }
+        let Some(raw) = v.as_deref() else {
+            return true;
+        };
+        let cleaned = raw
+            .strip_prefix(crate::html_convert::BOOL_EXPR_SENTINEL)
+            .or_else(|| raw.strip_prefix(crate::html_convert::VALUE_EXPR_SENTINEL))
+            .unwrap_or(raw)
+            .trim()
+            .to_ascii_lowercase();
+        !matches!(cleaned.as_str(), "false" | "0")
+    })
+}
+
+fn extract_sentinel_ident<'a>(attrs: &'a [(String, Option<String>)], name: &str) -> Option<&'a str> {
+    let raw = find_attr(attrs, name)?;
+    let expr = raw
+        .strip_prefix(crate::html_convert::VALUE_EXPR_SENTINEL)
+        .or_else(|| raw.strip_prefix(crate::html_convert::BOOL_EXPR_SENTINEL))?
+        .trim();
+    if expr.is_empty()
+        || !expr
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$')
+    {
+        return None;
+    }
+    Some(expr)
+}
+
+fn extract_static_class_tokens(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(crate::html_convert::TEMPLATE_EXPR_SENTINEL) {
+        let fmt = rest.split('\u{3}').next().unwrap_or("");
+        return fmt
+            .split_whitespace()
+            .filter(|tok| !tok.contains('{') && !tok.contains('}') && !tok.contains('\u{2}'))
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    String::new()
 }
 
 fn find_event_handler(attrs: &[(String, Option<String>)]) -> Option<(&str, &str)> {
@@ -1150,6 +1219,88 @@ mod tests {
             } => assert_eq!(label, "Click"),
             other => panic!("expected collapsed Button leaf, got {other:?}"),
         }
+    }
+
+
+    #[test]
+    fn strips_internal_jsx_sentinels_from_input_and_checkbox_slots() {
+        let jsx = r#"
+export function SearchBar() {
+  const [searchQuery, setSearchQuery] = useState("");
+  const [onlyOpen, setOnlyOpen] = useState(true);
+  return (
+    <div className={`flex gap-2 ${extra}`} style={dynStyle}>
+      <input type="text" value={searchQuery} placeholder="Search..." />
+      <input type="text" value={form.email} />
+      <input type="checkbox" checked={onlyOpen} />
+      <input type="checkbox" checked={false} />
+      <button aria-label={btnLabel} disabled={false}></button>
+    </div>
+  );
+}
+"#;
+        let doc = lower_jsx(jsx, "SearchBar.tsx", "SearchBar", &CustomTokenMap::default());
+        let search_slot = doc
+            .contract
+            .state_slots
+            .iter()
+            .find(|s| s.ident == "search_query")
+            .expect("expected search_query slot from value={searchQuery}");
+        assert_eq!(search_slot.initial_literal, "String::new()");
+
+        let email_slot = doc
+            .contract
+            .state_slots
+            .iter()
+            .find(|s| s.ident == "form_email")
+            .expect("expected form_email slot from value={form.email}");
+        assert_eq!(email_slot.initial_literal, "String::new()");
+
+        let check_true = doc
+            .contract
+            .state_slots
+            .iter()
+            .find(|s| s.ident == "only_open")
+            .expect("expected only_open slot from checked={onlyOpen}");
+        assert_eq!(check_true.initial_literal, "true");
+
+        let check_false = doc
+            .contract
+            .state_slots
+            .iter()
+            .find(|s| s.initial_literal == "false")
+            .expect("expected checked={false} to evaluate to false");
+        assert_eq!(check_false.value_type, StateValueType::Bool);
+
+        // No control bytes (STX/ETX) may leak into any slot or emitted GUI code.
+        for slot in &doc.contract.state_slots {
+            assert!(!slot.ident.contains('\u{2}') && !slot.ident.contains('\u{3}'));
+            assert!(
+                !slot.initial_literal.contains('\u{2}') && !slot.initial_literal.contains('\u{3}')
+            );
+        }
+        let egui_code = crate::gui_emit::emit_gui_module(&doc, crate::gui_emit::NativeGuiTarget::Egui);
+        assert!(!egui_code.contains('\u{2}') && !egui_code.contains('\u{3}'));
+        // disabled={false} must emit add_enabled(true, ...)
+        assert!(egui_code.contains(r#"ui.add_enabled(true, egui::Button::new("Button"))"#), "{egui_code}");
+        // Dynamic className and dynamic style must be recorded as losses (not silently dropped).
+        assert!(doc.losses.entries().iter().any(|e| e.token == "dynamic_class"));
+        let sentinel_nodes = vec![Node::Element {
+            tag: "div".to_string(),
+            attrs: vec![("style".to_string(), Some("\u{2}valexpr\u{2}dynStyle".to_string()))],
+            children: vec![Node::Element {
+                tag: "button".to_string(),
+                attrs: vec![("aria-label".to_string(), Some("\u{2}valexpr\u{2}lbl".to_string()))],
+                children: vec![],
+                self_closing: false,
+            }],
+            self_closing: false,
+        }];
+        let sentinel_doc = lower_parsed_nodes(&sentinel_nodes, "sentinel.tsx", "Sentinel", &CustomTokenMap::default());
+        assert!(sentinel_doc.losses.entries().iter().any(|e| e.token == "style:dynamic"));
+        let sentinel_egui = crate::gui_emit::emit_gui_module(&sentinel_doc, crate::gui_emit::NativeGuiTarget::Egui);
+        assert!(!sentinel_egui.contains('\u{2}') && !sentinel_egui.contains('\u{3}'));
+        assert!(sentinel_egui.contains(r#"egui::Button::new("Button")"#), "{sentinel_egui}");
     }
 
     #[test]

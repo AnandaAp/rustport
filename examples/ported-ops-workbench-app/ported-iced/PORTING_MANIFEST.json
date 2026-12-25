@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "source_root": "examples/ported-ops-workbench-app/source",
+  "framework": {"id": "iced", "name": "iced", "category": "Desktop + Web WASM (Retained / Elm-like)", "targets": ["desktop", "web-wasm"], "description": "Cross-platform pure Rust GUI using an Elm-inspired architecture (State -> Update -> View) with a native GPU renderer.", "pros": ["Clean, predictable Elm-style unidirectional state architecture", "Smooth native GPU rendering with low memory usage", "Battle-tested in large projects (e.g. COSMIC Desktop)"], "cons": ["Smaller widget ecosystem than web or Qt", "Requires UI redesign when porting from HTML/CSS", "API still sees breaking changes across releases"], "best_for": "Modern native desktop apps with strict, predictable state management.", "maturity": "Medium-High (active)", "auto_html_convert": false},
+  "target_crate_version": "0.13",
+  "tailwind_version": "v4",
+  "detected_stacks": ["React (Web)", "Vite (Web)"],
+  "html_files": ["index.html"],
+  "jsx_files": ["src/App.tsx", "src/components/IncidentRow.tsx", "src/components/MetricCard.tsx", "src/components/Sidebar.tsx", "src/context/OpsContext.tsx", "src/main.tsx", "src/pages/Dashboard.tsx", "src/pages/Deployments.tsx", "src/pages/Settings.tsx"],
+  "sfc_files": [],
+  "css_files": ["src/styles/badge.module.css", "src/styles/theme.css"],
+  "asset_files": ["public/brand-mark.svg", "public/robots.txt"],
+  "code_files_pending_port": ["src/App.tsx", "src/api/opsClient.ts", "src/components/IncidentRow.tsx", "src/components/MetricCard.tsx", "src/components/Sidebar.tsx", "src/context/OpsContext.tsx", "src/main.tsx", "src/pages/Dashboard.tsx", "src/pages/Deployments.tsx", "src/pages/Settings.tsx", "src/store/incidentStore.ts"],
+  "excluded_files": [],
+  "lowering_loss_totals": {"cosmetic_breakpoint": 0, "css_effect": 6, "inline_style": 0, "unmapped_token": 27},
+  "lowering_losses": [{"category": "css_effect", "token": "backdrop-blur-sm", "occurrences": 1}, {"category": "css_effect", "token": "shadow-md", "occurrences": 5}, {"category": "unmapped_token", "token": "boot-shell", "occurrences": 1}, {"category": "unmapped_token", "token": "border-b", "occurrences": 4}, {"category": "unmapped_token", "token": "border-r", "occurrences": 1}, {"category": "unmapped_token", "token": "children_slot", "occurrences": 1}, {"category": "unmapped_token", "token": "conditional:rollbackActive", "occurrences": 1}, {"category": "unmapped_token", "token": "conditional:savedNotice", "occurrences": 1}, {"category": "unmapped_token", "token": "conditional:view === \"dashboard\"", "occurrences": 1}, {"category": "unmapped_token", "token": "conditional:view === \"deployments\"", "occurrences": 1}, {"category": "unmapped_token", "token": "conditional:view === \"settings\"", "occurrences": 1}, {"category": "unmapped_token", "token": "flex-1", "occurrences": 2}, {"category": "unmapped_token", "token": "max-h-80", "occurrences": 1}, {"category": "unmapped_token", "token": "max-h-96", "occurrences": 1}, {"category": "unmapped_token", "token": "min-h-screen", "occurrences": 2}, {"category": "unmapped_token", "token": "mt-auto", "occurrences": 1}, {"category": "unmapped_token", "token": "uppercase", "occurrences": 8}],
+  "warnings": []
+}

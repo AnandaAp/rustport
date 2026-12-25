@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "framework": "egui",
+  "truncated": false,
+  "converted_modules": ["src/converted/index.rs", "src/converted/app.rs", "src/converted/incident_row.rs", "src/converted/metric_card.rs", "src/converted/sidebar.rs", "src/converted/ops_context.rs", "src/converted/main.rs", "src/converted/dashboard.rs", "src/converted/deployments.rs", "src/converted/settings.rs"],
+  "preexisting_modules": [],
+  "module_sources": [{"module": "src/converted/index.rs", "source": "index.html"}, {"module": "src/converted/app.rs", "source": "src/App.tsx"}, {"module": "src/converted/incident_row.rs", "source": "src/components/IncidentRow.tsx"}, {"module": "src/converted/metric_card.rs", "source": "src/components/MetricCard.tsx"}, {"module": "src/converted/sidebar.rs", "source": "src/components/Sidebar.tsx"}, {"module": "src/converted/ops_context.rs", "source": "src/context/OpsContext.tsx"}, {"module": "src/converted/main.rs", "source": "src/main.tsx"}, {"module": "src/converted/dashboard.rs", "source": "src/pages/Dashboard.tsx"}, {"module": "src/converted/deployments.rs", "source": "src/pages/Deployments.tsx"}, {"module": "src/converted/settings.rs", "source": "src/pages/Settings.tsx"}],
+  "styles": [{"source": "src/styles/badge.module.css", "copied_to": "assets/src/styles/badge.module.css", "used_by": []}, {"source": "src/styles/theme.css", "copied_to": "assets/src/styles/theme.css", "used_by": []}],
+  "assets": [{"source": "public/brand-mark.svg", "copied_to": "assets/public/brand-mark.svg", "referenced_by": ["src/converted/index.rs", "src/converted/sidebar.rs"]}, {"source": "public/robots.txt", "copied_to": "assets/public/robots.txt", "referenced_by": []}, {"source": "src/styles/badge.module.css", "copied_to": "assets/src/styles/badge.module.css", "referenced_by": []}, {"source": "src/styles/theme.css", "copied_to": "assets/src/styles/theme.css", "referenced_by": ["src/converted/main.rs"]}],
+  "warnings": [],
+  "pending": [{"path": "src/App.tsx", "status": "pending"}, {"path": "src/api/opsClient.ts", "status": "pending"}, {"path": "src/components/IncidentRow.tsx", "status": "pending"}, {"path": "src/components/MetricCard.tsx", "status": "pending"}, {"path": "src/components/Sidebar.tsx", "status": "pending"}, {"path": "src/context/OpsContext.tsx", "status": "pending"}, {"path": "src/main.tsx", "status": "pending"}, {"path": "src/pages/Dashboard.tsx", "status": "pending"}, {"path": "src/pages/Deployments.tsx", "status": "pending"}, {"path": "src/pages/Settings.tsx", "status": "pending"}, {"path": "src/store/incidentStore.ts", "status": "pending"}, {"path": "package.json", "status": "unclassified"}]
+}
