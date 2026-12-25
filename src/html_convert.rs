@@ -546,27 +546,54 @@ fn is_safe_rust_prop_type(ty: &str) -> bool {
 fn is_url_attr(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "href" | "src" | "action" | "formaction" | "xlink:href"
+        "href"
+            | "src"
+            | "action"
+            | "formaction"
+            | "xlink:href"
+            | "data"
+            | "poster"
+            | "srcset"
+            | "background"
     )
 }
 
-/// Detect dangerous executable URL schemes (`javascript:`, `vbscript:`,
-/// `data:text/html`), ignoring embedded ASCII whitespace and control bytes.
+fn is_bidi_or_zero_width(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+/// Detect dangerous executable URL schemes (`javascript:`, `vbscript:`, and
+/// scriptable `data:` MIME types such as `text/html`, `image/svg+xml`,
+/// `application/xhtml+xml`, `*/javascript`, and `*/xml`), ignoring embedded
+/// whitespace, control, and Unicode BiDi/zero-width characters.
 fn dangerous_url_scheme(val: &str) -> Option<&'static str> {
     let normalized: String = val
         .chars()
-        .filter(|c| !c.is_ascii_control() && !c.is_ascii_whitespace())
+        .filter(|c| !c.is_control() && !c.is_whitespace() && !is_bidi_or_zero_width(*c))
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    if normalized.starts_with("javascript:") {
-        Some("javascript:")
-    } else if normalized.starts_with("vbscript:") {
-        Some("vbscript:")
-    } else if normalized.starts_with("data:text/html") {
-        Some("data:text/html")
-    } else {
-        None
-    }
+    const BLOCKED: &[&str] = &[
+        "javascript:",
+        "vbscript:",
+        "data:text/html",
+        "data:image/svg+xml",
+        "data:application/xhtml+xml",
+        "data:text/javascript",
+        "data:application/javascript",
+        "data:text/xml",
+        "data:application/xml",
+    ];
+    BLOCKED
+        .iter()
+        .copied()
+        .find(|prefix| normalized.starts_with(prefix))
 }
 
 /// Attributes that inject raw unescaped HTML in JS frameworks and must be
@@ -574,7 +601,15 @@ fn dangerous_url_scheme(val: &str) -> Option<&'static str> {
 fn is_raw_html_sink_attr(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "dangerouslysetinnerhtml" | "v-html" | "set:html" | "srcdoc"
+        "dangerouslysetinnerhtml"
+            | "v-html"
+            | "set:html"
+            | "srcdoc"
+            | "innerhtml"
+            | "outerhtml"
+            | "[innerhtml]"
+            | "bind-innerhtml"
+            | "x-html"
     )
 }
 
@@ -1562,6 +1597,34 @@ mod tests {
             assert!(out.contains("p_1bad_item"), "{out}");
             assert!(out.contains("String"), "{out}");
         }
+    }
+
+    #[test]
+    fn blocks_svg_xhtml_data_urls_unicode_bidi_and_additional_raw_html_sinks() {
+        assert_eq!(
+            dangerous_url_scheme("data:image/svg+xml,<svg/>"),
+            Some("data:image/svg+xml")
+        );
+        assert_eq!(
+            dangerous_url_scheme("data:application/xhtml+xml,<html/>"),
+            Some("data:application/xhtml+xml")
+        );
+        assert_eq!(
+            dangerous_url_scheme("\u{200B}\u{202E}JaVa\u{00A0}ScRiPt:void(0)"),
+            Some("javascript:")
+        );
+        assert!(is_url_attr("poster"));
+        assert!(is_url_attr("srcset"));
+        assert!(is_url_attr("data"));
+        assert!(is_raw_html_sink_attr("x-html"));
+        assert!(is_raw_html_sink_attr("[innerHTML]"));
+        assert!(is_raw_html_sink_attr("innerHTML"));
+        let html = r#"<object data="data:image/svg+xml,<svg/>"></object><div x-html="raw"></div>"#;
+        let out = convert_html(html, HtmlTarget::LeptosView, "SafeCheck");
+        assert!(!out.contains("<svg/>"), "{out}");
+        assert!(out.contains(r##"<object data="#">"##), "{out}");
+        assert!(out.contains("SECURITY: blocked dangerous URL scheme (data:image/svg+xml)"), "{out}");
+        assert!(out.contains("SECURITY: raw HTML sink (x-html)"), "{out}");
     }
 
     #[test]

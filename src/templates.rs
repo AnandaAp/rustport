@@ -6,11 +6,63 @@ pub fn cargo_toml(framework_id: &str, package_name: &str) -> String {
     cargo_toml_with_routes(framework_id, package_name, false)
 }
 
+fn sanitize_cargo_pkg_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+        } else if !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    let trimmed = out.trim_matches(|c| c == '_' || c == '-');
+    if trimmed.is_empty()
+        || trimmed
+            .as_bytes()
+            .first()
+            .map(|b| b.is_ascii_digit())
+            .unwrap_or(false)
+    {
+        format!("app_{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn is_safe_mod_ident(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !raw
+            .as_bytes()
+            .first()
+            .map(|b| b.is_ascii_digit())
+            .unwrap_or(true)
+}
+
+fn is_safe_style_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed.contains("\\")
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+    {
+        return false;
+    }
+    // Reject URL schemes (`http:`, `data:`, `javascript:`, drive letters) before first `/`
+    let first_seg = trimmed.split('/').next().unwrap_or("");
+    if first_seg.contains(':') {
+        return false;
+    }
+    !trimmed.split('/').any(|seg| seg == "..")
+}
+
 pub fn cargo_toml_with_routes(
     framework_id: &str,
     package_name: &str,
     has_routes: bool,
 ) -> String {
+    let package_name = sanitize_cargo_pkg_name(package_name);
     match framework_id {
         "dioxus" => {
             let features = if has_routes {
@@ -118,7 +170,7 @@ edition = "2021"
 
 [dependencies]
 axum = "0.8"
-tokio = {{ version = "1", features = ["full"] }}
+tokio = {{ version = "1", features = ["rt-multi-thread", "macros", "net"] }}
 "#
         ),
         _ => unreachable!("unknown framework id"),
@@ -143,7 +195,15 @@ fn escape_html_attr(raw: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
-            c if c.is_control() => {}
+            c if c.is_control()
+                || matches!(
+                    c,
+                    '\u{061C}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{2028}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{FEFF}'
+                ) => {}
             c => out.push(c),
         }
     }
@@ -161,6 +221,9 @@ pub fn index_html(
     let safe_title = escape_html_attr(app_title);
     let mut links = String::new();
     for style in styles {
+        if !is_safe_style_path(&style.path) {
+            continue;
+        }
         if style.is_tailwind {
             links.push_str(
                 "    <!-- Tailwind entry detected: compile with `npx @tailwindcss/cli` or a Trunk pre-build hook -->\n",
@@ -188,6 +251,7 @@ pub fn main_rs_with_styles(
 ) -> String {
     let mod_decls = converted_mods
         .iter()
+        .filter(|m| is_safe_mod_ident(m))
         .map(|m| format!("pub mod {m};"))
         .collect::<Vec<_>>()
         .join("\n");
@@ -199,6 +263,9 @@ pub fn main_rs_with_styles(
             let mut style_consts = String::new();
             let mut style_links = String::new();
             for (idx, style) in styles.iter().enumerate() {
+                if !is_safe_style_path(&style.path) {
+                    continue;
+                }
                 if style.is_tailwind {
                     style_consts.push_str(
                         "// Tailwind entry detected: compile with `npx @tailwindcss/cli` before bundling.\n",
@@ -396,6 +463,9 @@ fn main() -> Result<(), slint::PlatformError> {{
                     r#"pub mod commands;
 
 // Ported with rustport ({comment_title}).
+// TODO(security): Restrict IPC access via Tauri 2 capabilities (`src-tauri/capabilities/*.json`),
+// configure a strict CSP in `tauri.conf.json`, keep `withGlobalTauri: false`, and validate all
+// IPC arguments/paths inside every handler in `src/commands.rs`.
 fn main() {{
     tauri::Builder::default()
         .invoke_handler(commands::invoke_handler())
@@ -428,6 +498,8 @@ fn main() {{
 
 #[tokio::main]
 async fn main() {{
+    // TODO(security): Wire authentication/authorization, CORS, request timeouts, rate limiting,
+    // and explicit body-size limits before exposing this service beyond loopback (`127.0.0.1`).
     let app = routes::api_router();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000")
         .await
@@ -575,6 +647,47 @@ mod tests {
             html.contains("href=\"assets/a&#39;b&lt;script&gt;.css\""),
             "{html}"
         );
+    }
+
+    #[test]
+    fn hardens_public_template_apis_against_toml_mod_and_style_injection() {
+        let toml = cargo_toml("axum", "evil\"\n[dependencies]\nbackdoor = \"1\"");
+        assert!(!toml.contains("backdoor = \"1\""), "{toml}");
+        assert!(toml.contains(r#"tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }"#), "{toml}");
+
+        let main = main_rs(
+            "dioxus",
+            "Demo",
+            &[
+                "valid_mod".to_string(),
+                "bad; fn pwn() {}".to_string(),
+                "#[path = \"x\"] evil".to_string(),
+            ],
+        );
+        assert!(main.contains("pub mod valid_mod;"), "{main}");
+        assert!(!main.contains("fn pwn"), "{main}");
+        assert!(!main.contains("#[path"), "{main}");
+
+        let styles = vec![
+            WiredStylesheet { path: "../../etc/passwd".to_string(), is_tailwind: false },
+            WiredStylesheet { path: "https://evil.example/a.css".to_string(), is_tailwind: false },
+            WiredStylesheet { path: "assets/safe.css".to_string(), is_tailwind: false },
+        ];
+        let html = index_html("leptos", "App\u{202E}Title", &styles).unwrap();
+        assert!(!html.contains("etc/passwd"), "{html}");
+        assert!(!html.contains("evil.example"), "{html}");
+        assert!(!html.contains('\u{202E}'), "{html}");
+        assert!(html.contains("assets/safe.css"), "{html}");
+
+        let dioxus = main_rs_with_styles("dioxus", "App", &[], &styles);
+        assert!(!dioxus.contains("etc/passwd"), "{dioxus}");
+        assert!(!dioxus.contains("evil.example"), "{dioxus}");
+        assert!(dioxus.contains("assets/safe.css"), "{dioxus}");
+
+        let axum_main = main_rs("axum", "Api", &["routes".to_string()]);
+        assert!(axum_main.contains("TODO(security):"), "{axum_main}");
+        let tauri_main = main_rs("tauri", "Desktop", &["commands".to_string()]);
+        assert!(tauri_main.contains("TODO(security):"), "{tauri_main}");
     }
 
     #[test]

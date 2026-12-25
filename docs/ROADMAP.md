@@ -1,6 +1,6 @@
 # rustport Roadmap (`v0.2.x` -> `v0.3.x`)
 
-Current baseline: **`v0.3.0`** (native GUI hints for `egui`/`iced`/`slint`, `verify` CLI + MCP drift audit, `setup --refresh` post-upgrade sync, safe interactive `update` with automatic refresh, full `@egm` security/code hardening, and `241` passing tests; zero external dependencies, `std`-only CLI + MCP server).
+Current baseline: **`v0.3.0`** (native GUI hints for `egui`/`iced`/`slint`, `verify` CLI + MCP drift audit, `setup --refresh` post-upgrade sync, safe interactive `update` with automatic refresh, full `@egm` security/code hardening, and `243` passing tests; zero external dependencies, `std`-only CLI + MCP server).
 
 This roadmap defines the planned release sequence for `rustport` so human contributors and AI coding agents share the same scope, priorities, and invariants.
 

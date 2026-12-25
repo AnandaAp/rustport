@@ -311,8 +311,8 @@ coverage with version finalized to `0.2.5` across `Cargo.toml`, `Cargo.lock`,
 
 Cumulative verification across all four `v0.3.0` pillars (`setup --refresh`, safe interactive `update`, `verify` CLI + MCP, and native GUI layout/widget hints for `egui`/`iced`/`slint`), parallel `@egm` Goldfish security, code, and documentation-drift audits, and `v030_beta01_e2e_regression_and_adversarial_suite` on `release/v0.3.0`:
 
-- **Test totals (`cargo test --locked`):** **241 passed, 0 failed** (**189** lib + **1** bin + **51** integration/E2E)
-  - `src/lib.rs` unit tests: **189 passed** (includes **10** seeded-LCG fuzz suites adding `mutated_gui_hints_never_panics_seeded_lcg`, `src/verify.rs` drift/orphan/symlink/placeholder checks, `src/porter/gui_hints.rs` HTML/JSX/SFC/Qt/Tkinter/Tcl-Tk extractors & adversarial symlink/byte-budget/escape tests, `src/setup.rs` `--refresh` & terminal-escape neutralization tests, and `src/update.rs` safe auto-upgrade/rollback tests)
+- **Test totals (`cargo test --locked`):** **243 passed, 0 failed** (**191** lib + **1** bin + **51** integration/E2E)
+  - `src/lib.rs` unit tests: **191 passed** (includes **10** seeded-LCG fuzz suites adding `mutated_gui_hints_never_panics_seeded_lcg`, `src/verify.rs` drift/orphan/symlink/placeholder checks, `src/porter/gui_hints.rs` HTML/JSX/SFC/Qt/Tkinter/Tcl-Tk extractors & adversarial symlink/byte-budget/escape tests, `src/setup.rs` `--refresh` & terminal-escape neutralization tests, and `src/update.rs` safe auto-upgrade/rollback tests)
   - `src/main.rs` unit tests: **1 passed**
   - `tests/cli_instrumentation.rs`: **27 passed** (adds `setup --refresh --json`, `verify --json`/`--strict` schema snapshots, and native GUI `src/ui_hints.rs` CLI checks)
   - `tests/fixture_corpus.rs`: **6 passed**
