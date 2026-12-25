@@ -2,6 +2,7 @@
 
 mod assets;
 mod backend_routes;
+mod gui_hints;
 mod manifest;
 mod plan;
 mod routes;
@@ -852,6 +853,17 @@ pub fn run_port_with_only(
     } else {
         Vec::new()
     };
+    let gui_target = gui_hints::GuiTarget::from_framework_id(fw.id);
+    let gui_mapping_hints = if let Some(target) = gui_target {
+        let remaining = opts.limits.max_bytes.saturating_sub(byte_budget_used);
+        let (extracted, used) = gui_hints::extract_gui_hints(&scan, target, remaining, |rel| {
+            matches_only_filter(rel, &only_patterns)
+        });
+        byte_budget_used = byte_budget_used.saturating_add(used);
+        extracted
+    } else {
+        Vec::new()
+    };
     let _ = byte_budget_used;
     let tauri_ipc_stub = if fw.id == "tauri" {
         tauri_ipc::render_tauri_ipc_stub(&tauri_commands)
@@ -872,6 +884,22 @@ pub fn run_port_with_only(
         false
     };
 
+    let gui_hints_stub = gui_target
+        .and_then(|target| gui_hints::render_gui_hints_stub(target, &gui_mapping_hints));
+    let ui_hints_written = if let Some(ref stub) = gui_hints_stub {
+        let before_created = report.written_files.len();
+        write_guarded(
+            &out_root,
+            Path::new("src/ui_hints.rs"),
+            stub.as_bytes(),
+            &opts.limits,
+            &mut report,
+        )?;
+        report.written_files.len() > before_created
+    } else {
+        false
+    };
+
     let mut main_mod_list = Vec::new();
     if !all_mods.is_empty() {
         main_mod_list.push("converted".to_string());
@@ -881,6 +909,9 @@ pub fn run_port_with_only(
     }
     if tauri_ipc_stub.is_some() {
         main_mod_list.push("commands".to_string());
+    }
+    if gui_hints_stub.is_some() {
+        main_mod_list.push("ui_hints".to_string());
     }
     let before_cargo_skip = report.skipped_files.len();
     write_guarded(
@@ -925,6 +956,12 @@ pub fn run_port_with_only(
         if commands_written && main_skipped {
             report.warnings.push(
                 "src/commands.rs was generated during --resume while existing src/main.rs was preserved; re-run with --force or wire `pub mod commands;` and `commands::invoke_handler()` manually."
+                    .to_string(),
+            );
+        }
+        if ui_hints_written && main_skipped {
+            report.warnings.push(
+                "src/ui_hints.rs was generated during --resume while existing src/main.rs was preserved; re-run with --force or wire `pub mod ui_hints;` manually."
                     .to_string(),
             );
         }
@@ -975,6 +1012,7 @@ pub fn run_port_with_only(
         &page_routes,
         &backend_routes,
         &tauri_commands,
+        &gui_mapping_hints,
         &report,
     );
     write_guarded(

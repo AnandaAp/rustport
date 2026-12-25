@@ -1,6 +1,6 @@
 # rustport → System Map & Context
 
-Single-file map of `rustport` (sized intentionally for a 29-module crate; no `objects/`/`processes/`/`effects/` split needed). Source of truth is always the code in `src/`.
+Single-file map of `rustport` (sized intentionally for a 30-module crate; no `objects/`/`processes/`/`effects/` split needed). Source of truth is always the code in `src/`.
 
 ## CLI Flow
 
@@ -49,6 +49,7 @@ Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 13 commands; exit co
 | [src/porter/routes.rs](src/porter/routes.rs) | 663 | File-based page-to-route extraction (Next.js, SvelteKit, Astro) and starter router stubs (`dioxus-router`, `leptos_router`, `yew-router`) | `safety`, `scanner` | yes |
 | [src/porter/backend_routes.rs](src/porter/backend_routes.rs) | 1863 | Backend HTTP route extraction (Express, FastAPI, Flask, Go, Next.js API) and starter Axum 0.8 `src/routes.rs` router/handler stubs | `safety`, `scanner` | yes |
 | [src/porter/tauri_ipc.rs](src/porter/tauri_ipc.rs) | 580 | Electron -> Tauri v2 IPC channel extraction (`ipcMain`/`ipcRenderer`) and starter `src/commands.rs` `#[tauri::command]` + `invoke_handler` stubs | `safety`, `scanner` | yes |
+| [src/porter/gui_hints.rs](src/porter/gui_hints.rs) | 590 | Native GUI layout & widget mapping hints for `egui`, `iced`, and `slint` from HTML/JSX/SFC, Qt, and Tkinter/Tk sources (`src/ui_hints.rs` + `PORTING_PLAN.md` table) | `safety`, `scanner` | yes |
 | [src/porter/tests.rs](src/porter/tests.rs) | 1297 | Unit tests for porting, resume, CSS/asset pipeline, and state traversal guards | `porter::*`, `frameworks` | yes |
 | [src/safety.rs](src/safety.rs) | 1360 | `SafetyLimits` (validated ranges), `SafetyError`, path normalization, traversal (both separators)/case-insensitive overlap/system-dir (any Windows drive, UNC, macOS `/private`)/symlink checks, `safe_join`, `ensure_no_symlink_components`, stepwise no-symlink directory creation, Rust string escaping, `is_ignored_dir`, `sanitize_ident` (reserved-name aware) | *(leaf)* | yes |
 | [src/scanner.rs](src/scanner.rs) | 1069 | `ProjectScan` (incl. `other_files`/`excluded_files`/`warnings` accounting), `scan_project` / `scan_project_with_config` (read-only stack detection & file classification) | `config`, `json`, `paths`, `safety` | yes |

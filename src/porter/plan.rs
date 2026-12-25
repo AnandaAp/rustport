@@ -4,6 +4,7 @@ use crate::frameworks::FrameworkInfo;
 use crate::scanner::ProjectScan;
 
 use super::backend_routes::{is_bidi_or_invisible, BackendRoute};
+use super::gui_hints::{format_hint_sources, GuiMappingHint};
 use super::routes::PageRoute;
 use super::tauri_ipc::{format_sources_summary, TauriIpcCommand};
 use super::{PortReport, StyleMapping};
@@ -18,6 +19,7 @@ pub(super) fn build_porting_plan(
     routes: &[PageRoute],
     backend_routes: &[BackendRoute],
     tauri_commands: &[TauriIpcCommand],
+    gui_hints: &[GuiMappingHint],
     report: &PortReport,
 ) -> String {
     let mut md = String::new();
@@ -111,6 +113,28 @@ pub(super) fn build_porting_plan(
                 escape_md_cell(&cmd.channel),
                 escape_md_cell(&cmd.command_name),
                 cmd.direction,
+                escape_md_cell(&sources)
+            ));
+        }
+    }
+
+    if !gui_hints.is_empty() {
+        md.push_str("\n## Native GUI Layout & Widget Mapping Hints\n");
+        md.push_str(&format!(
+            "Detected HTML/JSX/SFC, Qt, and Tkinter/Tk layout & widget patterns mapped to **{}** (starter reference table generated at `src/ui_hints.rs`):\n\n",
+            fw.name
+        ));
+        md.push_str("| Category | Source Pattern | Source Kind | Target Mapping | Count | Source Files |\n");
+        md.push_str("| --- | --- | --- | --- | --- | --- |\n");
+        for hint in gui_hints {
+            let sources = format_hint_sources(hint);
+            md.push_str(&format!(
+                "| {} | `{}` | {} | `{}` | {} | `{}` |\n",
+                hint.category,
+                escape_md_cell(&hint.source_pattern),
+                hint.source_kind,
+                escape_md_cell(hint.target_mapping),
+                hint.occurrences,
                 escape_md_cell(&sources)
             ));
         }

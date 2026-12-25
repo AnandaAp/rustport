@@ -1723,3 +1723,66 @@ fn v030_alpha02_verify_cli_strict_and_mcp_e2e() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v030_alpha03_native_gui_hints_egui_iced_slint_e2e() {
+    let dir = temp_root("v030_alpha03_gui_hints");
+    let src = dir.join("gui_src");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(
+        src.join("src/main.py"),
+        "from PyQt6.QtWidgets import QVBoxLayout, QPushButton, QLineEdit\nlayout = QVBoxLayout()\nbtn = QPushButton('OK')\nedit = QLineEdit()\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/panel.jsx"),
+        "export const Panel = () => <form><input type=\"range\" /><button>Apply</button></form>;\n",
+    )
+    .unwrap();
+
+    for (fw, expected_api) in [
+        ("egui", "ui.vertical"),
+        ("iced", "column!"),
+        ("slint", "VerticalBox"),
+    ] {
+        let out = dir.join(format!("out_{fw}"));
+        let run_port = Command::new(bin())
+            .args(["port", "--source"])
+            .arg(&src)
+            .arg("--output")
+            .arg(&out)
+            .args(["--framework", fw, "--no-config"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            run_port.status.code(),
+            Some(0),
+            "port {fw} failed: {}",
+            String::from_utf8_lossy(&run_port.stderr)
+        );
+        let ui_hints = fs::read_to_string(out.join("src/ui_hints.rs")).unwrap();
+        assert!(ui_hints.contains("pub const GUI_HINTS"), "{fw}: {ui_hints}");
+        assert!(ui_hints.contains(expected_api), "{fw}: {ui_hints}");
+        let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
+        assert!(main_rs.contains("pub mod ui_hints;"), "{fw}: {main_rs}");
+        let plan = fs::read_to_string(out.join("PORTING_PLAN.md")).unwrap();
+        assert!(plan.contains("## Native GUI Layout & Widget Mapping Hints"), "{fw}: {plan}");
+        assert!(plan.contains("QVBoxLayout"), "{fw}: {plan}");
+
+        // `rustport verify --strict` must pass cleanly on the scaffolded GUI output
+        let verify = Command::new(bin())
+            .args(["verify", "--output"])
+            .arg(&out)
+            .args(["--strict", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            verify.status.code(),
+            Some(0),
+            "verify {fw} failed: {}",
+            String::from_utf8_lossy(&verify.stdout)
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

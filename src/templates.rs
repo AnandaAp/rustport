@@ -282,10 +282,16 @@ fn main() {{
 "#
             )
         }
-        "egui" => format!(
-            r#"use eframe::egui;
+        "egui" => {
+            let ui_hints_mod = if converted_mods.iter().any(|m| m == "ui_hints") {
+                "pub mod ui_hints;\n\n"
+            } else {
+                ""
+            };
+            format!(
+                r#"use eframe::egui;
 
-struct App;
+{ui_hints_mod}struct App;
 
 impl eframe::App for App {{
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {{
@@ -305,12 +311,19 @@ fn main() -> eframe::Result {{
     )
 }}
 "#
-        ),
-        "iced" => format!(
-            r#"use iced::widget::{{column, text}};
+            )
+        }
+        "iced" => {
+            let ui_hints_mod = if converted_mods.iter().any(|m| m == "ui_hints") {
+                "pub mod ui_hints;\n\n"
+            } else {
+                ""
+            };
+            format!(
+                r#"use iced::widget::{{column, text}};
 use iced::Element;
 
-#[derive(Default)]
+{ui_hints_mod}#[derive(Default)]
 struct App;
 
 #[derive(Debug, Clone)]
@@ -334,9 +347,16 @@ pub fn main() -> iced::Result {{
     iced::run("{safe_title}", App::update, App::view)
 }}
 "#
-        ),
-        "slint" => format!(
-            r#"slint::slint! {{
+            )
+        }
+        "slint" => {
+            let ui_hints_mod = if converted_mods.iter().any(|m| m == "ui_hints") {
+                "pub mod ui_hints;\n\n"
+            } else {
+                ""
+            };
+            format!(
+                r#"{ui_hints_mod}slint::slint! {{
     export component AppWindow inherits Window {{
         title: "{safe_title}";
         width: 640px;
@@ -354,7 +374,8 @@ fn main() -> Result<(), slint::PlatformError> {{
     app.run()
 }}
 "#
-        ),
+            )
+        }
         "tauri" => {
             if converted_mods.iter().any(|m| m == "commands") {
                 let comment_title: String = safe_title
