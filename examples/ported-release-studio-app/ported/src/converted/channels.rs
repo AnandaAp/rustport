@@ -18,7 +18,7 @@ pub fn Channels() -> impl IntoView {
                     </span>
                 </label>
                 <input type="text" placeholder="Release notes headline..." class="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-sm" />
-                <Show when=move || canary_enabled>
+                <Show when=move || canary_enabled.get()>
                     <p class="text-xs font-semibold text-mint">
                         { notes_draft }
                     </p>

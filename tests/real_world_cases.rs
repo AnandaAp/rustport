@@ -1,4 +1,4 @@
-//! Real-world production scenario tests spanning React/TSX, Vue 3, SvelteKit,
+﻿//! Real-world production scenario tests spanning React/TSX, Vue 3, SvelteKit,
 //! Astro, hostile untrusted markup, and full-cycle `port` -> `resume` pipelines
 //! across Dioxus, Leptos, and Yew.
 
@@ -2259,6 +2259,13 @@ fn v031_beta03_medium_scale_release_studio_e2e() {
     use rustport::porter::read_port_status;
     use rustport::verify::verify_port_output;
 
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("examples")
         .join("ported-release-studio-app")
@@ -2269,7 +2276,8 @@ fn v031_beta03_medium_scale_release_studio_e2e() {
         source.display()
     );
 
-    let base = temp_dir("v031_beta03_release_studio");
+    let base_guard = TempDirGuard(temp_dir("v031_beta03_release_studio"));
+    let base = &base_guard.0;
 
     // 1. Web UI targets (Leptos + Yew): Vue 3 SFC semantic lowering + Tailwind v3 wiring.
     for target_id in ["leptos", "yew"] {
@@ -2307,6 +2315,17 @@ fn v031_beta03_medium_scale_release_studio_e2e() {
         let idx_rs = fs::read_to_string(conv_dir.join("index.rs")).unwrap();
         assert!(idx_rs.contains("bg-studio"), "{target_id}: custom Tailwind v3 class dropped");
         assert!(idx_rs.contains("assets/public/studio-icon.svg"), "{target_id}: asset rewrite missing");
+        if target_id == "leptos" {
+            assert!(
+                idx_rs.contains(r#"let (releases, set_releases) = signal(vec!["v0.3.1-beta03", "v0.3.1-beta02", "v0.3.0"]);"#),
+                "leptos: expected homogeneous Vue ref array lowered to vec![...]:\n{idx_rs}"
+            );
+            assert!(idx_rs.contains("<Show when=move || show_drafts.get()"), "{idx_rs}");
+            assert!(idx_rs.contains("each=move || releases.get()"), "{idx_rs}");
+            let id_rs = fs::read_to_string(conv_dir.join("id.rs")).unwrap();
+            assert!(id_rs.contains("<Show when=move || verified.get()"), "{id_rs}");
+            assert!(id_rs.contains("<Show when=move || freeze_window.get()>"), "{id_rs}");
+        }
         assert!(out.join("tailwind.config.js").is_file(), "{target_id}: tailwind.config.js missing");
         let idx_html = fs::read_to_string(out.join("index.html")).unwrap();
         assert!(idx_html.contains("assets/assets/css/main.css"), "{target_id}: main.css not wired");
@@ -2315,6 +2334,33 @@ fn v031_beta03_medium_scale_release_studio_e2e() {
         let verification = verify_port_output(&out, 50).unwrap();
         assert!(verification.passed, "{target_id}: verify failed");
     }
+
+    // Verify PORTING_MANIFEST.json & PORTING_STATE.json invariants on out_leptos.
+    let leptos_out = base.join("out_leptos");
+    let manifest_raw = fs::read_to_string(leptos_out.join("PORTING_MANIFEST.json")).unwrap();
+    let manifest_val = rustport::json::parse(&manifest_raw).unwrap();
+    assert_eq!(manifest_val.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+    assert_eq!(
+        manifest_val.get("tailwind_version"),
+        Some(&rustport::json::Value::String("v3".to_string()))
+    );
+    let stacks = manifest_val
+        .get("detected_stacks")
+        .and_then(|v| match v { rustport::json::Value::Array(a) => Some(a), _ => None })
+        .unwrap();
+    for expected in ["Electron (Desktop)", "Nuxt (Web)", "Vue (Web)", "Node.js Backend"] {
+        assert!(
+            stacks.contains(&rustport::json::Value::String(expected.to_string())),
+            "missing stack {expected} in {manifest_raw}"
+        );
+    }
+    let state_raw = fs::read_to_string(leptos_out.join("PORTING_STATE.json")).unwrap();
+    let state_val = rustport::json::parse(&state_raw).unwrap();
+    assert_eq!(state_val.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+    assert_eq!(
+        state_val.get("framework"),
+        Some(&rustport::json::Value::String("leptos".to_string()))
+    );
 
     // 2. Native GUI target (egui): Vue SFC + tailwind.config.js custom tokens (#4f46e5 -> 79, 70, 229).
     let egui_out = base.join("out_egui");
@@ -2334,6 +2380,12 @@ fn v031_beta03_medium_scale_release_studio_e2e() {
     )
     .unwrap();
     assert_eq!(egui_rep.converted_sfc_count, 5);
+    assert!(egui_rep.skipped_files.is_empty(), "egui: unexpected skipped files");
+    let egui_manifest_raw = fs::read_to_string(egui_out.join("PORTING_MANIFEST.json")).unwrap();
+    let egui_manifest = rustport::json::parse(&egui_manifest_raw).unwrap();
+    let loss_totals = egui_manifest.get("lowering_loss_totals").unwrap();
+    assert_eq!(loss_totals.get("inline_style"), Some(&rustport::json::Value::Number(0.0)));
+    assert_eq!(loss_totals.get("unmapped_token"), Some(&rustport::json::Value::Number(6.0)));
     let egui_index = fs::read_to_string(egui_out.join("src/converted/index.rs")).unwrap();
     assert_balanced_rust("release_studio/egui/index.rs", &egui_index);
     assert!(!egui_index.contains('\u{2}') && !egui_index.contains('\u{3}'));
@@ -2354,7 +2406,7 @@ fn v031_beta03_medium_scale_release_studio_e2e() {
     // 3. Backend target (Axum 0.8): Express routes across multiple files.
     let axum_out = base.join("out_axum");
     let axum_fw = frameworks::find("axum").unwrap();
-    run_port(
+    let axum_rep = run_port(
         &PortOptions {
             source: source.clone(),
             output: axum_out.clone(),
@@ -2368,6 +2420,8 @@ fn v031_beta03_medium_scale_release_studio_e2e() {
         axum_fw,
     )
     .unwrap();
+    assert!(axum_rep.skipped_files.is_empty(), "axum: unexpected skipped files");
+    assert_eq!(axum_rep.copied_assets_count, 3, "axum: expected 3 assets copied");
     let routes_rs = fs::read_to_string(axum_out.join("src/routes.rs")).unwrap();
     assert_balanced_rust("release_studio/axum/routes.rs", &routes_rs);
     assert!(routes_rs.contains("/api/channels/{name}/freeze"), "{routes_rs}");
@@ -2378,7 +2432,7 @@ fn v031_beta03_medium_scale_release_studio_e2e() {
     // 4. Desktop IPC target (Tauri v2): Electron ipcMain.handle + ipcRenderer.invoke merge.
     let tauri_out = base.join("out_tauri");
     let tauri_fw = frameworks::find("tauri").unwrap();
-    run_port(
+    let tauri_rep = run_port(
         &PortOptions {
             source: source.clone(),
             output: tauri_out.clone(),
@@ -2392,6 +2446,8 @@ fn v031_beta03_medium_scale_release_studio_e2e() {
         tauri_fw,
     )
     .unwrap();
+    assert!(tauri_rep.skipped_files.is_empty(), "tauri: unexpected skipped files");
+    assert_eq!(tauri_rep.copied_assets_count, 3, "tauri: expected 3 assets copied");
     let cmds_rs = fs::read_to_string(tauri_out.join("src/commands.rs")).unwrap();
     assert_balanced_rust("release_studio/tauri/commands.rs", &cmds_rs);
     for fn_name in [
@@ -2405,15 +2461,14 @@ fn v031_beta03_medium_scale_release_studio_e2e() {
     assert!(verify_port_output(&tauri_out, 50).unwrap().passed);
 
     // 5. MCP scan/status/verify on Release Studio Leptos output within 32 KiB cap.
-    let leptos_out = base.join("out_leptos");
     let st = read_port_status(&leptos_out, 20).unwrap();
     assert_eq!(st.converted_modules.len(), 5);
-    let src_escaped = source.to_string_lossy().replace('\\', "\\\\");
-    let out_escaped = leptos_out.to_string_lossy().replace('\\', "\\\\");
+    let src_json = rustport::json::escape(&source.to_string_lossy());
+    let out_json = rustport::json::escape(&leptos_out.to_string_lossy());
     let mcp_req = format!(
-        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"scan\",\"arguments\":{{\"source\":\"{src_escaped}\"}}}}}}\n\
-         {{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"status\",\"arguments\":{{\"output\":\"{out_escaped}\"}}}}}}\n\
-         {{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"verify\",\"arguments\":{{\"output\":\"{out_escaped}\"}}}}}}\n"
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"scan\",\"arguments\":{{\"source\":{src_json}}}}}}}\n\
+         {{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"status\",\"arguments\":{{\"output\":{out_json}}}}}}}\n\
+         {{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"verify\",\"arguments\":{{\"output\":{out_json}}}}}}}\n"
     );
     let mut child = Command::new(env!("CARGO_BIN_EXE_rustport"))
         .arg("mcp")
@@ -2424,7 +2479,12 @@ fn v031_beta03_medium_scale_release_studio_e2e() {
         .unwrap();
     child.stdin.as_mut().unwrap().write_all(mcp_req.as_bytes()).unwrap();
     let mcp_out = child.wait_with_output().unwrap();
-    assert_eq!(mcp_out.status.code(), Some(0));
+    assert_eq!(
+        mcp_out.status.code(),
+        Some(0),
+        "mcp exited non-zero; stderr:\n{}",
+        String::from_utf8_lossy(&mcp_out.stderr)
+    );
     let lines: Vec<String> = String::from_utf8(mcp_out.stdout)
         .unwrap()
         .lines()
@@ -2443,12 +2503,28 @@ fn v031_beta03_medium_scale_release_studio_e2e() {
             .unwrap();
         assert!(text.len() <= 32 * 1024);
         let sc = result.get("structuredContent").unwrap();
-        if idx == 1 {
+        if idx == 0 {
+            assert_eq!(sc.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+            assert_eq!(sc.get("total_files"), Some(&rustport::json::Value::Number(15.0)));
+            let scan_stacks = sc
+                .get("detected_stacks")
+                .and_then(|v| match v { rustport::json::Value::Array(a) => Some(a), _ => None })
+                .unwrap();
+            for expected in ["Electron (Desktop)", "Nuxt (Web)", "Vue (Web)", "Node.js Backend"] {
+                assert!(
+                    scan_stacks.contains(&rustport::json::Value::String(expected.to_string())),
+                    "scan missing stack {expected}: {line}"
+                );
+            }
+            let scan_sfcs = sc
+                .get("sfc_files")
+                .and_then(|v| match v { rustport::json::Value::Array(a) => Some(a), _ => None })
+                .unwrap();
+            assert_eq!(scan_sfcs.len(), 5, "scan expected 5 sfc_files: {line}");
+        } else if idx == 1 {
             assert_eq!(sc.get("framework"), Some(&rustport::json::Value::String("leptos".to_string())));
         } else if idx == 2 {
             assert_eq!(sc.get("passed"), Some(&rustport::json::Value::Bool(true)));
         }
     }
-
-    let _ = fs::remove_dir_all(&base);
 }

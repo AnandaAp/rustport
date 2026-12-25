@@ -26,7 +26,7 @@ pub fn Id() -> impl IntoView {
                 </div>
             </header>
             <section class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col gap-2">
-                <Show when=move || verified fallback=|| view! {
+                <Show when=move || verified.get() fallback=|| view! {
                         <span class="text-sm text-amberalert">
                             "Verification pending operator sign-off."
                         </span>
@@ -35,7 +35,7 @@ pub fn Id() -> impl IntoView {
                         "All bundle signatures verified."
                     </span>
                 </Show>
-                <Show when=move || freeze_window>
+                <Show when=move || freeze_window.get()>
                     <span class="text-xs text-slate-500">
                         "Production freeze active until 08:00 UTC."
                     </span>

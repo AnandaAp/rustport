@@ -1,6 +1,6 @@
 # Rustport Framework Examples
 
-Committed `source/` and `ported/` scaffolds covering all **8 supported Rust target frameworks** in `rustport`, plus two medium-scale multi-target real-world applications (`ported-ops-workbench-app/` and `ported-release-studio-app/`). Each single-framework directory includes a before/after preview image (`preview.png` for UI frameworks, `preview.svg` architecture diagrams for non-UI backend/IPC targets).
+Committed `source/` and `ported/` scaffolds covering all **8 supported Rust target frameworks** in `rustport`, plus two medium-scale multi-target real-world applications (`ported-ops-workbench-app/` and `ported-release-studio-app/`). Across the two medium-scale apps, React + Tailwind v4 covers Dioxus, egui, and iced, while Vue 3 + Tailwind v3 + Express + Electron covers Leptos, Yew, egui, Axum, and Tauri. Each single-framework directory includes a before/after preview image (`preview.png` for UI frameworks, `preview.svg` architecture diagrams for non-UI backend/IPC targets).
 
 | Framework | Example Directory | Source Input | Preview |
 | --- | --- | --- | --- |

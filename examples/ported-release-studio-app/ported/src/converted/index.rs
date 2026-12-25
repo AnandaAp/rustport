@@ -4,8 +4,7 @@ use leptos::prelude::*;
 pub fn Index() -> impl IntoView {
     let (active_channel, set_active_channel) = signal("beta");
     let (show_drafts, set_show_drafts) = signal(true);
-    // TODO port Vue ref initializer for releases: ["v0.3.1-beta03", "v0.3.1-beta02", "v0.3.0"]
-    let (releases, set_releases) = signal(());
+    let (releases, set_releases) = signal(vec!["v0.3.1-beta03", "v0.3.1-beta02", "v0.3.0"]);
     view! {
         // rustport-sfc: <script> skipped (162 chars) - port manually
         <main class="flex flex-col gap-6 p-6 bg-slate-50 dark:bg-slate-950 text-ink dark:text-slate-100">
@@ -55,7 +54,7 @@ pub fn Index() -> impl IntoView {
                 <h2 class="text-base font-semibold">
                     "Release Candidates"
                 </h2>
-                <Show when=move || show_drafts fallback=|| view! {
+                <Show when=move || show_drafts.get() fallback=|| view! {
                         <p class="text-xs text-slate-500">
                             "Draft builds hidden."
                         </p>
@@ -66,7 +65,7 @@ pub fn Index() -> impl IntoView {
                 </Show>
                 <ul class="flex flex-col gap-2">
                     <For
-                        each=move || releases.clone()
+                        each=move || releases.get()
                         key=|rel| rel.clone()
                         children=move |rel| view! {
                             <li class="rounded-lg bg-slate-100 dark:bg-slate-800 p-3 text-sm font-medium">

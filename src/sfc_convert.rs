@@ -409,6 +409,7 @@ fn emit_signal_prelude(
         Some("Vec::new()".to_string())
     } else {
         html_convert::rust_literal(init_trimmed)
+            .or_else(|| html_convert::rust_literal_array(init_trimmed))
             .or_else(|| html_convert::rust_member_expr(init_trimmed))
     };
     let init_expr = match simple_init {

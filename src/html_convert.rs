@@ -1,4 +1,4 @@
-//! Pure-Rust HTML -> Rust UI markup converter (Dioxus RSX, Leptos view!, Yew html!).
+﻿//! Pure-Rust HTML -> Rust UI markup converter (Dioxus RSX, Leptos view!, Yew html!).
 //!
 //! Also renders the semantic JSX nodes produced by `jsx_convert`
 //! (conditionals, list maps, event handlers, expression children) into
@@ -171,9 +171,10 @@ pub fn convert_nodes_with_props_and_prelude(
             )
         }
         HtmlTarget::LeptosView => {
+            let leptos_signals = extract_leptos_signals(prelude);
             let mut inner = String::new();
             for node in nodes {
-                render_xml_macro(node, 2, &mut inner, XmlTarget::Leptos);
+                render_xml_macro(node, 2, &mut inner, XmlTarget::Leptos, &leptos_signals);
             }
             if inner.is_empty() {
                 inner.push_str("        // empty HTML input\n");
@@ -199,7 +200,7 @@ pub fn convert_nodes_with_props_and_prelude(
         HtmlTarget::YewHtml => {
             let mut inner = String::new();
             for node in nodes {
-                render_xml_macro(node, 2, &mut inner, XmlTarget::Yew);
+                render_xml_macro(node, 2, &mut inner, XmlTarget::Yew, &[]);
             }
             if inner.is_empty() {
                 inner.push_str("        // empty HTML input\n");
@@ -867,6 +868,152 @@ pub(crate) fn rust_literal(expr: &str) -> Option<String> {
     None
 }
 
+/// Simple homogeneous JS array literal (`["a", "b"]`, `[1, 2]`, `[true, false]`)
+/// mapped to a Rust `vec![...]` expression. Returns `None` for empty arrays
+/// (handled separately as `Vec::new()`), nested/complex expressions, or mixed types.
+pub(crate) fn rust_literal_array(expr: &str) -> Option<String> {
+    let trimmed = expr.trim();
+    let inner = trimmed.strip_prefix('[')?.strip_suffix(']')?.trim();
+    if inner.is_empty() {
+        return None;
+    }
+    let mut raw_items: Vec<&str> = Vec::new();
+    let bytes = inner.as_bytes();
+    let mut start = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                return None;
+            }
+            if b == q {
+                quote = None;
+            }
+        } else {
+            match b {
+                b'\'' | b'"' => quote = Some(b),
+                b'[' | b']' | b'{' | b'}' | b'(' | b')' => return None,
+                b',' => {
+                    raw_items.push(inner[start..i].trim());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    if quote.is_some() {
+        return None;
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        raw_items.push(tail);
+    }
+    if raw_items.is_empty() || raw_items.iter().any(|s| s.is_empty()) {
+        return None;
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum LitKind {
+        Str,
+        Bool,
+        Int,
+        Float,
+    }
+    let mut kind: Option<LitKind> = None;
+    let mut rust_items = Vec::with_capacity(raw_items.len());
+    for item in raw_items {
+        let lit = rust_literal(item)?;
+        let item_kind = if lit.starts_with('"') {
+            LitKind::Str
+        } else if matches!(lit.as_str(), "true" | "false") {
+            LitKind::Bool
+        } else if lit.contains('.') || lit.contains('e') || lit.contains('E') {
+            LitKind::Float
+        } else {
+            LitKind::Int
+        };
+        if let Some(prev) = kind {
+            if prev != item_kind {
+                return None;
+            }
+        } else {
+            kind = Some(item_kind);
+        }
+        rust_items.push(lit);
+    }
+    Some(format!("vec![{}]", rust_items.join(", ")))
+}
+
+/// Extract Leptos read-signal identifiers declared in component prelude lines
+/// (`let (<name>, <setter>) = signal(...);`).
+fn extract_leptos_signals(prelude: &[String]) -> Vec<String> {
+    let mut signals = Vec::new();
+    for line in prelude {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("let (") {
+            if let Some((first, after)) = rest.split_once(',') {
+                if after.contains(") = signal(") {
+                    let ident = first.trim();
+                    if !ident.is_empty() && !signals.iter().any(|s| s == ident) {
+                        signals.push(ident.to_string());
+                    }
+                }
+            }
+        }
+    }
+    signals
+}
+
+fn rewrite_leptos_signal_atom(atom: &str, signals: &[String]) -> String {
+    let trimmed = atom.trim();
+    let (neg, core) = match trimmed.strip_prefix('!') {
+        Some(rest) => ("!", rest.trim()),
+        None => ("", trimmed),
+    };
+    if signals.iter().any(|s| s == core) {
+        return format!("{neg}{core}.get()");
+    }
+    if let Some((head, tail)) = core.split_once('.') {
+        if signals.iter().any(|s| s == head) {
+            return format!("{neg}{head}.get().{tail}");
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Rewrite a simple Rust condition expression so Leptos signal handles are read
+/// via `.get()` inside `<Show when=move || ...>`.
+fn apply_leptos_signal_reads(expr: &str, signals: &[String]) -> String {
+    if signals.is_empty() {
+        return expr.to_string();
+    }
+    for op in [" == ", " != ", " >= ", " <= ", " > ", " < "] {
+        if let Some(idx) = expr.find(op) {
+            let lhs = rewrite_leptos_signal_atom(&expr[..idx], signals);
+            let rhs = rewrite_leptos_signal_atom(&expr[idx + op.len()..], signals);
+            return format!("{lhs}{op}{rhs}");
+        }
+    }
+    rewrite_leptos_signal_atom(expr, signals)
+}
+
+/// Format the `<For each=move || ...>` expression for Leptos, reading signal
+/// handles with `.get()` while keeping plain props cloned.
+fn leptos_for_each_expr(coll: &str, signals: &[String]) -> String {
+    if signals.iter().any(|s| s == coll) {
+        return format!("{coll}.get()");
+    }
+    if let Some((head, tail)) = coll.split_once('.') {
+        if signals.iter().any(|s| s == head) {
+            return format!("{head}.get().{tail}.clone()");
+        }
+    }
+    format!("{coll}.clone()")
+}
+
 /// DOM event name for a JSX handler prop (`onClick` -> `click`), when the
 /// prop is a known DOM event. Custom props (`onToggleTheme`) return None.
 fn dom_event_name(attr: &str) -> Option<&'static str> {
@@ -1258,7 +1405,7 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
     }
 }
 
-fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTarget) {
+fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTarget, leptos_signals: &[String]) {
     let pad = "    ".repeat(indent);
     match node {
         Node::Text(t) => {
@@ -1281,7 +1428,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
         Node::Fragment(children) => {
             out.push_str(&format!("{pad}<>\n"));
             for ch in children {
-                render_xml_macro(ch, indent + 1, out, target);
+                render_xml_macro(ch, indent + 1, out, target, leptos_signals);
             }
             out.push_str(&format!("{pad}</>\n"));
         }
@@ -1313,19 +1460,20 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
             }
             match target {
                 XmlTarget::Leptos => {
+                    let leptos_cond = apply_leptos_signal_reads(&rust_cond, leptos_signals);
                     if else_.is_empty() {
-                        out.push_str(&format!("{pad}<Show when=move || {rust_cond}>\n"));
+                        out.push_str(&format!("{pad}<Show when=move || {leptos_cond}>\n"));
                     } else {
                         out.push_str(&format!(
-                            "{pad}<Show when=move || {rust_cond} fallback=|| view! {{\n"
+                            "{pad}<Show when=move || {leptos_cond} fallback=|| view! {{\n"
                         ));
                         for ch in else_ {
-                            render_xml_macro(ch, indent + 2, out, target);
+                            render_xml_macro(ch, indent + 2, out, target, leptos_signals);
                         }
                         out.push_str(&format!("{pad}    }}>\n"));
                     }
                     for ch in then {
-                        render_xml_macro(ch, indent + 1, out, target);
+                        render_xml_macro(ch, indent + 1, out, target, leptos_signals);
                     }
                     out.push_str(&format!("{pad}</Show>\n"));
                 }
@@ -1334,7 +1482,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                     out.push_str(&format!("{pad}    html! {{\n"));
                     out.push_str(&format!("{pad}        <>\n"));
                     for ch in then {
-                        render_xml_macro(ch, indent + 3, out, target);
+                        render_xml_macro(ch, indent + 3, out, target, leptos_signals);
                     }
                     out.push_str(&format!("{pad}        </>\n"));
                     out.push_str(&format!("{pad}    }}\n"));
@@ -1346,7 +1494,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                         out.push_str(&format!("{pad}    html! {{\n"));
                         out.push_str(&format!("{pad}        <>\n"));
                         for ch in else_ {
-                            render_xml_macro(ch, indent + 3, out, target);
+                            render_xml_macro(ch, indent + 3, out, target, leptos_signals);
                         }
                         out.push_str(&format!("{pad}        </>\n"));
                         out.push_str(&format!("{pad}    }}\n"));
@@ -1398,14 +1546,15 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                             format!("|{item_name}| {item_name}.clone()")
                         }
                     };
+                    let each_expr = leptos_for_each_expr(&coll, leptos_signals);
                     out.push_str(&format!("{pad}<For\n"));
-                    out.push_str(&format!("{pad}    each=move || {coll}.clone()\n"));
+                    out.push_str(&format!("{pad}    each=move || {each_expr}\n"));
                     out.push_str(&format!("{pad}    key={key_closure}\n"));
                     out.push_str(&format!(
                         "{pad}    children=move |{item_name}| view! {{\n"
                     ));
                     for ch in list_body_with_key(body, key, false) {
-                        render_xml_macro(&ch, indent + 2, out, target);
+                        render_xml_macro(&ch, indent + 2, out, target, leptos_signals);
                     }
                     out.push_str(&format!("{pad}    }}\n"));
                     out.push_str(&format!("{pad}/>\n"));
@@ -1420,7 +1569,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                     };
                     out.push_str(&format!("{pad}{{ for {iter_expr}\n"));
                     for ch in list_body_with_key(body, key, true) {
-                        render_xml_macro(&ch, indent + 1, out, target);
+                        render_xml_macro(&ch, indent + 1, out, target, leptos_signals);
                     }
                     out.push_str(&format!("{pad}}}) }}\n"));
                 }
@@ -1650,7 +1799,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
             } else {
                 out.push_str(&format!("{pad}<{tag_name}{attr_str}>\n"));
                 for ch in children {
-                    render_xml_macro(ch, indent + 1, out, target);
+                    render_xml_macro(ch, indent + 1, out, target, leptos_signals);
                 }
                 out.push_str(&format!("{pad}</{tag_name}>\n"));
             }
@@ -1988,5 +2137,71 @@ mod tests {
             dangerous_url_attr_scheme("srcset", "//evil.example/a.png 1x"),
             Some("protocol-relative:")
         );
+    }
+
+    #[test]
+    fn rust_literal_array_maps_homogeneous_literals_and_rejects_mixed_or_nested() {
+        assert_eq!(
+            rust_literal_array(r#"["v0.3.1-beta03", 'v0.3.0']"#),
+            Some(r#"vec!["v0.3.1-beta03", "v0.3.0"]"#.to_string())
+        );
+        assert_eq!(
+            rust_literal_array("[1, 2, 3,]"),
+            Some("vec![1, 2, 3]".to_string())
+        );
+        assert_eq!(
+            rust_literal_array("[true, false]"),
+            Some("vec![true, false]".to_string())
+        );
+        assert_eq!(rust_literal_array("[]"), None);
+        assert_eq!(rust_literal_array(r#"["a", 1]"#), None);
+        assert_eq!(rust_literal_array("[1, 2.5]"), None);
+        assert_eq!(rust_literal_array("[[1], [2]]"), None);
+        assert_eq!(rust_literal_array("[foo()]"), None);
+    }
+
+    #[test]
+    fn leptos_show_and_for_read_signals_with_get_while_props_stay_plain() {
+        let nodes = vec![
+            Node::Conditional {
+                cond: "showDrafts".to_string(),
+                then: vec![Node::Text("Visible".to_string())],
+                else_: vec![],
+            },
+            Node::Conditional {
+                cond: "isAdmin".to_string(),
+                then: vec![Node::Text("Admin".to_string())],
+                else_: vec![],
+            },
+            Node::List {
+                collection: "releases".to_string(),
+                item: "rel".to_string(),
+                index: None,
+                key: Some("rel".to_string()),
+                body: vec![Node::Expr("rel".to_string())],
+            },
+            Node::List {
+                collection: "propItems".to_string(),
+                item: "item".to_string(),
+                index: None,
+                key: Some("item".to_string()),
+                body: vec![Node::Expr("item".to_string())],
+            },
+        ];
+        let prelude = vec![
+            "let (show_drafts, set_show_drafts) = signal(true);".to_string(),
+            r#"let (releases, set_releases) = signal(vec!["a", "b"]);"#.to_string(),
+        ];
+        let out = convert_nodes_with_props_and_prelude(
+            &nodes,
+            HtmlTarget::LeptosView,
+            "Demo",
+            &[],
+            &prelude,
+        );
+        assert!(out.contains("<Show when=move || show_drafts.get()>"), "{out}");
+        assert!(out.contains("<Show when=move || is_admin>"), "{out}");
+        assert!(out.contains("each=move || releases.get()"), "{out}");
+        assert!(out.contains("each=move || prop_items.clone()"), "{out}");
     }
 }
