@@ -89,23 +89,40 @@ def main() -> int:
         if p.is_file() and re.search(r'(?<![A-Z])AGENT\.md', p.read_text(encoding="utf-8")):
             errors.append(f"stale AGENT.md reference in {rel} (use AGENTS.md)")
 
-    # 5. Enforce std::process::Command isolation strictly to src/update.rs (and zero shells)
+    # 5. Enforce std::process::Command isolation strictly to src/update.rs (allowlist + zero shells)
+    def strip_rust_comments(code: str) -> str:
+        code = re.sub(r'/\*.*?\*/', ' ', code, flags=re.DOTALL)
+        code = re.sub(r'//[^\n]*', ' ', code)
+        return code
+
     shell_call_re = re.compile(
-        r'Command::new\(\s*"(?:sh|bash|zsh|dash|fish|cmd|cmd\.exe|powershell|pwsh|/bin/sh|/bin/bash)"\s*\)'
+        r'Command\s*::\s*new(?:\s*::\s*<[^>]+>)?\s*\(\s*r?#*"[^"]*(?:^|[\\/])(?:sh|bash|zsh|dash|fish|csh|tcsh|ksh|ash|cmd|cmd\.exe|powershell|powershell\.exe|pwsh|pwsh\.exe|wscript|cscript|mshta)"#*',
+        re.IGNORECASE,
+    )
+    command_call_re = re.compile(r'Command\s*::\s*new(?:\s*::\s*<[^>]+>)?\s*\(([^)]*)\)', re.DOTALL)
+    allowed_update_commands = {'"curl"', '"cargo"', 'new_exe'}
+    disallowed_process_re = re.compile(
+        r'\bstd\s*::\s*process\s*::\s*(?:Command|Child|Stdio|Output)\b|\buse\s+std\s*::\s*process\s*(?:as\b|;|\{|::\s*\*)|\bCommand\s*::\s*new\b|\bprocess\s*::\s*Command\b'
     )
     for rs in rs_files:
         rel = rs.relative_to(ROOT).as_posix()
-        src_text = rs.read_text(encoding="utf-8")
+        cleaned = strip_rust_comments(rs.read_text(encoding="utf-8"))
         if rel != "src/update.rs":
-            if "process::Command" in src_text or "Command::new" in src_text:
+            if disallowed_process_re.search(cleaned):
                 errors.append(
                     f"subprocess violation in {rel}: std::process::Command is strictly isolated to src/update.rs"
                 )
         else:
-            if shell_call_re.search(src_text):
+            if shell_call_re.search(cleaned):
                 errors.append(
-                    "shell invocation violation in src/update.rs: never invoke sh/bash/cmd/powershell via Command::new"
+                    "shell invocation violation in src/update.rs: never invoke shells via Command::new"
                 )
+            for m in command_call_re.finditer(cleaned):
+                arg = m.group(1).strip()
+                if arg not in allowed_update_commands:
+                    errors.append(
+                        f"unapproved Command::new({arg}) in src/update.rs (allowed: {sorted(allowed_update_commands)})"
+                    )
 
     if errors:
         print("SYNC CHECK FAILED:")

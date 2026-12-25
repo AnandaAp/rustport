@@ -24,6 +24,8 @@ pub const RELEASES_PAGE_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/rele
 pub const MAX_RELEASE_JSON_BYTES: u64 = 1024 * 1024;
 /// Hard cap for live HTTPS release metadata fetched via `curl` (256 KiB).
 pub const MAX_LIVE_FETCH_BYTES: usize = 262_144;
+/// Hard cap for post-upgrade `rustport setup --refresh` output capture (64 KiB).
+pub const MAX_REFRESH_OUTPUT_BYTES: usize = 65_536;
 
 /// Derive the GitHub Releases API latest endpoint from `CARGO_PKG_REPOSITORY`.
 pub fn releases_api_url() -> String {
@@ -520,7 +522,7 @@ impl UpdateReport {
             "  - Download prebuilt binary + SHA256SUMS.txt from {}\n",
             self.release_url
         ));
-        out.push_str("  - Refresh local plugin files if installed\n");
+        out.push_str("  - Refresh local plugin files if installed (`rustport setup --refresh`)\n");
         out.push_str("  - Verify installed version with: rustport --version\n");
         out.push_str(
             "  (rustport is std-only and never spawns subprocesses automatically.)\n",
@@ -679,76 +681,6 @@ pub struct AutoUpgradeOutcome {
     pub backup_note: Option<String>,
 }
 
-/// Best-effort cleanup of a leftover Windows `rustport.exe.old` backup created
-/// during a previous self-upgrade (never follows symlinks).
-pub fn cleanup_stale_backup_exe() {
-    #[cfg(windows)]
-    {
-        if let Ok(exe) = env::current_exe() {
-            let backup = exe.with_file_name("rustport.exe.old");
-            if let Ok(meta) = fs::symlink_metadata(&backup) {
-                if !meta.file_type().is_symlink() && meta.is_file() {
-                    let _ = fs::remove_file(&backup);
-                }
-            }
-        }
-    }
-}
-
-/// Phase 1 (interactive TTY only): fetch the latest GitHub Release JSON using
-/// `curl` with hardcoded TLS 1.2+, HTTPS-only, timeout, and response size cap.
-/// Never invokes a shell and never touches MCP paths.
-pub fn fetch_latest_release_live() -> Result<(String, Option<String>), SafetyError> {
-    let url = releases_api_url();
-    if !url.starts_with("https://api.github.com/repos/") {
-        return Err(SafetyError::new(
-            "safety block: refusing live check against non-GitHub API URL",
-        ));
-    }
-    let mut child = Command::new("curl")
-        .args([
-            "--proto",
-            "=https",
-            "--tlsv1.2",
-            "-fsSL",
-            "--max-time",
-            "10",
-            "--max-filesize",
-            "262144",
-            &url,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| SafetyError::runtime(format!("could not run curl for live check: {e}")))?;
-
-    let mut stdout_bytes = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        stdout
-            .take(MAX_LIVE_FETCH_BYTES as u64 + 1)
-            .read_to_end(&mut stdout_bytes)
-            .map_err(|e| SafetyError::runtime(format!("failed to read curl output: {e}")))?;
-    }
-    let status = child
-        .wait()
-        .map_err(|e| SafetyError::runtime(format!("failed waiting for curl: {e}")))?;
-
-    if !status.success() {
-        return Err(SafetyError::runtime(format!(
-            "curl exited with status {status} while checking latest release"
-        )));
-    }
-    if stdout_bytes.len() > MAX_LIVE_FETCH_BYTES {
-        return Err(SafetyError::new(
-            "safety block: live release metadata exceeded 256 KiB limit",
-        ));
-    }
-    let body = String::from_utf8(stdout_bytes)
-        .map_err(|_| SafetyError::new("safety block: live release metadata is not valid UTF-8"))?;
-    extract_latest_from_release_json(&body)
-}
-
 #[cfg(windows)]
 fn is_windows_reparse_point_meta(meta: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
@@ -761,18 +693,143 @@ fn is_windows_reparse_point_meta(_meta: &fs::Metadata) -> bool {
     false
 }
 
+fn is_plain_regular_file(meta: &fs::Metadata) -> bool {
+    !meta.file_type().is_symlink() && !is_windows_reparse_point_meta(meta) && meta.is_file()
+}
+
+/// Resolve the expected Cargo bin directory (`$CARGO_HOME/bin` or `~/.cargo/bin`).
+pub fn resolve_cargo_bin_dir() -> Option<PathBuf> {
+    if let Some(cargo_home) = env::var_os("CARGO_HOME") {
+        let p = PathBuf::from(cargo_home);
+        if p.is_absolute() {
+            return Some(p.join("bin"));
+        }
+    }
+    let home = env::var_os("HOME")
+        .or_else(|| if cfg!(windows) { env::var_os("USERPROFILE") } else { None })
+        .map(PathBuf::from)?;
+    if home.is_absolute() {
+        Some(home.join(".cargo").join("bin"))
+    } else {
+        None
+    }
+}
+
+/// Return `true` only when `exe_path` resides directly inside `cargo_bin_dir`
+/// (case-insensitive on Windows). Prevents auto-upgrade from renaming or
+/// shadowing non-Cargo installs (Scoop, winget, Homebrew, manual `/usr/local/bin`).
+pub fn is_cargo_managed_exe(exe_path: &Path, cargo_bin_dir: &Path) -> bool {
+    let Some(parent) = exe_path.parent() else {
+        return false;
+    };
+    let a = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let b = fs::canonicalize(cargo_bin_dir).unwrap_or_else(|_| cargo_bin_dir.to_path_buf());
+    if cfg!(windows) {
+        a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+    } else {
+        a == b
+    }
+}
+
+/// Best-effort cleanup of a leftover Windows `rustport.exe.old` backup created
+/// during a previous self-upgrade (never follows symlinks or reparse points).
+pub fn cleanup_stale_backup_exe() {
+    #[cfg(windows)]
+    {
+        if let Ok(exe) = env::current_exe() {
+            let backup = exe.with_file_name("rustport.exe.old");
+            if let Ok(meta) = fs::symlink_metadata(&backup) {
+                if is_plain_regular_file(&meta) {
+                    let _ = fs::remove_file(&backup);
+                }
+            }
+        }
+    }
+}
+
+/// Phase 1 (interactive TTY only): fetch the latest GitHub Release JSON using
+/// `curl` with hardcoded `-q` (ignore `.curlrc`), TLS 1.2+, HTTPS-only
+/// (including redirects), timeout, and response size cap.
+/// Never invokes a shell and never touches MCP paths.
+pub fn fetch_latest_release_live() -> Result<(String, Option<String>), SafetyError> {
+    let url = releases_api_url();
+    if !url.starts_with("https://api.github.com/repos/") {
+        return Err(SafetyError::new(
+            "safety block: refusing live check against non-GitHub API URL",
+        ));
+    }
+    let mut child = Command::new("curl")
+        .args([
+            "-q",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--tlsv1.2",
+            "-fsSL",
+            "--max-time",
+            "10",
+            "--max-filesize",
+            "262144",
+            "--",
+            &url,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| SafetyError::runtime(format!("could not run curl for live check: {e}")))?;
+
+    let mut stdout_bytes = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        if let Err(e) = stdout
+            .take(MAX_LIVE_FETCH_BYTES as u64 + 1)
+            .read_to_end(&mut stdout_bytes)
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SafetyError::runtime(format!(
+                "failed to read curl output: {e}"
+            )));
+        }
+    }
+    if stdout_bytes.len() > MAX_LIVE_FETCH_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(SafetyError::new(
+            "safety block: live release metadata exceeded 256 KiB limit",
+        ));
+    }
+    let status = child
+        .wait()
+        .map_err(|e| SafetyError::runtime(format!("failed waiting for curl: {e}")))?;
+
+    if !status.success() {
+        return Err(SafetyError::runtime(format!(
+            "curl exited with status {status} while checking latest release"
+        )));
+    }
+    let body = String::from_utf8(stdout_bytes)
+        .map_err(|_| SafetyError::new("safety block: live release metadata is not valid UTF-8"))?;
+    extract_latest_from_release_json(&body)
+}
+
 /// Phase 2 (interactive TTY after explicit `[y/N]` confirmation):
 /// 1. Strictly validates `target_version` as SemVer 2.0.0.
-/// 2. On Windows, renames the running executable to `rustport.exe.old` before
-///    installing (rolling back automatically if `cargo install` fails).
-/// 3. Runs `cargo install rustport --version <semver> --locked --force` without
+/// 2. Verifies the running binary is a Cargo-managed install under Cargo's bin
+///    directory so non-Cargo installs (Scoop/winget/Homebrew/manual) are never
+///    renamed or shadowed.
+/// 3. On Windows, renames the running executable to `rustport.exe.old` before
+///    installing (rolling back automatically if `cargo install` fails, and
+///    surfacing any rollback error explicitly).
+/// 4. Runs `cargo install rustport --version <semver> --locked --force` without
 ///    any shell wrapper.
-/// 4. Automatically invokes `<new_rustport> setup --refresh` so already-installed
-///    agent plugins (`SKILL.md`) and standalone MCP snippets stay in sync.
+/// 5. Automatically invokes `<new_rustport> setup --refresh` (bounded output,
+///    zero bare-PATH fallback) so already-installed agent plugins (`SKILL.md`)
+///    and standalone MCP snippets stay in sync.
 pub fn execute_safe_auto_upgrade(target_version: &str) -> Result<AutoUpgradeOutcome, SafetyError> {
     let ver = SemVer::parse(target_version)?;
     let ver_str = ver.as_str().to_string();
-    // Defense-in-depth: SemVer::parse already forbids leading '-' or whitespace.
     if ver_str.starts_with('-') || ver_str.is_empty() {
         return Err(SafetyError::new(
             "safety block: invalid target version for cargo install",
@@ -781,31 +838,39 @@ pub fn execute_safe_auto_upgrade(target_version: &str) -> Result<AutoUpgradeOutc
 
     cleanup_stale_backup_exe();
 
-    let current_exe = env::current_exe().ok();
+    let current_exe = env::current_exe().map_err(|e| {
+        SafetyError::runtime(format!(
+            "cannot determine current executable path ({e}); upgrade manually via `cargo install rustport --version {ver_str} --locked --force` or {RELEASES_PAGE_URL}"
+        ))
+    })?;
+    let cargo_bin = resolve_cargo_bin_dir().ok_or_else(|| {
+        SafetyError::runtime(format!(
+            "cannot resolve Cargo bin directory; upgrade manually via `cargo install rustport --version {ver_str} --locked --force` or {RELEASES_PAGE_URL}"
+        ))
+    })?;
+    if !is_cargo_managed_exe(&current_exe, &cargo_bin) {
+        return Err(SafetyError::runtime(format!(
+            "current binary '{}' is not a Cargo-managed install (expected under '{}'); upgrade manually from {RELEASES_PAGE_URL} and then run `rustport setup --refresh`",
+            current_exe.display(),
+            cargo_bin.display()
+        )));
+    }
+
     #[allow(unused_mut)]
     let mut renamed_backup: Option<(PathBuf, PathBuf)> = None;
 
     #[cfg(windows)]
-    if let Some(ref exe) = current_exe {
-        if let Ok(meta) = fs::symlink_metadata(exe) {
-            if !meta.file_type().is_symlink()
-                && !is_windows_reparse_point_meta(&meta)
-                && meta.is_file()
-            {
-                let backup = exe.with_file_name("rustport.exe.old");
+    {
+        if let Ok(meta) = fs::symlink_metadata(&current_exe) {
+            if is_plain_regular_file(&meta) {
+                let backup = current_exe.with_file_name("rustport.exe.old");
                 let backup_safe = match fs::symlink_metadata(&backup) {
                     Err(e) if e.kind() == io::ErrorKind::NotFound => true,
-                    Ok(bmeta)
-                        if !bmeta.file_type().is_symlink()
-                            && !is_windows_reparse_point_meta(&bmeta)
-                            && bmeta.is_file() =>
-                    {
-                        fs::remove_file(&backup).is_ok()
-                    }
+                    Ok(bmeta) if is_plain_regular_file(&bmeta) => fs::remove_file(&backup).is_ok(),
                     _ => false,
                 };
-                if backup_safe && fs::rename(exe, &backup).is_ok() {
-                    renamed_backup = Some((exe.clone(), backup));
+                if backup_safe && fs::rename(&current_exe, &backup).is_ok() {
+                    renamed_backup = Some((current_exe.clone(), backup));
                 }
             }
         }
@@ -825,46 +890,90 @@ pub fn execute_safe_auto_upgrade(target_version: &str) -> Result<AutoUpgradeOutc
 
     let succeeded = matches!(&install_status, Ok(s) if s.success());
     if !succeeded {
+        let mut rollback_note = "original binary preserved".to_string();
         if let Some((ref orig, ref backup)) = renamed_backup {
-            let _ = fs::rename(backup, orig);
+            if let Err(re) = fs::rename(backup, orig) {
+                rollback_note = format!(
+                    "WARNING: rollback failed ({re}); manually rename '{}' back to '{}'",
+                    backup.display(),
+                    orig.display()
+                );
+            }
         }
         return match install_status {
             Ok(status) => Err(SafetyError::runtime(format!(
-                "cargo install exited with status {status}; original binary preserved"
+                "cargo install exited with status {status}; {rollback_note}"
             ))),
             Err(e) => Err(SafetyError::runtime(format!(
-                "failed to run cargo install ({e}); install manually via `cargo install rustport --version {ver_str} --locked --force` or GitHub Releases"
+                "failed to run cargo install ({e}); {rollback_note}. Install manually via `cargo install rustport --version {ver_str} --locked --force` or {RELEASES_PAGE_URL}"
             ))),
         };
     }
 
-    // Invoke the NEWLY installed binary so `setup --refresh` writes the new
-    // release's embedded SKILL.md and MCP snippet templates.
-    let new_exe = current_exe
-        .filter(|p| fs::symlink_metadata(p).map(|m| m.is_file() && !m.file_type().is_symlink()).unwrap_or(false))
-        .unwrap_or_else(|| PathBuf::from("rustport"));
+    // Invoke the NEWLY installed binary directly by its verified absolute path
+    // (never falling back to bare `"rustport"` on PATH) with bounded stdout.
+    let new_exe_valid = fs::symlink_metadata(&current_exe)
+        .map(|m| is_plain_regular_file(&m))
+        .unwrap_or(false);
 
-    let (refresh_ran, refresh_succeeded, refresh_output) = match Command::new(&new_exe)
-        .args(["setup", "--refresh"])
-        .stdin(Stdio::null())
-        .output()
-    {
-        Ok(out) => {
-            let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
-            let err_str = String::from_utf8_lossy(&out.stderr);
-            if !err_str.trim().is_empty() {
-                if !combined.is_empty() && !combined.ends_with('\n') {
-                    combined.push('\n');
+    let (refresh_ran, refresh_succeeded, refresh_output) = if !new_exe_valid {
+        (
+            false,
+            false,
+            format!(
+                "newly installed binary not found as a plain file at '{}'; run `rustport setup --refresh` manually",
+                current_exe.display()
+            ),
+        )
+    } else {
+        let new_exe = &current_exe;
+        match Command::new(new_exe)
+            .args(["setup", "--refresh"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(mut child) => {
+                let mut out_bytes = Vec::new();
+                let read_ok = if let Some(stdout) = child.stdout.take() {
+                    stdout
+                        .take(MAX_REFRESH_OUTPUT_BYTES as u64 + 1)
+                        .read_to_end(&mut out_bytes)
+                        .is_ok()
+                } else {
+                    true
+                };
+                if !read_ok || out_bytes.len() > MAX_REFRESH_OUTPUT_BYTES {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    (
+                        true,
+                        false,
+                        "post-upgrade `rustport setup --refresh` output exceeded 64 KiB cap"
+                            .to_string(),
+                    )
+                } else {
+                    match child.wait() {
+                        Ok(status) => (
+                            true,
+                            status.success(),
+                            String::from_utf8_lossy(&out_bytes).into_owned(),
+                        ),
+                        Err(e) => (
+                            true,
+                            false,
+                            format!("failed waiting for `rustport setup --refresh`: {e}"),
+                        ),
+                    }
                 }
-                combined.push_str(&err_str);
             }
-            (true, out.status.success(), combined)
+            Err(e) => (
+                false,
+                false,
+                format!("failed to invoke newly installed `rustport setup --refresh`: {e}"),
+            ),
         }
-        Err(e) => (
-            false,
-            false,
-            format!("failed to invoke newly installed `rustport setup --refresh`: {e}"),
-        ),
     };
 
     let backup_note = renamed_backup.as_ref().map(|(_, b)| {
@@ -1097,6 +1206,24 @@ mod tests {
             let err = execute_safe_auto_upgrade(bad).unwrap_err();
             assert_eq!(err.kind, crate::safety::ErrorKind::Safety, "bad={bad}: {err}");
         }
+    }
+
+
+    #[test]
+    fn is_cargo_managed_exe_distinguishes_cargo_bin_from_other_installs() {
+        let cargo_bin = PathBuf::from(if cfg!(windows) {
+            r"C:\Users\dev\.cargo\bin"
+        } else {
+            "/home/dev/.cargo/bin"
+        });
+        let inside = cargo_bin.join(if cfg!(windows) { "rustport.exe" } else { "rustport" });
+        let outside = PathBuf::from(if cfg!(windows) {
+            r"C:\Tools\rustport.exe"
+        } else {
+            "/usr/local/bin/rustport"
+        });
+        assert!(is_cargo_managed_exe(&inside, &cargo_bin));
+        assert!(!is_cargo_managed_exe(&outside, &cargo_bin));
     }
 
 }

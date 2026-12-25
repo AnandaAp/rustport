@@ -646,6 +646,7 @@ fn cmd_update(args: &[String]) -> ExitCode {
         return usage_err("cannot combine --latest and --release-json");
     }
 
+    let mut live_checked = false;
     let report_res = if let Some(ref src) = release_json {
         let raw_json = if src == "-" {
             if io::stdin().is_terminal() {
@@ -693,7 +694,10 @@ fn cmd_update(args: &[String]) -> ExitCode {
         update::cleanup_stale_backup_exe();
         eprintln!("Checking latest rustport release from GitHub...");
         match update::fetch_latest_release_live() {
-            Ok((ver, url)) => update::build_update_report(Some(&ver), url),
+            Ok((ver, url)) => {
+                live_checked = true;
+                update::build_update_report(Some(&ver), url)
+            }
             Err(e) => {
                 eprintln!(
                     "note: live release check unavailable ({}); showing offline update info.",
@@ -733,40 +737,40 @@ fn cmd_update(args: &[String]) -> ExitCode {
                 let latest_ver = report.latest_version.as_deref().unwrap_or("latest");
                 return match update::prompt_confirm_update(&report.current_version, latest_ver) {
                     Ok(true) => {
+                        if !live_checked {
+                            return write_stdout(&ui::highlight_human_output(
+                                &report.format_upgrade_instructions(),
+                                ui::Style::stdout(),
+                            ));
+                        }
                         eprintln!(
                             "Upgrading rustport to v{latest_ver} via `cargo install --locked --force`..."
                         );
                         match update::execute_safe_auto_upgrade(latest_ver) {
                             Ok(outcome) => {
-                                let mut out = format!(
-                                    "rustport upgraded to v{}.
-",
-                                    outcome.upgraded_to
-                                );
+                                let mut out = format!("rustport upgraded to v{}.\n", outcome.upgraded_to);
                                 if let Some(note) = outcome.backup_note {
-                                    out.push_str(&format!("  note: {note}
-"));
+                                    out.push_str(&format!("  note: {note}\n"));
                                 }
                                 if outcome.refresh_succeeded {
-                                    out.push_str("
-Automatic post-upgrade refresh (`rustport setup --refresh`):
-");
+                                    out.push_str("\nAutomatic post-upgrade refresh (`rustport setup --refresh`):\n");
                                     out.push_str(&outcome.refresh_output);
                                 } else {
-                                    out.push_str(
-                                        "
-warning: binary upgraded, but automatic `rustport setup --refresh` did not succeed.
-",
-                                    );
+                                    let reason = if outcome.refresh_ran {
+                                        "exited with an error"
+                                    } else {
+                                        "could not be invoked"
+                                    };
+                                    out.push_str(&format!(
+                                        "\nwarning: binary upgraded, but automatic `rustport setup --refresh` {reason}.\n"
+                                    ));
                                     if !outcome.refresh_output.trim().is_empty() {
                                         out.push_str(&format!(
-                                            "  details: {}
-",
+                                            "  details: {}\n",
                                             outcome.refresh_output.trim()
                                         ));
                                     }
-                                    out.push_str("  Run `rustport setup --refresh` manually to sync installed agent plugins and MCP snippets.
-");
+                                    out.push_str("  Run `rustport setup --refresh` manually to sync installed agent plugins and MCP snippets.\n");
                                 }
                                 write_stdout(&ui::highlight_human_output(&out, ui::Style::stdout()))
                             }
@@ -774,8 +778,7 @@ warning: binary upgraded, but automatic `rustport setup --refresh` did not succe
                         }
                     }
                     Ok(false) => write_stdout(&format!(
-                        "Update skipped (staying on v{}).
-",
+                        "Update skipped (staying on v{}).\n",
                         report.current_version
                     )),
                     Err(e) => handle_err(&e),
@@ -1030,9 +1033,9 @@ fn cmd_setup(args: &[String]) -> ExitCode {
     }
 
     if refresh {
-        if list_only || opt_copy || opt_symlink || all_agents || !agent_specs.is_empty() {
+        if opt_copy || opt_symlink || all_agents || !agent_specs.is_empty() || force {
             return usage_err(
-                "--refresh scans already-installed plugins/MCP snippets and cannot be combined with --list, --copy, --symlink, --all, or --agent",
+                "--refresh scans already-installed plugins/MCP snippets and cannot be combined with --list, --copy, --symlink, --all, --agent, or --force",
             );
         }
         if components.is_empty() {

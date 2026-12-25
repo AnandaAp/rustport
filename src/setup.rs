@@ -1511,6 +1511,7 @@ fn inspect_existing_skill_file(
     agent: &'static str,
     label: &'static str,
 ) -> Result<Option<RefreshCandidate>, SafetyError> {
+    validate_config_dir_no_symlink(skill_dir)?;
     let skill_dest = skill_dir.join("SKILL.md");
     match fs::symlink_metadata(&skill_dest) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -1518,7 +1519,6 @@ fn inspect_existing_skill_file(
             "failed to inspect installed skill '{label}': {e}"
         ))),
         Ok(_) => {
-            validate_config_dir_no_symlink(skill_dir)?;
             let existing = read_existing_file_bounded(&skill_dest, label)?;
             let needs_update = existing != SKILL_MD_CONTENT.as_bytes();
             Ok(Some(RefreshCandidate::File {
@@ -1759,48 +1759,51 @@ pub fn run_setup_refresh_in_scope(
 }
 
 /// Refresh already-installed plugins (`SKILL.md`) and standalone MCP snippets
-/// across the requested `scopes` (deduplicating when project root == home).
+/// across the requested `scopes`, deduplicating by exact normalized destination
+/// path so global-only locations (e.g. Antigravity & OpenCode) are still
+/// refreshed even when `cwd == HOME`.
 pub fn run_setup_refresh(
     scopes: &[SetupScope],
     components: SetupComponents,
     dry_run: bool,
 ) -> Result<SetupRefreshReport, SafetyError> {
     let mut seen_scopes: Vec<&'static str> = Vec::new();
-    let mut seen_roots: Vec<PathBuf> = Vec::new();
-    let mut seen_cfgs: Vec<PathBuf> = Vec::new();
+    let mut seen_paths: Vec<String> = Vec::new();
     let mut all_items: Vec<SetupRefreshItem> = Vec::new();
 
     for &scope in scopes {
         let root = resolve_scope_root(scope);
         let cfg = resolve_snippet_dir(scope);
-        let dup_root = root.as_ref().is_some_and(|r| seen_roots.contains(r));
-        let dup_cfg = cfg.as_ref().is_some_and(|c| seen_cfgs.contains(c));
-        let eff_components = SetupComponents {
-            plugin: components.plugin && !dup_root,
-            mcp: components.mcp && !dup_cfg,
-        };
-        if eff_components.is_empty() {
+        if root.is_none() && cfg.is_none() {
             continue;
         }
-        seen_scopes.push(scope.as_str());
-        if let Some(r) = root.clone() {
-            if !seen_roots.contains(&r) {
-                seen_roots.push(r);
-            }
-        }
-        if let Some(c) = cfg.clone() {
-            if !seen_cfgs.contains(&c) {
-                seen_cfgs.push(c);
-            }
+        if !seen_scopes.contains(&scope.as_str()) {
+            seen_scopes.push(scope.as_str());
         }
         let items = run_setup_refresh_in_scope(
             scope,
-            eff_components,
+            components,
             dry_run,
             cfg.as_deref(),
             root.as_deref(),
         )?;
-        all_items.extend(items);
+        for item in items {
+            let dedup_key = if cfg!(windows) {
+                item.path.to_ascii_lowercase()
+            } else {
+                item.path.clone()
+            };
+            if !seen_paths.contains(&dedup_key) {
+                seen_paths.push(dedup_key);
+                all_items.push(item);
+            }
+        }
+    }
+
+    if seen_scopes.is_empty() {
+        return Err(SafetyError::runtime(
+            "could not resolve any safe scope root or config directory for --refresh",
+        ));
     }
 
     let updated_count = all_items
@@ -2402,6 +2405,49 @@ mod tests {
         )
         .unwrap();
         assert!(second.iter().all(|i| i.action == "up_to_date"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+
+    #[test]
+    fn setup_refresh_global_antigravity_and_opencode_and_report_rendering() {
+        let base = env::temp_dir().join(format!(
+            "rustport_setup_refresh_global_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let ag_global = base.join(".gemini").join("antigravity").join("global_skills").join("rustport");
+        let oc_global = base.join(".config").join("opencode").join("skills").join("rustport");
+        fs::create_dir_all(&ag_global).unwrap();
+        fs::create_dir_all(&oc_global).unwrap();
+        fs::write(ag_global.join("SKILL.md"), "# old global ag\n").unwrap();
+        fs::write(oc_global.join("SKILL.md"), "# old global oc\n").unwrap();
+
+        let items = run_setup_refresh_in_scope(
+            SetupScope::Global,
+            SetupComponents { mcp: false, plugin: true },
+            false,
+            Some(&base.join(".config").join("rustport")),
+            Some(&base),
+        )
+        .unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|i| i.action == "updated"));
+        assert_eq!(fs::read_to_string(ag_global.join("SKILL.md")).unwrap(), SKILL_MD_CONTENT);
+        assert_eq!(fs::read_to_string(oc_global.join("SKILL.md")).unwrap(), SKILL_MD_CONTENT);
+
+        let report = SetupRefreshReport {
+            scopes: vec!["global"],
+            dry_run: false,
+            mcp: false,
+            plugin: true,
+            updated_count: 2,
+            up_to_date_count: 0,
+            items,
+        };
+        assert!(report.to_human().contains("2 updated, 0 up_to_date"));
+        assert!(report.to_json().contains("\"mode\": \"refresh\""));
 
         let _ = fs::remove_dir_all(&base);
     }
