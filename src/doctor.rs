@@ -103,7 +103,14 @@ fn doctor_base() -> Option<PathBuf> {
                 nanos
             );
             let dir = base.join(&leaf);
-            match fs::create_dir(&dir) {
+            #[cfg(unix)]
+            let create_res = {
+                use std::os::unix::fs::DirBuilderExt;
+                fs::DirBuilder::new().mode(0o700).create(&dir)
+            };
+            #[cfg(not(unix))]
+            let create_res = fs::create_dir(&dir);
+            match create_res {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(_) => break,

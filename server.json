@@ -3,7 +3,7 @@
   "name": "io.github.AnandaAp/rustport",
   "title": "rustport",
   "description": "Scan React/Vue/Svelte/Angular/Node/Python/Go/C/C++/C# apps, convert UI, port to 8 Rust frameworks.",
-  "version": "0.2.5",
+  "version": "0.3.0",
   "repository": {
     "url": "https://github.com/AnandaAp/rustport",
     "source": "github"
@@ -13,7 +13,7 @@
       "registryType": "cargo",
       "registryBaseUrl": "https://crates.io",
       "identifier": "rustport",
-      "version": "0.2.5",
+      "version": "0.3.0",
       "transport": {
         "type": "stdio"
       },

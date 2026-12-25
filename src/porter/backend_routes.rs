@@ -546,7 +546,7 @@ pub(crate) fn strip_c_comments_line(
             continue;
         }
         if *in_backtick {
-            let ch = line[i..].chars().next().unwrap();
+            let Some(ch) = line.get(i..).and_then(|s| s.chars().next()) else { break; };
             if escaped {
                 escaped = false;
             } else if ch == '\\' && backtick_escapes {
@@ -569,7 +569,7 @@ pub(crate) fn strip_c_comments_line(
             continue;
         }
         if let Some(q) = in_quote {
-            let ch = line[i..].chars().next().unwrap();
+            let Some(ch) = line.get(i..).and_then(|s| s.chars().next()) else { break; };
             if escaped {
                 out.push(ch);
                 escaped = false;
@@ -613,7 +613,7 @@ pub(crate) fn strip_c_comments_line(
                 continue;
             }
         }
-        let ch = line[i..].chars().next().unwrap();
+        let Some(ch) = line.get(i..).and_then(|s| s.chars().next()) else { break; };
         if backtick_escapes && !tpl_expr_stack.is_empty() {
             if ch == '{' {
                 if let Some(top) = tpl_expr_stack.last_mut() {

@@ -305,3 +305,22 @@ coverage with version finalized to `0.2.5` across `Cargo.toml`, `Cargo.lock`,
 - **Crate packaging (`cargo publish --dry-run --locked`):** passed (**102 files, 1.2 MiB (276.3 KiB compressed)**; verified `src/setup.rs` and `skills/rustport/SKILL.md` packaged cleanly).
 - **Pre-Release Pipeline Verification (`v0.2.5-rc.2` & `v0.2.5-rc.3`):** GitHub Actions Release runs `51706207093` (`v0.2.5-rc.2`) and `51709653343` (`v0.2.5-rc.3`) -> **100% success** (CI Gate 4/4, 7-platform binaries, crates.io publish, MCP registry OIDC publish, 15/15 assets); branch CI `51710440364` (`227fac7`) -> **success**.
 - **Security & hygiene invariants (`src_rs_files=28`):** **0** UTF-8 BOMs (`bom_hits=[]`), **0** `unsafe` blocks/items (only string literals/assertions and the safety keyword list), **0** `std::process::Command` in `src/` (`command_hits=[]`), and `Cargo.lock` contains only `['rustport']`.
+
+
+## v0.3.0 Verification Summary
+
+Cumulative verification across all four `v0.3.0` pillars (`setup --refresh`, safe interactive `update`, `verify` CLI + MCP, and native GUI layout/widget hints for `egui`/`iced`/`slint`), parallel `@egm` Goldfish security, code, and documentation-drift audits, and `v030_beta01_e2e_regression_and_adversarial_suite` on `release/v0.3.0`:
+
+- **Test totals (`cargo test --locked`):** **243 passed, 0 failed** (**191** lib + **1** bin + **51** integration/E2E)
+  - `src/lib.rs` unit tests: **191 passed** (includes **10** seeded-LCG fuzz suites adding `mutated_gui_hints_never_panics_seeded_lcg`, `src/verify.rs` drift/orphan/symlink/placeholder checks, `src/porter/gui_hints.rs` HTML/JSX/SFC/Qt/Tkinter/Tcl-Tk extractors & adversarial symlink/byte-budget/escape tests, `src/setup.rs` `--refresh` & terminal-escape neutralization tests, and `src/update.rs` safe auto-upgrade/rollback tests)
+  - `src/main.rs` unit tests: **1 passed**
+  - `tests/cli_instrumentation.rs`: **27 passed** (adds `setup --refresh --json`, `verify --json`/`--strict` schema snapshots, and native GUI `src/ui_hints.rs` CLI checks)
+  - `tests/fixture_corpus.rs`: **6 passed**
+  - `tests/porting_matrix.rs`: **4 passed**
+  - `tests/real_world_cases.rs`: **14 passed** (adds `v030_beta01_e2e_regression_and_adversarial_suite`)
+- **Lint & MSRV (`1.70`):** `cargo clippy --all-targets --locked -- -D warnings` -> **0 warnings, 0 errors**.
+- **Rustdoc:** `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked` -> **0 warnings**.
+- **Crate packaging (`cargo publish --dry-run --locked`):** passed (**104 files, 1.4 MiB (312.5 KiB compressed)**).
+- **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (`version=0.3.0, 12 manifests, 30 modules, 8 frameworks`, including `server.json` parity and Rust state-machine lexer Check #5).
+- **Pre-Release Pipeline Verification (`v0.3.0-rc.1` & `v0.3.0-rc.2`):** GitHub Actions Release runs `51749449674` (`v0.3.0-rc.1`) and `51753931978` (`v0.3.0-rc.2`) -> **100% SUCCESS** (CI Gate 4/4, 7-platform binaries, crates.io publish, MCP registry OIDC publish, 15/15 assets each); Alpha/Beta/RC branch CI runs `51728668590`, `51734619058`, `51738020864`, `51744586265`, `51747304370`, `51748785454`, `51753273230` -> **100% GREEN**.
+- **Security & hygiene invariants (`src_rs_files=30`):** **0** `unsafe` blocks, **0** external crates in `Cargo.lock`, and `std::process::Command` strictly isolated to `src/update.rs` (allowlisted binaries only, zero shell invocations).

@@ -14,5 +14,5 @@ Check if a newer release of `rustport` is available using this read-only, prompt
    - The verified `release_url` and the exact `upgrade_commands`.
 4. **Explicit Confirmation Gate**:
    - If `update_available` is `true`, **explicitly ask the user to confirm whether they want to update now (Yes / No)** before running any install or modifying any files.
-   - If the user confirms **Yes**: run the verified upgrade (`cargo install rustport --locked --force` or download the prebuilt archive from `release_url` and verify `SHA256SUMS.txt`), refresh local plugin files if installed, and verify with `rustport --version`.
+   - If the user confirms **Yes**: run the verified upgrade (`cargo install rustport --locked --force` or download the prebuilt archive from `release_url` and verify `SHA256SUMS.txt`), run `rustport setup --refresh` (if local plugin/MCP files are installed), and verify with `rustport --version`.
    - If the user declines **No** (or if already `up_to_date`): do **not** run `cargo install` or modify any binaries/plugin files.

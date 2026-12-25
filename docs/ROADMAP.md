@@ -1,6 +1,6 @@
 # rustport Roadmap (`v0.2.x` -> `v0.3.x`)
 
-Current baseline: **`v0.2.5`** (first-run interactive agent onboarding, project-first `rustport setup` with dedicated `--copy` vs canonical `--symlink` plugin installation across 7 harnesses, Windows NTFS reparse-point/privilege-fallback guards, full schema/doc/manifest parity, and `225` passing tests; zero external dependencies, `std`-only CLI + MCP server).
+Current baseline: **`v0.3.0`** (native GUI hints for `egui`/`iced`/`slint`, `verify` CLI + MCP drift audit, `setup --refresh` post-upgrade sync, safe interactive `update` with automatic refresh, full `@egm` security/code hardening, and `243` passing tests; zero external dependencies, `std`-only CLI + MCP server).
 
 This roadmap defines the planned release sequence for `rustport` so human contributors and AI coding agents share the same scope, priorities, and invariants.
 
@@ -9,7 +9,7 @@ This roadmap defines the planned release sequence for `rustport` so human contri
 Every PR and release in `v0.2.x` and `v0.3.x` must preserve these non-negotiable rules:
 
 * **Zero external dependencies:** `Cargo.lock` contains only `rustport` itself (`std`-only).
-* **No `unsafe` and no shell-outs:** Never introduce `unsafe` blocks or `std::process::Command` in `src/`.
+* **No `unsafe` and no shell-outs:** Never introduce `unsafe` blocks or shell invocations (`sh -c`/`cmd /C`). `std::process::Command` is strictly isolated to `src/update.rs` with an explicit allowlist (`curl`, `cargo`, newly installed `rustport` binary) enforced by `_tools/sync_check.py`.
 * **Agent-safe by default:** `--source` stays strictly read-only, existing files are never overwritten without `--force`, MCP `port` defaults to `dry_run: true` and requires `confirm: true` to write, symlinks are never followed, and non-TTY stdin never hangs.
 * **Portability & MSRV:** Keep MSRV `1.70`, cross-platform path safety (Windows/macOS/Linux/Android), and `--locked` builds.
 * **Release hygiene:** Every version bump must pass `cargo test --locked`, `cargo build --release --locked`, and `python3 _tools/sync_check.py` (keeping `Cargo.toml`, `Cargo.lock`, `server.json`, `plugin.json`, `gemini-extension.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `.muse-plugin/plugin.json`, `CHANGELOG.md`, and `README.md` in sync).
@@ -26,7 +26,8 @@ Feature work in `0.2.x` spans **`0.2.0` through `0.2.3`**, followed by **`0.2.4`
 | **`v0.2.3`** | Backend & Hybrid Expansion | `axum` route stub extractor, Electron -> `tauri` IPC stub, enhanced interactive CLI wizard |
 | **`v0.2.4`** | Stabilization & Edge Cases | Real-world parser/converter bugfixes, regression & fuzz tests, cross-OS verification, `TEST_EVIDENCE.md` refresh |
 | **`v0.2.5`** | Agent Onboarding, Setup & `0.2.x` Freeze | First-run TTY onboarding, project-first `rustport setup` (`--copy`/`--symlink` canonical store, 7 harnesses), full schema/doc/manifest sync, `0.3.0` stability notes |
-| **`v0.3.x`** | Next-Gen Porting & Ecosystem | Native GUI (`egui`/`iced`/`slint`) hints, `verify` loop, monorepo workspaces, custom mapping rules, HTML reports |
+| **`v0.3.0`** | Native GUI Hints, Verify & Auto-Update | Native GUI (`egui`/`iced`/`slint`) hints (`src/ui_hints.rs`), `verify` CLI/MCP drift loop, `setup --refresh`, safe interactive `update` |
+| **`v0.3.1`-`v0.3.3`** | Structural GUI, Monorepos & Reports | Structural HTML/Tailwind -> native GUI (`convert-html --target egui\|iced\|slint`), monorepo workspaces, custom mapping rules (`rustport.toml` v2), static HTML reports |
 
 ## `v0.2.x` Detailed Milestones
 
@@ -87,20 +88,32 @@ Focus: zero-npm agent onboarding ergonomics and a clean handoff to `0.3.x`.
 
 ## `v0.3.x` Direction — Next-Gen Porting & Ecosystem
 
-* **`v0.3.0` — Native GUI Intelligence, Verification Loop & Self-Update Ergonomics:**
+* **`v0.3.0` — Native GUI Intelligence, Verification Loop & Self-Update Ergonomics *(Implemented in `v0.3.0`)*:**
   * Layout and widget mapping hints for `egui`, `iced`, and `slint` from HTML/JSX/Qt/Tk sources.
   * `verify` CLI command and MCP tool to audit an output directory against `PORTING_STATE.json` and `PORTING_MANIFEST.json` (detecting drift, orphaned files, and remaining `{{rustport: ...}}` placeholders).
   * **`rustport setup --refresh` (post-upgrade plugin & MCP sync):** Scan only already-installed `SKILL.md` locations (canonical `.agents/skills/rustport/SKILL.md` and/or per-agent copies) and existing standalone MCP snippet files across project/global scope, diff against the binary's embedded templates, and update only outdated installations without creating directories for unused harnesses (preserving symlink/reparse guards and `--dry-run`).
   * **Safe interactive auto-update (`rustport update`) with automatic plugin & MCP refresh:** Optional 2-phase human-TTY upgrade flow with `std::process::Command` strictly isolated to `src/update.rs` (enforced by CI/`sync_check`, zero shell `sh -c`/`cmd /C`, and MCP `update` strictly offline/read-only): Phase 1 runs `curl` against hardcoded HTTPS release URLs (`--proto =https --tlsv1.2 -fsSL --max-time 10 --max-filesize 262144`) parsed through `parse_release_json`; Phase 2 prompts `[y/N]` (default `N`), runs `cargo install rustport --version <verified_semver> --locked` for Cargo installs (with Windows rename-before-install `rustport.exe.old` + rollback handling for running-executable locks), and **automatically invokes the newly installed `rustport setup --refresh`** immediately after upgrade so installed agent plugins (`SKILL.md`) and standalone MCP snippets stay in sync with zero manual steps.
-* **`v0.3.1` — Monorepo & Multi-Crate Workspaces:**
-  * Detect `pnpm-workspace`, Turborepo, Nx, and Yarn workspaces and scaffold multi-crate Cargo workspaces (`crates/web`, `crates/api`, `crates/shared`).
+* **`v0.3.1` — Structural Native GUI Conversion & Monorepo Workspaces:**
+  * **Structural HTML/Tailwind -> Native GUI (`egui`/`iced`/`slint`) converter:** Extend `convert-html` (CLI & MCP) with `--target egui|iced|slint` to lower HTML/Stitch exports and Tailwind layout classes (`flex-row`, `grid`, `overflow-y-auto`, buttons/inputs/text labels) directly into idiomatic native GUI widget trees instead of summary-only hints.
+  * **Monorepo & multi-crate workspaces:** Detect `pnpm-workspace`, Turborepo, Nx, and Yarn workspaces and scaffold multi-crate Cargo workspaces (`crates/web`, `crates/api`, `crates/shared`).
 * **`v0.3.2` — Custom Mapping Rules (`rustport.toml` v2):**
   * User-defined component, attribute, and import mappings in `rustport.toml` for internal design systems without forking `rustport`.
 * **`v0.3.3` — Rich Static Migration Reports:**
   * Single-file, zero-JS HTML migration report generated from `PORTING_MANIFEST.json` for team review.
 
+## Deprecation & Compatibility Policy (`v0.3.x`)
+
+`v0.3.0` is **100% additive** over `v0.2.5`: no CLI flags, MCP tools, or `schema_version: 1` JSON fields are removed or broken. For all `v0.3.x` releases and future transitions, `rustport` follows these rules:
+
+* **Grace period:** Any deprecated CLI flag, config key, or MCP parameter remains functional for **at least one full minor release** (e.g., deprecated in `v0.3.x`, earliest removal in `v0.4.0`), and is called out in `CHANGELOG.md` and `docs/ROADMAP.md`.
+* **Agent-safe deprecation notices:** Runtime deprecation warnings are emitted exclusively to `stderr` (never `stdout`), so `--json` pipelines and MCP stdio JSON-RPC streams are never corrupted.
+* **JSON schema contract:** Within `schema_version: 1`, fields are only added — never removed, renamed, or retyped. Any breaking change to CLI JSON, `PORTING_MANIFEST.json`, `PORTING_STATE.json`, or MCP `structuredContent` bumps `schema_version` to `2`.
+* **Compatibility flags & config migration:**
+  * `setup --no-prompt` and the `/update` plugin command alias remain supported across `v0.3.x` with zero breaking behavior.
+  * When `rustport.toml` v2 custom mapping rules land in `v0.3.2`, all existing `v1` keys (`framework`, `copy_assets`, `max_files`, `exclude`) stay backward-compatible; any superseded key will trigger a non-fatal warning rather than a hard failure during `v0.3.x`.
+
 ## Working With This Roadmap (For AI Agents)
 
 1. Implement **one milestone (or one logical slice) per branch/PR** against `main`.
-2. Do not bump `Cargo.toml` or manifest versions on feature PRs; reserve version bumps for dedicated `release: v0.2.x` commits after PRs merge.
+2. Do not bump `Cargo.toml` or manifest versions on feature PRs; reserve version bumps for dedicated `release: v0.3.x` commits after PRs merge.
 3. Whenever a milestone adds a new `src/` module, CLI command, MCP tool, or JSON field, update `CONTEXT.md`, `AGENTS.md`, `docs/JSON_SCHEMA.md`, and `tests/cli_instrumentation.rs` in the same PR and verify with `python3 _tools/sync_check.py`.

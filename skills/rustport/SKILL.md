@@ -47,15 +47,16 @@ Follow the safety rules and exit-code contract in [AGENTS.md](../../AGENTS.md) s
 2. Port logic, state, routing, and API calls module by module.
 3. Run `cargo check` and `cargo test` inside `<OUT>` and fix what breaks.
 
-Only `dioxus`, `leptos`, and `yew` get HTML/JSX/SFC converted automatically. For one file:
+Only `dioxus`, `leptos`, and `yew` get HTML/JSX/SFC converted automatically; native GUI targets (`egui`, `iced`, `slint`) receive layout & widget mapping hints in `PORTING_PLAN.md` and `src/ui_hints.rs`. For one file:
 `$BIN convert-html --input page.html --target dioxus --component Page`,
 `$BIN convert-jsx --input App.tsx --target dioxus --component App`, or
 `$BIN convert-sfc --input App.vue --target dioxus --component App` (directives/expressions become placeholders; stdin needs `--format <vue|svelte|astro>`).
 Check read-only progress and next batch suggestions with `$BIN status --output <OUT> [--limit N] --json`.
+Audit an output directory for drift, orphaned files, and remaining `{{rustport: ...}}` placeholders with `$BIN verify --output <OUT> [--limit N] [--strict] [--json]` (`--strict` exits `1` on drift; MCP `verify` returns `passed: false` with `isError: false`).
 To port selectively in small batches, pass repeatable `--only <GLOB>` or `--file <PATH>` (non-matching UI files are recorded as `filtered_by_only`).
 To continue a previous port without touching converted modules, re-run `port` with `--resume` and check `already_done`/`retried`/`newly_converted` in the JSON.
-Self-check with `$BIN doctor --json`; shell completions via `$BIN completions <bash|zsh|fish|powershell>`; configure optional MCP snippets and/or `SKILL.md` plugin files non-destructively via `$BIN setup [-a|--agent <ID|all>]... [-g|--global] [--mcp|--skip-mcp] [--plugin|--skip-plugin] [--copy|--symlink] [-l|--list] [-y|--yes] [--dry-run] [--json]` (default project scope; suppress first-run TTY onboarding with `--no-prompt`, `CI=true`, or `RUSTPORT_NO_ONBOARD=1`).
-MCP clients can run `$BIN mcp` (stdio JSON-RPC) for native `scan`/`frameworks`/`doctor`/`convert_html`/`convert_jsx`/`convert_sfc`/`port`/`status`/`update` tools plus `prompts/list` & `prompts/get` (`port-project`, `continue-port`); MCP `port` is dry-run by default and writes only with `dry_run: false` plus `confirm: true`.
+Self-check with `$BIN doctor --json`; shell completions via `$BIN completions <bash|zsh|fish|powershell>`; configure optional MCP snippets and/or `SKILL.md` plugin files non-destructively via `$BIN setup [--refresh] [-a|--agent <ID|all>]... [-g|--global] [--mcp|--skip-mcp] [--plugin|--skip-plugin] [--copy|--symlink] [-l|--list] [-y|--yes] [--dry-run] [--json]` (default project scope; suppress first-run TTY onboarding with `--no-prompt`, `CI=true`, or `RUSTPORT_NO_ONBOARD=1`).
+MCP clients can run `$BIN mcp` (stdio JSON-RPC) for native `scan`/`frameworks`/`doctor`/`convert_html`/`convert_jsx`/`convert_sfc`/`port`/`status`/`verify`/`update` tools plus `prompts/list` & `prompts/get` (`port-project`, `continue-port`); MCP `port` is dry-run by default and writes only with `dry_run: false` plus `confirm: true`.
 For standalone `.rs` file(s) from a folder (no `Cargo.toml`, `assets/`, manifest, state, or plan):
 `$BIN port --source <SRC> --output <OUT> --framework <id> --files-only --json` (cannot combine with `--copy-assets` or `--resume`).
 
@@ -68,10 +69,10 @@ release versions**, update the matching docs/manifests in the same change before
 
 1. Module added/removed/changed → update [CONTEXT.md](../../CONTEXT.md) (`Modules` & `Change Impact`).
 2. Framework, CLI flag, safety rule, or core rule changed → update [AGENTS.md](../../AGENTS.md) and [README.md](../../README.md).
-3. `Cargo.toml` version bumped → sync `"version"` in `plugin.json`, `gemini-extension.json`, `.claude-plugin/plugin.json`, and `.codex-plugin/plugin.json`, plus literal version strings in the `README.md` download example and `docs/TEST_EVIDENCE.md` (help text reads the Cargo version via a const).
+3. `Cargo.toml` version bumped → sync `"version"` in `Cargo.lock`, `plugin.json`, `gemini-extension.json`, `server.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, and `.muse-plugin/plugin.json`, plus literal version strings in `README.md` and `docs/TEST_EVIDENCE.md` (help text reads the Cargo version via a const).
 4. Porting workflow or agent contract changed → update this `SKILL.md` (keep facts pointed at `AGENTS.md`, never copied).
 5. Run `python3 _tools/sync_check.py` (also enforced in CI). If it fails, fix the drift before committing.
 
 ## Checking for Updates (`/update`)
 
-Use the `/update` slash command (or call the `update` MCP tool / `rustport update --json`) to inspect `current_version` and `releases_api_url`, fetch the latest release JSON, and pipe it into `rustport update --release-json - --json` (use `curl.exe` on Windows PowerShell). When `update_available` is `true`, explicitly ask the user to confirm whether to update (Yes / No) before running `cargo install rustport --locked --force` (or downloading a prebuilt archive with `SHA256SUMS.txt` verification), refreshing local plugin files if installed, and verifying `rustport --version`.
+Use the `/update` slash command (or call the `update` MCP tool / `rustport update --json`) to inspect `current_version` and `releases_api_url`, fetch the latest release JSON, and pipe it into `rustport update --release-json - --json` (use `curl.exe` on Windows PowerShell). When `update_available` is `true`, explicitly ask the user to confirm whether to update (Yes / No) before running `cargo install rustport --locked --force` (or downloading a prebuilt archive with `SHA256SUMS.txt` verification), running `rustport setup --refresh` to update installed plugin/MCP files (interactive TTY `rustport update` runs the live check, safe `cargo` auto-upgrade, and `setup --refresh` automatically), and verifying `rustport --version`.

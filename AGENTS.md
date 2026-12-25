@@ -10,13 +10,13 @@ Pure-Rust, zero-dependency CLI + MCP server for scanning Web, Desktop & Backend 
 | [README.md](README.md) | Human overview, usage examples, and supported frameworks |
 | [Cargo.toml](Cargo.toml) | Zero-dependency package manifest and release profile |
 | `src/` | All Rust source modules (`lib.rs`, `main.rs`, `src/porter/` submodules, and core modules); see [CONTEXT.md](CONTEXT.md#modules) |
-| `tests/` | [porting_matrix.rs](tests/porting_matrix.rs) (12-stack matrix), [cli_instrumentation.rs](tests/cli_instrumentation.rs) (CLI flags, schema, symlink/injection guards), and [fixture_corpus.rs](tests/fixture_corpus.rs) with hand-written project trees under `tests/fixtures/` |
-| `docs/` | [TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md): recorded test matrix and raw `cargo test` output (linked from `README.md`); [JSON_SCHEMA.md](docs/JSON_SCHEMA.md): stable `schema_version: 1` JSON fields/types/exit codes; [SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md): beta03 + v0.1.5 audit scope/findings/residual risks; [ROADMAP.md](docs/ROADMAP.md): `v0.2.x` -> `v0.3.x` release plan & invariants |
-| `examples/ported-react-app/` | Hand-written React source + committed generated Dioxus scaffold (excluded from the crates.io package) |
+| `tests/` | [porting_matrix.rs](tests/porting_matrix.rs) (12-stack matrix), [cli_instrumentation.rs](tests/cli_instrumentation.rs) (CLI flags, schema, symlink/injection guards), [fixture_corpus.rs](tests/fixture_corpus.rs) (8 hand-written project trees under `tests/fixtures/`), and [real_world_cases.rs](tests/real_world_cases.rs) (E2E & adversarial regression suites) |
+| `docs/` | [TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md): recorded test matrix and raw `cargo test` output (linked from `README.md`); [JSON_SCHEMA.md](docs/JSON_SCHEMA.md): stable `schema_version: 1` JSON fields/types/exit codes; [SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md): `v0.1.2`-`v0.3.0` security audits, hardening & residual risks; [ROADMAP.md](docs/ROADMAP.md): `v0.2.x` -> `v0.3.x` release plan & invariants |
+| `examples/` | Committed `source/` + `ported/` scaffolds and visual previews for all 8 target frameworks (see [examples/README.md](examples/README.md); excluded from crates.io) |
 | `SECURITY.md` | Vulnerability reporting policy |
 | `skills/` | [skills/rustport/SKILL.md](skills/rustport/SKILL.md): reusable agent skill for running `rustport` |
-| `_tools/` | [sync_check.py](_tools/sync_check.py): zero-dependency drift check for manifests, `src/`, frameworks, and `AGENTS.md` |
-| Plugin manifests | `plugin.json` (AGY), `gemini-extension.json` (Gemini), `opencode.json` (OpenCode), `.claude-plugin/`, `.muse-plugin/`, `.codex-plugin/`, `.agents/plugins/`, `.grok-plugin/`, `.kimi-plugin/`, `.cursor/rules/`, `.windsurf/rules/`, `.github/copilot-instructions.md` (all route back to `AGENTS.md`) |
+| `_tools/` | [sync_check.py](_tools/sync_check.py): zero-dependency drift check for manifests (incl. `server.json`), `src/`, frameworks, `AGENTS.md`, and `std::process::Command` isolation |
+| Plugin manifests | `server.json` (MCP Registry), `plugin.json` (AGY), `gemini-extension.json` (Gemini), `opencode.json` (OpenCode), `.claude-plugin/`, `.muse-plugin/`, `.codex-plugin/`, `.agents/plugins/`, `.grok-plugin/`, `.kimi-plugin/`, `.cursor/rules/`, `.windsurf/rules/`, `.github/copilot-instructions.md` (all route back to `AGENTS.md`) |
 | `.github/workflows/` | `ci.yml` (5-platform checks) and `release.yml` (8-target release archives) |
 
 ### Task Routing
@@ -44,6 +44,7 @@ Pure-Rust, zero-dependency CLI + MCP server for scanning Web, Desktop & Backend 
 5. **Never run interactive commands without `--framework`:** non-interactive stdin fails fast with exit code `2`.
 6. **Respect branch protection:** do not push directly to `main`; use a feature branch and PR unless authorized.
 7. **Keep `AGENTS.md` at repo root:** `release.yml` bundles it into release archives and `README.md` links to it.
+8. **Keep subprocesses strictly isolated:** Never introduce `unsafe` or shell invocations (`sh -c`/`cmd /C`). `std::process::Command` is permitted only in `src/update.rs` with an explicit binary allowlist enforced by `_tools/sync_check.py`.
 
 ## 3. Standard Agent Porting Workflow
 
@@ -73,23 +74,24 @@ $BIN port --source /path/to/source --output /path/to/output \
 $BIN convert-jsx --input /path/to/App.tsx --target dioxus --component App
 $BIN convert-sfc --input /path/to/App.vue --target dioxus --component App
 $BIN status --output /path/to/output --json   # read-only progress summary & next_batch from PORTING_STATE.json
-$BIN update --json   # offline-safe version metadata & SemVer check (also supports --latest, --release-json -, /update)
-$BIN setup [-a|--agent <ID|all>]... [-g|--global] [--mcp|--skip-mcp] [--plugin|--skip-plugin] [--copy|--symlink] [-l|--list] [-y|--yes] [--dry-run] [--json]   # optional standalone MCP snippets & SKILL.md (default project scope; never edits user agent configs; suppress first-run TTY onboarding via --no-prompt, CI=true, or RUSTPORT_NO_ONBOARD=1)
+$BIN verify --output /path/to/output [--limit N] [--strict] [--json]   # read-only drift, orphan, symlink, and {{rustport:...}} audit (--strict exits 1 on drift)
+$BIN update --json   # offline-safe version metadata & SemVer check (interactive TTY also supports live curl check + safe cargo auto-upgrade + automatic setup --refresh; MCP update stays strictly offline)
+$BIN setup [--refresh] [-a|--agent <ID|all>]... [-g|--global] [--mcp|--skip-mcp] [--plugin|--skip-plugin] [--copy|--symlink] [-l|--list] [-y|--yes] [--dry-run] [--json]   # optional standalone MCP snippets & SKILL.md (`--refresh` updates only outdated installed files; never edits user agent configs; suppress first-run TTY onboarding via --no-prompt, CI=true, or RUSTPORT_NO_ONBOARD=1)
 $BIN doctor --json
 $BIN completions bash
-$BIN mcp   # MCP server over stdio (tools: scan, frameworks, doctor, convert_*, port dry-run by default, status, update; prompts: port-project, continue-port)
+$BIN mcp   # MCP server over stdio (tools: scan, frameworks, doctor, convert_*, port dry-run by default, status, verify, update; prompts: port-project, continue-port)
 ```
 
 Optional `rustport.toml` in the source root or cwd sets `framework`, `copy_assets`, `max_files`, and `exclude` glob patterns; CLI flags override it (`--no-copy-assets` overrides config `copy_assets = true`), `--no-config` disables lookup, unknown keys warn in the output, malformed config exits `2`, and excluded files are reported (`excluded_files` / `excluded_by_config`), never silently dropped. With `--copy-assets`, referenced images/fonts/media and unreferenced public assets are copied under `assets/` with relative structure preserved, portable sanitized names, and simple-string reference rewrites in generated code; mappings land in `PORTING_STATE.json` `assets` with `referenced_by`.
 
-After Step 4: read `<output>/PORTING_MANIFEST.json`, `<output>/PORTING_STATE.json` (modules actually written, pre-existing modules, module-to-source mapping, styles/assets mappings, warnings, pending/skipped files with reasons), and `<output>/PORTING_PLAN.md`, port logic/state/API calls module by module, then run `cargo check` / `cargo test` inside `<output>`. To port selectively in small batches, pass repeatable `--only <GLOB>` or `--file <PATH>` (non-matching UI files are recorded as `filtered_by_only`). To continue a previous port (retry skipped files, pick up new sources, leave converted modules untouched), re-run with `--resume`; the JSON report gains `resumed`, `already_done`, `retried`, and `newly_converted`. `--resume` cannot combine with `--files-only`.
+After Step 4: read `<output>/PORTING_MANIFEST.json`, `<output>/PORTING_STATE.json` (modules actually written, pre-existing modules, module-to-source mapping, styles/assets mappings, warnings, pending/skipped files with reasons), `<output>/PORTING_PLAN.md`, and `<output>/src/ui_hints.rs` (for native GUI targets `egui`/`iced`/`slint`), port logic/state/API calls module by module, then run `rustport verify --output <output> --strict --json` alongside `cargo check` / `cargo test` inside `<output>`. To port selectively in small batches, pass repeatable `--only <GLOB>` or `--file <PATH>` (non-matching UI files are recorded as `filtered_by_only`). To continue a previous port (retry skipped files, pick up new sources, leave converted modules untouched), re-run with `--resume`; the JSON report gains `resumed`, `already_done`, `retried`, and `newly_converted`. `--resume` cannot combine with `--files-only`.
 
 ## 4. CLI Contract & Exit Codes
 
 | Exit Code | Meaning | Agent Action |
 |---|---|---|
 | `0` | Success | Parse JSON stdout and proceed. |
-| `1` | Runtime error (I/O failure) | Log stderr, check permissions/disk space, stop. |
+| `1` | Runtime error (I/O failure, `doctor` check failure, or `verify --strict` drift) | Log stderr / inspect `verify` JSON, fix drift or permissions, stop. |
 | `2` | Usage or **safety block** | Do not bypass or retry blindly; fix arguments. |
 
 Safety blocks in [src/safety.rs](src/safety.rs):

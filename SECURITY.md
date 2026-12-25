@@ -20,15 +20,16 @@ Only the latest release is supported. Prereleases (`-alpha`, `-beta`,
 
 ## Scope
 
-In scope: path traversal or symlink escapes in scan/port/resume,
-config or MCP input handling that writes outside the requested output
-directory, overwrites without `--force`, panics or hangs on hostile
-input, and supply-chain issues in the release workflows.
+In scope: path traversal or symlink/reparse-point escapes in
+scan/port/resume/verify/setup (`--refresh`), config or MCP input handling
+that writes outside the requested output directory, overwrites without
+`--force`, subprocess isolation bypasses outside `src/update.rs`, panics or
+hangs on hostile input, and supply-chain issues in the release workflows.
 
 Out of scope: the generated scaffold's own dependencies (for example
 the Dioxus/Leptos versions written into a generated `Cargo.toml`),
 and anything requiring an attacker who already controls the account
 running rustport.
 
-See [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md) for the beta03
+See [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md) for the `v0.1.2`-`v0.3.0`
 audit scope, findings, fixes, and residual risks.

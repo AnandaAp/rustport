@@ -141,7 +141,9 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
                 buf.push(' ');
                 buf.push_str(&line);
                 if line.contains(']') {
-                    logical.push(pending.take().unwrap());
+                    if let Some(entry) = pending.take() {
+                        logical.push(entry);
+                    }
                 }
             }
             None => {

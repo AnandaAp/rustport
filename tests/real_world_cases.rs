@@ -1470,3 +1470,476 @@ fn v025_beta01_setup_onboarding_and_env_guard_e2e() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn v030_beta01_e2e_regression_and_adversarial_suite() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let bin = || env!("CARGO_BIN_EXE_rustport");
+    let base = temp_dir("v030_beta01_e2e");
+    let xdg = base.join("xdg_cfg");
+
+    // =========================================================================
+    // 1. Pillar 1: `setup --refresh` E2E + adversarial checks
+    // =========================================================================
+    let proj_dir = base.join("refresh_proj");
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    // Install project-scoped Claude MCP + plugin
+    let init_setup = Command::new(bin())
+        .current_dir(&proj_dir)
+        .args(["setup", "--agent", "claude", "--mcp", "--plugin", "--json"])
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        init_setup.status.code(),
+        Some(0),
+        "setup init failed: {}",
+        String::from_utf8_lossy(&init_setup.stderr)
+    );
+
+    // Refresh dry-run when already up-to-date should report 0 updated
+    let refresh_noop = Command::new(bin())
+        .current_dir(&proj_dir)
+        .args(["setup", "--refresh", "--dry-run", "--json"])
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        refresh_noop.status.code(),
+        Some(0),
+        "refresh noop failed: {}",
+        String::from_utf8_lossy(&refresh_noop.stderr)
+    );
+    let noop_json = rustport::json::parse(&String::from_utf8_lossy(&refresh_noop.stdout)).unwrap();
+    assert_eq!(
+        noop_json.get("schema_version"),
+        Some(&rustport::json::Value::Number(1.0))
+    );
+    assert_eq!(
+        noop_json.get("updated_count"),
+        Some(&rustport::json::Value::Number(0.0)),
+        "expected 0 updated on fresh install: {}",
+        String::from_utf8_lossy(&refresh_noop.stdout)
+    );
+
+    // Tamper installed Claude plugin file to simulate an outdated version
+    let claude_skill = proj_dir.join(".claude/skills/rustport/SKILL.md");
+    assert!(claude_skill.is_file(), "expected {}", claude_skill.display());
+    fs::write(&claude_skill, "# stale old skill content\n").unwrap();
+
+    let refresh_live = Command::new(bin())
+        .current_dir(&proj_dir)
+        .args(["setup", "--refresh", "--json"])
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        refresh_live.status.code(),
+        Some(0),
+        "refresh live failed: {}",
+        String::from_utf8_lossy(&refresh_live.stderr)
+    );
+    let live_out = String::from_utf8_lossy(&refresh_live.stdout);
+    let live_json = rustport::json::parse(&live_out).unwrap();
+    let updated_count = match live_json.get("updated_count") {
+        Some(rustport::json::Value::Number(n)) => *n as usize,
+        other => panic!("expected numeric updated count, got {other:?}: {live_out}"),
+    };
+    assert!(updated_count >= 1, "expected at least 1 refreshed file: {live_out}");
+    let refreshed_skill = fs::read_to_string(&claude_skill).unwrap();
+    assert!(
+        refreshed_skill.contains("rustport") && !refreshed_skill.contains("stale old skill"),
+        "skill file was not refreshed"
+    );
+    // Uninstalled agent (e.g. cursor) must NOT be created by --refresh
+    assert!(
+        !proj_dir.join(".cursor/mcp.json").exists(),
+        "refresh must not install previously uninstalled agents"
+    );
+
+    // Adversarial: hostile agent name with ANSI escape exits 2 and sanitizes stderr
+    let hostile_agent = Command::new(bin())
+        .current_dir(&proj_dir)
+        .args(["setup", "--agent", "bad\x1b[31mAGENT"])
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .output()
+        .unwrap();
+    assert_eq!(hostile_agent.status.code(), Some(2));
+    let hostile_err = String::from_utf8_lossy(&hostile_agent.stderr);
+    assert!(!hostile_err.contains('\x1b'), "raw ESC leaked in stderr: {hostile_err:?}");
+
+    // =========================================================================
+    // 2. Pillar 2: `rustport update` E2E + adversarial checks
+    // =========================================================================
+    let run_update_stdin = |payload: &str| {
+        let mut child = Command::new(bin())
+            .args(["update", "--release-json", "-", "--no-prompt", "--json"])
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env("RUSTPORT_NO_ONBOARD", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(payload.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+
+    // Newer valid GitHub release JSON -> update_available: true, no TTY hang
+    let newer_out = run_update_stdin(
+        r#"{"tag_name":"v9.9.9","html_url":"https://github.com/AnandaAp/rustport/releases/tag/v9.9.9","draft":false,"prerelease":false}"#,
+    );
+    assert_eq!(
+        newer_out.status.code(),
+        Some(0),
+        "update newer failed: {}",
+        String::from_utf8_lossy(&newer_out.stderr)
+    );
+    let newer_json = rustport::json::parse(&String::from_utf8_lossy(&newer_out.stdout)).unwrap();
+    assert_eq!(
+        newer_json.get("schema_version"),
+        Some(&rustport::json::Value::Number(1.0))
+    );
+    assert_eq!(
+        newer_json.get("update_available"),
+        Some(&rustport::json::Value::Bool(true))
+    );
+
+    // Older release JSON -> update_available: false
+    let older_out = run_update_stdin(
+        r#"{"tag_name":"v0.1.0","html_url":"https://github.com/AnandaAp/rustport/releases/tag/v0.1.0","draft":false,"prerelease":false}"#,
+    );
+    assert_eq!(older_out.status.code(), Some(0));
+    let older_json = rustport::json::parse(&String::from_utf8_lossy(&older_out.stdout)).unwrap();
+    assert_eq!(
+        older_json.get("update_available"),
+        Some(&rustport::json::Value::Bool(false))
+    );
+
+    // Adversarial: spoofed release URL must NEVER be echoed; canonical trusted GitHub URL is enforced
+    let spoofed_out = run_update_stdin(
+        r#"{"tag_name":"v9.9.9","html_url":"https://evil.example/releases/v9.9.9"}"#,
+    );
+    assert_eq!(spoofed_out.status.code(), Some(0));
+    let spoofed_stdout = String::from_utf8_lossy(&spoofed_out.stdout);
+    assert!(!spoofed_stdout.contains("evil.example"), "spoofed URL leaked: {spoofed_stdout}");
+    assert!(
+        spoofed_stdout.contains("https://github.com/AnandaAp/rustport/releases/tag/v9.9.9"),
+        "expected canonical release_url fallback: {spoofed_stdout}"
+    );
+
+    // Adversarial: flag-like tag, ANSI-tainted tag, and malformed JSON must exit 2
+    for hostile_payload in [
+        r#"{"tag_name":"--force","html_url":"https://github.com/AnandaAp/rustport/releases/tag/v9.9.9"}"#,
+        r#"{"tag_name":"v9.9.9\u001b[31mFAKE","html_url":"https://github.com/AnandaAp/rustport/releases/tag/v9.9.9"}"#,
+        "{not valid json",
+    ] {
+        let res = run_update_stdin(hostile_payload);
+        assert_eq!(
+            res.status.code(),
+            Some(2),
+            "expected exit 2 for hostile payload {hostile_payload}, got {:?} stdout={} stderr={}",
+            res.status.code(),
+            String::from_utf8_lossy(&res.stdout),
+            String::from_utf8_lossy(&res.stderr)
+        );
+        let err_str = String::from_utf8_lossy(&res.stderr);
+        assert!(!err_str.contains('\x1b'), "ESC leaked in update stderr: {err_str:?}");
+    }
+
+    let unc_update = Command::new(bin())
+        .args(["update", "--release-json", r"\\attacker.example\share\rel.json", "--json"])
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .output()
+        .unwrap();
+    assert_eq!(unc_update.status.code(), Some(2));
+
+    // =========================================================================
+    // 3. Pillar 3: `rustport verify` CLI + MCP E2E + adversarial checks
+    // =========================================================================
+    let v_src = base.join("verify_src");
+    let v_out = base.join("verify_out");
+    fs::create_dir_all(v_src.join("src")).unwrap();
+    fs::write(v_src.join("src/index.html"), "<main><h1>Clean</h1></main>").unwrap();
+    fs::write(v_src.join("src/about.html"), "<section><p>About</p></section>").unwrap();
+
+    let v_port = Command::new(bin())
+        .args(["port", "--source"])
+        .arg(&v_src)
+        .arg("--output")
+        .arg(&v_out)
+        .args(["--framework", "dioxus", "--no-config"])
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .output()
+        .unwrap();
+    assert_eq!(v_port.status.code(), Some(0));
+
+    // Clean verify --strict passes with exit 0
+    let v_clean = Command::new(bin())
+        .args(["verify", "--output"])
+        .arg(&v_out)
+        .args(["--strict", "--json"])
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        v_clean.status.code(),
+        Some(0),
+        "clean verify failed: {}",
+        String::from_utf8_lossy(&v_clean.stdout)
+    );
+
+    // Inject all 3 drift classes: missing converted file + orphan with placeholder + corrupt manifest
+    fs::remove_file(v_out.join("src/converted/about.rs")).unwrap();
+    fs::write(
+        v_out.join("src/converted/rogue_orphan.rs"),
+        "// {{rustport: TODO implement logic}}\npub fn orphan() {}\n",
+    )
+    .unwrap();
+    fs::write(v_out.join("PORTING_MANIFEST.json"), "{corrupt json").unwrap();
+
+    // Non-strict exits 0 with passed: false; --strict exits 1 with passed: false
+    let v_non_strict = Command::new(bin())
+        .args(["verify", "--output"])
+        .arg(&v_out)
+        .args(["--json"])
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .output()
+        .unwrap();
+    assert_eq!(v_non_strict.status.code(), Some(0));
+    let v_non_strict_str = String::from_utf8_lossy(&v_non_strict.stdout);
+    assert!(v_non_strict_str.contains("\"passed\": false"), "{v_non_strict_str}");
+    assert!(v_non_strict_str.contains("about.rs"), "{v_non_strict_str}");
+    assert!(v_non_strict_str.contains("rogue_orphan.rs"), "{v_non_strict_str}");
+    assert!(v_non_strict_str.contains("manifest_drift"), "{v_non_strict_str}");
+
+    let v_strict = Command::new(bin())
+        .args(["verify", "--output"])
+        .arg(&v_out)
+        .args(["--strict", "--json"])
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .output()
+        .unwrap();
+    assert_eq!(v_strict.status.code(), Some(1));
+
+    // Adversarial verify CLI flags: duplicate --output, invalid --limit
+    let v_dup = Command::new(bin())
+        .args(["verify", "--output"])
+        .arg(&v_out)
+        .arg("--output")
+        .arg(&v_out)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .output()
+        .unwrap();
+    assert_eq!(v_dup.status.code(), Some(2));
+
+    let v_bad_limit = Command::new(bin())
+        .args(["verify", "--output"])
+        .arg(&v_out)
+        .args(["--limit", "0"])
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .output()
+        .unwrap();
+    assert_eq!(v_bad_limit.status.code(), Some(2));
+
+    // Adversarial tampered PORTING_STATE.json: non-array converted_modules, BiDi, Windows reserved name
+    let v_bad_dir = base.join("verify_bad_state");
+    fs::create_dir_all(&v_bad_dir).unwrap();
+    for bad_state in [
+        r#"{"schema_version":1,"framework":"dioxus","truncated":false,"converted_modules":"not_an_array","preexisting_modules":[],"warnings":[],"pending":[]}"#,
+        "{\"schema_version\":1,\"framework\":\"dioxus\",\"truncated\":false,\"converted_modules\":[\"evil\u{202E}mod\"],\"preexisting_modules\":[],\"warnings\":[],\"pending\":[]}",
+        r#"{"schema_version":1,"framework":"dioxus","truncated":false,"converted_modules":["CON"],"preexisting_modules":[],"warnings":[],"pending":[]}"#,
+    ] {
+        fs::write(v_bad_dir.join("PORTING_STATE.json"), bad_state).unwrap();
+        let res = Command::new(bin())
+            .args(["verify", "--output"])
+            .arg(&v_bad_dir)
+            .args(["--json"])
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env("RUSTPORT_NO_ONBOARD", "1")
+            .output()
+            .unwrap();
+        assert_eq!(
+            res.status.code(),
+            Some(2),
+            "expected exit 2 for bad state {bad_state}, got {:?}: {}",
+            res.status.code(),
+            String::from_utf8_lossy(&res.stderr)
+        );
+    }
+
+    // MCP `verify` returns isError: false with structuredContent on drift
+    let v_out_escaped = v_out.to_string_lossy().replace('\\', "\\\\");
+    let mcp_verify_req = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"verify\",\"arguments\":{{\"output\":\"{v_out_escaped}\",\"limit\":20}}}}}}\n"
+    );
+    let mut mcp_child = Command::new(bin())
+        .arg("mcp")
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mcp_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(mcp_verify_req.as_bytes())
+        .unwrap();
+    let mcp_verify_out = mcp_child.wait_with_output().unwrap();
+    assert_eq!(mcp_verify_out.status.code(), Some(0));
+    let mcp_verify_str = String::from_utf8(mcp_verify_out.stdout).unwrap();
+    assert!(mcp_verify_str.contains("\"isError\":false"), "{mcp_verify_str}");
+    assert!(mcp_verify_str.contains("\"structuredContent\""), "{mcp_verify_str}");
+    assert!(mcp_verify_str.contains("rogue_orphan.rs"), "{mcp_verify_str}");
+
+    // =========================================================================
+    // 4. Pillar 4: Native GUI hints (`egui`, `iced`, `slint`) E2E + adversarial
+    // =========================================================================
+    let gui_src = base.join("gui_adv_src");
+    fs::create_dir_all(gui_src.join("src")).unwrap();
+    fs::write(
+        gui_src.join("src/App.tsx"),
+        r#"export async function App(): Promise<A> {
+  // <dialog>fake</dialog>
+  /* <select><option>x</option></select> */
+  const docs = "https://example.com";
+  return (
+    <div className="flex flex-col">
+      <!-- <progress value="10" /> -->
+      <h1>Dashboard</h1>
+      <label>Query</label>
+      <form>
+        <input type="text" />
+        <input type="submit" value="Go" />
+        <input type="hidden" name="token" value="123" />
+        <input type="range" />
+      </form>
+    </div>
+  );
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        gui_src.join("src/Main.qml"),
+        "import QtQuick.Layouts\n// SpinBox {}\nColumnLayout { Button { text: \"OK\" } }\n",
+    )
+    .unwrap();
+    fs::write(
+        gui_src.join("src/window.ui"),
+        "<?xml version=\"1.0\"?>\n<ui><!-- <widget class=\"QProgressBar\"/> --><widget class=\"QMainWindow\"><widget class=\"QSplitter\"/><widget class=\"QGroupBox\"/></widget></ui>\n",
+    )
+    .unwrap();
+    fs::write(
+        gui_src.join("src/tk_app.py"),
+        "import tkinter as tk\nfrom tkinter import ttk\nfrom typing import Text\n# Button(root)\nroot = tk.Tk()\nf = ttk.Frame(root)\nf.grid(row=0, column=0)\nttk.Button(f, text='Run')\n",
+    )
+    .unwrap();
+    fs::write(
+        gui_src.join("src/legacy.tcl"),
+        "# canvas .ignored\nttk::frame .f\nttk::button .f.b -text \"Go\"\nttk::entry .f.e\ngrid .f.b -row 0 -column 0\npack .f -side left\n",
+    )
+    .unwrap();
+    // Non-UTF-8 binary file with .html extension must not panic
+    fs::write(gui_src.join("src/00_binary.html"), [0xFFu8, 0xFE, 0x00, 0xAA, 0xBB]).unwrap();
+
+    for (fw, expected_api) in [
+        ("egui", "ui.vertical"),
+        ("iced", "column!"),
+        ("slint", "VerticalBox"),
+    ] {
+        let gui_out = base.join(format!("gui_out_{fw}"));
+        let run_gui = Command::new(bin())
+            .args(["port", "--source"])
+            .arg(&gui_src)
+            .arg("--output")
+            .arg(&gui_out)
+            .args(["--framework", fw, "--no-config"])
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env("RUSTPORT_NO_ONBOARD", "1")
+            .output()
+            .unwrap();
+        assert_eq!(
+            run_gui.status.code(),
+            Some(0),
+            "GUI port {fw} failed: {}",
+            String::from_utf8_lossy(&run_gui.stderr)
+        );
+        let ui_hints = fs::read_to_string(gui_out.join("src/ui_hints.rs")).unwrap();
+        assert_balanced_rust(&format!("v030_beta01/{fw}/ui_hints.rs"), &ui_hints);
+        assert!(ui_hints.contains(expected_api), "{fw}: {ui_hints}");
+        assert!(ui_hints.contains("pub notes: &'static str,"), "{fw}: {ui_hints}");
+        // Positive detections across HTML/JSX, QML, Qt UI, Python Tk, Tcl/Tk
+        for must_have in [
+            "<input type=\\\"button\\\">",
+            "<label>/<h1-h6>/<p>/<span>",
+            "ColumnLayout",
+            "QMainWindow",
+            "QSplitter",
+            "QGroupBox",
+            "ttk::button",
+        ] {
+            assert!(ui_hints.contains(must_have), "{fw} missing {must_have}:\n{ui_hints}");
+        }
+        // Negative false-positive checks
+        for must_not_have in [
+            "source_pattern: \"<a>\"",
+            "source_pattern: \"<dialog>\"",
+            "source_pattern: \"<select>\"",
+            "source_pattern: \"<progress>\"",
+            "source_pattern: \"SpinBox\"",
+            "source_pattern: \"QProgressBar\"",
+            "source_pattern: \"Text\"",
+            "source_pattern: \"canvas\"",
+        ] {
+            assert!(
+                !ui_hints.contains(must_not_have),
+                "{fw} false-positive {must_not_have}:\n{ui_hints}"
+            );
+        }
+
+        let plan = fs::read_to_string(gui_out.join("PORTING_PLAN.md")).unwrap();
+        assert!(plan.contains("## Native GUI Layout & Widget Mapping Hints"), "{fw}: {plan}");
+        assert!(plan.contains("| Notes |"), "{fw}: {plan}");
+
+        // Every scaffolded GUI project must pass `rustport verify --strict`
+        let v_gui = Command::new(bin())
+            .args(["verify", "--output"])
+            .arg(&gui_out)
+            .args(["--strict", "--json"])
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env("RUSTPORT_NO_ONBOARD", "1")
+            .output()
+            .unwrap();
+        assert_eq!(
+            v_gui.status.code(),
+            Some(0),
+            "verify --strict failed for {fw}: {}",
+            String::from_utf8_lossy(&v_gui.stdout)
+        );
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}

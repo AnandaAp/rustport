@@ -24,6 +24,7 @@ use rustport::setup;
 use rustport::sfc_convert::{self, SfcFormat};
 use rustport::ui;
 use rustport::update;
+use rustport::verify;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -47,8 +48,9 @@ USAGE:
                 [--dry-run] [--force] [--max-files N] [--max-bytes N]
                 [--no-config] [--json]
   rustport status --output <DIR> [--limit N] [--json]
+  rustport verify --output <DIR> [--limit N] [--strict] [--json]
   rustport update [--latest <VERSION>] [--release-json <FILE|->] [--no-prompt] [--json]
-  rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--copy|--symlink] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]
+  rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--copy|--symlink] [--refresh] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]
   rustport completions <bash|zsh|fish|powershell>
   rustport doctor [--json]
   rustport mcp   (MCP server over stdio for coding agents)
@@ -96,6 +98,7 @@ fn main() -> ExitCode {
         "convert-sfc" => cmd_convert(rest, ConvertCmd::Sfc),
         "port" => cmd_port(rest),
         "status" => cmd_status(rest),
+        "verify" => cmd_verify(rest),
         "update" | "/update" => cmd_update(rest),
         "setup" => cmd_setup(rest),
         "completions" => cmd_completions(rest),
@@ -605,6 +608,84 @@ fn cmd_status(args: &[String]) -> ExitCode {
     }
 }
 
+fn cmd_verify(args: &[String]) -> ExitCode {
+    let mut output: Option<PathBuf> = None;
+    let mut limit: Option<usize> = None;
+    let mut strict = false;
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => return print_help(),
+            "-o" | "--output" => {
+                if output.is_some() {
+                    return usage_err("--output may only be specified once");
+                }
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return usage_err("--output requires a directory path");
+                };
+                output = Some(PathBuf::from(val));
+            }
+            "--limit" => {
+                if limit.is_some() {
+                    return usage_err("--limit may only be specified once");
+                }
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return usage_err("--limit requires a positive integer");
+                };
+                match val.parse::<usize>() {
+                    Ok(n) if (1..=verify::MAX_VERIFY_LIMIT).contains(&n) => limit = Some(n),
+                    _ => {
+                        return usage_err(&format!(
+                            "--limit must be an integer between 1 and {} (got '{}')",
+                            verify::MAX_VERIFY_LIMIT,
+                            update::sanitize_terminal_echo(val)
+                        ));
+                    }
+                }
+            }
+            "--strict" => strict = true,
+            "--json" => as_json = true,
+            flag => {
+                return usage_err(&format!(
+                    "unknown flag '{}' for verify",
+                    update::sanitize_terminal_echo(flag)
+                ));
+            }
+        }
+        i += 1;
+    }
+
+    let Some(output_dir) = output else {
+        return usage_err("verify requires --output <DIR>");
+    };
+
+    match verify::verify_port_output(&output_dir, limit.unwrap_or(verify::DEFAULT_VERIFY_LIMIT)) {
+        Ok(report) => {
+            let write_code = if as_json {
+                write_stdout(&report.to_json())
+            } else {
+                write_stdout(&ui::highlight_human_output(
+                    &report.to_human(),
+                    ui::Style::stdout(),
+                ))
+            };
+            if write_code != ExitCode::SUCCESS {
+                return write_code;
+            }
+            if strict && !report.passed {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+        Err(e) => handle_err(&e),
+    }
+}
+
 fn cmd_update(args: &[String]) -> ExitCode {
     let mut latest: Option<String> = None;
     let mut release_json: Option<String> = None;
@@ -646,6 +727,7 @@ fn cmd_update(args: &[String]) -> ExitCode {
         return usage_err("cannot combine --latest and --release-json");
     }
 
+    let mut live_checked = false;
     let report_res = if let Some(ref src) = release_json {
         let raw_json = if src == "-" {
             if io::stdin().is_terminal() {
@@ -683,6 +765,28 @@ fn cmd_update(args: &[String]) -> ExitCode {
             Ok((ver, url)) => update::build_update_report(Some(&ver), url),
             Err(e) => Err(e),
         }
+    } else if latest.is_none()
+        && !as_json
+        && !no_prompt
+        && io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && io::stderr().is_terminal()
+    {
+        update::cleanup_stale_backup_exe();
+        eprintln!("Checking latest rustport release from GitHub...");
+        match update::fetch_latest_release_live() {
+            Ok((ver, url)) => {
+                live_checked = true;
+                update::build_update_report(Some(&ver), url)
+            }
+            Err(e) => {
+                eprintln!(
+                    "note: live release check unavailable ({}); showing offline update info.",
+                    e.message
+                );
+                update::build_update_report(None, None)
+            }
+        }
     } else {
         update::build_update_report(latest.as_deref(), None)
     };
@@ -713,10 +817,47 @@ fn cmd_update(args: &[String]) -> ExitCode {
                 }
                 let latest_ver = report.latest_version.as_deref().unwrap_or("latest");
                 return match update::prompt_confirm_update(&report.current_version, latest_ver) {
-                    Ok(true) => write_stdout(&ui::highlight_human_output(
-                        &report.format_upgrade_instructions(),
-                        ui::Style::stdout(),
-                    )),
+                    Ok(true) => {
+                        if !live_checked {
+                            return write_stdout(&ui::highlight_human_output(
+                                &report.format_upgrade_instructions(),
+                                ui::Style::stdout(),
+                            ));
+                        }
+                        eprintln!(
+                            "Upgrading rustport to v{latest_ver} via `cargo install --locked --force`..."
+                        );
+                        match update::execute_safe_auto_upgrade(latest_ver) {
+                            Ok(outcome) => {
+                                let mut out = format!("rustport upgraded to v{}.\n", outcome.upgraded_to);
+                                if let Some(note) = outcome.backup_note {
+                                    out.push_str(&format!("  note: {note}\n"));
+                                }
+                                if outcome.refresh_succeeded {
+                                    out.push_str("\nAutomatic post-upgrade refresh (`rustport setup --refresh`):\n");
+                                    out.push_str(&outcome.refresh_output);
+                                } else {
+                                    let reason = if outcome.refresh_ran {
+                                        "exited with an error"
+                                    } else {
+                                        "could not be invoked"
+                                    };
+                                    out.push_str(&format!(
+                                        "\nwarning: binary upgraded, but automatic `rustport setup --refresh` {reason}.\n"
+                                    ));
+                                    if !outcome.refresh_output.trim().is_empty() {
+                                        out.push_str(&format!(
+                                            "  details: {}\n",
+                                            outcome.refresh_output.trim()
+                                        ));
+                                    }
+                                    out.push_str("  Run `rustport setup --refresh` manually to sync installed agent plugins and MCP snippets.\n");
+                                }
+                                write_stdout(&ui::highlight_human_output(&out, ui::Style::stdout()))
+                            }
+                            Err(e) => handle_err(&e),
+                        }
+                    }
                     Ok(false) => write_stdout(&format!(
                         "Update skipped (staying on v{}).\n",
                         report.current_version
@@ -881,6 +1022,8 @@ fn cmd_setup(args: &[String]) -> ExitCode {
     let mut skip_plugin = false;
     let mut opt_copy = false;
     let mut opt_symlink = false;
+    let mut refresh = false;
+    let mut explicit_global = false;
     let mut list_only = false;
     let mut assume_yes = false;
     let mut no_prompt = false;
@@ -897,13 +1040,17 @@ fn cmd_setup(args: &[String]) -> ExitCode {
                 Err(code) => return code,
             },
             "--all" => all_agents = true,
-            "-g" | "--global" => scope = setup::SetupScope::Global,
+            "-g" | "--global" => {
+                scope = setup::SetupScope::Global;
+                explicit_global = true;
+            }
             "--mcp" => opt_mcp = Some(true),
             "--skip-mcp" => skip_mcp = true,
             "--plugin" => opt_plugin = Some(true),
             "--skip-plugin" => skip_plugin = true,
             "--copy" => opt_copy = true,
             "--symlink" => opt_symlink = true,
+            "--refresh" => refresh = true,
             "-l" | "--list" => list_only = true,
             "-y" | "--yes" => assume_yes = true,
             "--no-prompt" => no_prompt = true,
@@ -933,6 +1080,12 @@ fn cmd_setup(args: &[String]) -> ExitCode {
         setup::SkillInstallMode::Copy
     };
 
+    if refresh && list_only {
+        return usage_err(
+            "--refresh scans already-installed plugins/MCP snippets and cannot be combined with --list, --copy, --symlink, --all, or --agent",
+        );
+    }
+
     let scope_root = setup::resolve_scope_root(scope);
     if list_only {
         let Some(root) = scope_root.as_deref() else {
@@ -958,6 +1111,32 @@ fn cmd_setup(args: &[String]) -> ExitCode {
         return usage_err(
             "--copy and --symlink require plugin installation (add --plugin or omit --mcp)",
         );
+    }
+
+    if refresh {
+        if opt_copy || opt_symlink || all_agents || !agent_specs.is_empty() || force {
+            return usage_err(
+                "--refresh scans already-installed plugins/MCP snippets and cannot be combined with --list, --copy, --symlink, --all, --agent, or --force",
+            );
+        }
+        if components.is_empty() {
+            return usage_err("both MCP and plugin refresh were skipped; nothing to refresh");
+        }
+        let scopes: &[setup::SetupScope] = if explicit_global {
+            &[setup::SetupScope::Global]
+        } else {
+            &[setup::SetupScope::Project, setup::SetupScope::Global]
+        };
+        return match setup::run_setup_refresh(scopes, components, dry_run) {
+            Ok(report) => {
+                if as_json {
+                    write_stdout(&report.to_json())
+                } else {
+                    write_stdout(&report.to_human())
+                }
+            }
+            Err(e) => handle_err(&e),
+        };
     }
 
     let interactive_allowed = !assume_yes

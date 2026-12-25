@@ -22,6 +22,7 @@ use crate::safety::SafetyLimits;
 use crate::scanner;
 use crate::sfc_convert::{self, SfcFormat};
 use crate::update;
+use crate::verify;
 
 /// Bounded request line length (convert inputs are capped at 8 MiB, plus
 /// JSON escaping overhead).
@@ -655,6 +656,17 @@ fn tools_list() -> Value {
             ),
         ),
         tool(
+            "verify",
+            "Audit a ported output directory against PORTING_STATE.json and PORTING_MANIFEST.json (read-only, symlink-safe), detecting missing modules/assets, orphaned files in src/converted/, manifest drift, and remaining {{rustport: ...}} placeholders. Returns JSON (schema_version: 1); audit drift is reported via passed=false with isError=false so agents can inspect structured findings.",
+            schema(
+                vec![
+                    ("output", "string", "Path to the ported output directory containing PORTING_STATE.json"),
+                    ("limit", "integer", "Maximum findings per category (1..=500, default 50)"),
+                ],
+                &["output"],
+            ),
+        ),
+        tool(
             "update",
             "Check rustport version status (std-only, offline-safe). Pass latest_version or release_json (from GitHub Releases or crates.io API) to compare against the installed version, or call with {} for release API URLs and upgrade commands. When update_available is true, ask the user to confirm (Yes / No) before running `cargo install rustport --locked --force` (or prebuilt download + SHA256SUMS.txt verification), refreshing local plugin files if installed, and verifying `rustport --version`.",
             schema(
@@ -752,6 +764,7 @@ fn call_tool(params: &Value) -> Value {
             "resume", "no_config", "only", "file",
         ],
         "status" => &["output", "limit"],
+        "verify" => &["output", "limit"],
         "update" => &["latest_version", "release_json"],
         other => return tool_error(format!("unknown tool '{}'", truncate_for_error(other))),
     };
@@ -846,6 +859,20 @@ fn call_tool(params: &Value) -> Value {
                 let status = porter::read_port_status(&PathBuf::from(output), limit)
                     .map_err(|e| e.message)?;
                 Ok((status.to_json(), false))
+            }
+            "verify" => {
+                let output = req_str(&args, "output")?;
+                check_path_arg(output)?;
+                let limit = opt_usize_range(
+                    &args,
+                    "limit",
+                    verify::DEFAULT_VERIFY_LIMIT,
+                    1,
+                    verify::MAX_VERIFY_LIMIT,
+                )?;
+                let report = verify::verify_port_output(&PathBuf::from(output), limit)
+                    .map_err(|e| e.message)?;
+                Ok((report.to_json(), false))
             }
             "port" => {
                 let source = req_str(&args, "source")?.to_string();
@@ -987,8 +1014,9 @@ mod tests {
             Value::Array(t) => t.clone(),
             _ => panic!("tools array"),
         };
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 10);
         assert!(tools.iter().any(|t| t.get("name").unwrap().as_str() == Some("port")));
+        assert!(tools.iter().any(|t| t.get("name").unwrap().as_str() == Some("verify")));
 
         let conv = call(
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"convert_jsx","arguments":{"input":"const A = () => <p>hi</p>;","framework":"leptos"}}}"#,

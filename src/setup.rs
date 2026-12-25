@@ -1350,6 +1350,499 @@ pub fn run_setup(
     )
 }
 
+
+const MAX_REFRESH_FILE_BYTES: u64 = 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct SetupRefreshItem {
+    pub scope: &'static str,
+    pub agent: &'static str,
+    pub label: &'static str,
+    pub kind: &'static str,
+    pub path: String,
+    pub action: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub struct SetupRefreshReport {
+    pub scopes: Vec<&'static str>,
+    pub dry_run: bool,
+    pub mcp: bool,
+    pub plugin: bool,
+    pub updated_count: usize,
+    pub up_to_date_count: usize,
+    pub items: Vec<SetupRefreshItem>,
+}
+
+impl SetupRefreshReport {
+    pub fn to_json(&self) -> String {
+        let mut scopes_json = String::from("[");
+        for (idx, s) in self.scopes.iter().enumerate() {
+            if idx > 0 {
+                scopes_json.push_str(", ");
+            }
+            scopes_json.push_str(&json::escape(s));
+        }
+        scopes_json.push(']');
+
+        let mut items_json = String::from("[");
+        for (idx, item) in self.items.iter().enumerate() {
+            if idx > 0 {
+                items_json.push(',');
+            }
+            items_json.push_str(&format!(
+                "\n    {{\"scope\": {}, \"agent\": {}, \"label\": {}, \"kind\": {}, \"path\": {}, \"action\": {}}}",
+                json::escape(item.scope),
+                json::escape(item.agent),
+                json::escape(item.label),
+                json::escape(item.kind),
+                json::escape(&item.path),
+                json::escape(item.action),
+            ));
+        }
+        if !self.items.is_empty() {
+            items_json.push_str("\n  ");
+        }
+        items_json.push(']');
+
+        format!(
+            concat!(
+                "{{\n",
+                "  \"schema_version\": 1,\n",
+                "  \"tool\": \"rustport\",\n",
+                "  \"command\": \"setup\",\n",
+                "  \"mode\": \"refresh\",\n",
+                "  \"scopes\": {},\n",
+                "  \"dry_run\": {},\n",
+                "  \"mcp\": {},\n",
+                "  \"plugin\": {},\n",
+                "  \"updated_count\": {},\n",
+                "  \"up_to_date_count\": {},\n",
+                "  \"items\": {}\n",
+                "}}\n"
+            ),
+            scopes_json,
+            self.dry_run,
+            self.mcp,
+            self.plugin,
+            self.updated_count,
+            self.up_to_date_count,
+            items_json,
+        )
+    }
+
+    pub fn to_human(&self) -> String {
+        let mut out = String::new();
+        let mode = if self.dry_run { "dry-run" } else { "applied" };
+        out.push_str(&format!(
+            "rustport setup --refresh ({}, {mode})\n",
+            self.scopes.join("+")
+        ));
+        out.push_str(&format!(
+            "  components: mcp={}, plugin={}\n",
+            self.mcp, self.plugin
+        ));
+        if self.items.is_empty() {
+            out.push_str("  refreshed: (no installed plugins or MCP snippets found)\n");
+            return out;
+        }
+        out.push_str(&format!(
+            "  summary: {} updated, {} up_to_date\n",
+            self.updated_count, self.up_to_date_count
+        ));
+        out.push_str("  items:\n");
+        for item in &self.items {
+            out.push_str(&format!(
+                "    - [{}] {} [{}:{}]: {}\n",
+                item.scope,
+                crate::update::sanitize_terminal_text(item.label),
+                item.kind,
+                item.action,
+                crate::update::sanitize_terminal_text(&item.path)
+            ));
+        }
+        out
+    }
+}
+
+fn read_existing_file_bounded(path: &Path, label: &str) -> Result<Vec<u8>, SafetyError> {
+    let meta = fs::symlink_metadata(path).map_err(|e| {
+        SafetyError::runtime(format!("failed to inspect installed file '{label}': {e}"))
+    })?;
+    if meta.file_type().is_symlink() || meta.is_dir() || is_windows_reparse_point(&meta) {
+        return Err(SafetyError::new(format!(
+            "safety block: refusing to refresh '{label}': destination is a symlink, reparse point, or directory"
+        )));
+    }
+    if meta.len() > MAX_REFRESH_FILE_BYTES {
+        return Err(SafetyError::new(format!(
+            "safety block: installed file '{label}' exceeds 1 MiB refresh limit"
+        )));
+    }
+    let mut file = safety::open_file_nofollow(path)?;
+    let fmeta = file.metadata().map_err(|e| {
+        SafetyError::runtime(format!("failed to stat opened file '{label}': {e}"))
+    })?;
+    if fmeta.file_type().is_symlink()
+        || fmeta.is_dir()
+        || is_windows_reparse_point(&fmeta)
+        || !fmeta.is_file()
+        || fmeta.len() > MAX_REFRESH_FILE_BYTES
+    {
+        return Err(SafetyError::new(format!(
+            "safety block: installed file '{label}' is not a regular file within the 1 MiB refresh limit"
+        )));
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(&mut file, MAX_REFRESH_FILE_BYTES + 1),
+        &mut bytes,
+    )
+    .map_err(|e| SafetyError::runtime(format!("failed to read installed file '{label}': {e}")))?;
+    if bytes.len() as u64 > MAX_REFRESH_FILE_BYTES {
+        return Err(SafetyError::new(format!(
+            "safety block: installed file '{label}' exceeds 1 MiB refresh limit"
+        )));
+    }
+    Ok(bytes)
+}
+
+enum RefreshCandidate {
+    File {
+        agent: &'static str,
+        label: &'static str,
+        kind: &'static str,
+        path: PathBuf,
+        expected: &'static str,
+        needs_update: bool,
+    },
+    SymlinkOk {
+        agent: &'static str,
+        label: &'static str,
+        path: PathBuf,
+    },
+}
+
+fn inspect_existing_skill_file(
+    skill_dir: &Path,
+    agent: &'static str,
+    label: &'static str,
+) -> Result<Option<RefreshCandidate>, SafetyError> {
+    validate_config_dir_no_symlink(skill_dir)?;
+    let skill_dest = skill_dir.join("SKILL.md");
+    match fs::symlink_metadata(&skill_dest) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(SafetyError::runtime(format!(
+            "failed to inspect installed skill '{label}': {e}"
+        ))),
+        Ok(_) => {
+            let existing = read_existing_file_bounded(&skill_dest, label)?;
+            let needs_update = existing != SKILL_MD_CONTENT.as_bytes();
+            Ok(Some(RefreshCandidate::File {
+                agent,
+                label,
+                kind: "plugin",
+                path: skill_dest,
+                expected: SKILL_MD_CONTENT,
+                needs_update,
+            }))
+        }
+    }
+}
+
+/// Scan only already-installed `SKILL.md` files (canonical + per-agent copies)
+/// and existing standalone MCP snippets in a single `scope`, diffing them
+/// against this binary's embedded templates and updating only outdated files.
+/// Never creates directories or files for unused harnesses.
+pub fn run_setup_refresh_in_scope(
+    scope: SetupScope,
+    components: SetupComponents,
+    dry_run: bool,
+    override_config_dir: Option<&Path>,
+    override_scope_root: Option<&Path>,
+) -> Result<Vec<SetupRefreshItem>, SafetyError> {
+    let config_dir = match override_config_dir {
+        Some(p) => Some(p.to_path_buf()),
+        None => resolve_snippet_dir(scope),
+    };
+    let scope_root = match override_scope_root {
+        Some(p) => Some(p.to_path_buf()),
+        None => resolve_scope_root(scope),
+    };
+
+    if let Some(ref p) = config_dir {
+        if !is_safe_base_dir(p) {
+            return Err(SafetyError::new(
+                "safety block: refresh config directory must be an absolute path without traversal or control chars",
+            ));
+        }
+    }
+    if let Some(ref p) = scope_root {
+        if !is_safe_base_dir(p) {
+            return Err(SafetyError::new(
+                "safety block: refresh scope root must be an absolute path without traversal or control chars",
+            ));
+        }
+    }
+
+    // Pass 1: discover and validate all existing targets before writing anything.
+    let mut candidates: Vec<RefreshCandidate> = Vec::new();
+
+    if components.plugin {
+        if let Some(ref root) = scope_root {
+            let canonical_dir = root.join(CANONICAL_SKILL_REL_DIR);
+            match fs::symlink_metadata(&canonical_dir) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || is_windows_reparse_point(&meta) || !meta.is_dir() {
+                        return Err(SafetyError::new(
+                            "safety block: canonical skill directory must be a real directory, not a symlink",
+                        ));
+                    }
+                    if let Some(cand) = inspect_existing_skill_file(
+                        &canonical_dir,
+                        AgentTarget::Generic.as_str(),
+                        "Canonical skill store",
+                    )? {
+                        candidates.push(cand);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(SafetyError::runtime(format!(
+                        "failed to inspect canonical skill directory: {e}"
+                    )));
+                }
+            }
+
+            for target in AgentTarget::ALL {
+                let rel_dir = target.skill_rel_dir(scope);
+                if rel_dir == CANONICAL_SKILL_REL_DIR {
+                    continue;
+                }
+                let skill_dir = root.join(rel_dir);
+                match fs::symlink_metadata(&skill_dir) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => {
+                        return Err(SafetyError::runtime(format!(
+                            "failed to inspect skill directory for '{}': {e}",
+                            target.as_str()
+                        )));
+                    }
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() {
+                            let parent = skill_dir.parent().ok_or_else(|| {
+                                SafetyError::new("safety block: skill symlink has no parent directory")
+                            })?;
+                            validate_config_dir_no_symlink(parent)?;
+                            let existing = fs::read_link(&skill_dir).map_err(|e| {
+                                SafetyError::runtime(format!(
+                                    "failed to read skill symlink '{}': {e}",
+                                    target.as_str()
+                                ))
+                            })?;
+                            let normalized = existing.to_string_lossy().replace('\\', "/");
+                            let normalized_trimmed = normalized.trim_end_matches('/');
+                            let expected_rel = canonical_relative_target(rel_dir);
+                            let matches_canonical = if cfg!(windows) {
+                                normalized_trimmed.eq_ignore_ascii_case(&expected_rel)
+                            } else {
+                                normalized_trimmed == expected_rel
+                            };
+                            if !matches_canonical {
+                                return Err(SafetyError::new(format!(
+                                    "safety block: existing symlink for '{}' does not point to canonical rustport skill store",
+                                    target.as_str()
+                                )));
+                            }
+                            candidates.push(RefreshCandidate::SymlinkOk {
+                                agent: target.as_str(),
+                                label: target.label(),
+                                path: skill_dir,
+                            });
+                            continue;
+                        }
+                        if is_windows_reparse_point(&meta) {
+                            return Err(SafetyError::new(format!(
+                                "safety block: existing reparse point/junction for '{}' is not a canonical rustport symlink",
+                                target.as_str()
+                            )));
+                        }
+                        if !meta.is_dir() {
+                            return Err(SafetyError::new(format!(
+                                "safety block: skill path for '{}' is not a directory",
+                                target.as_str()
+                            )));
+                        }
+                        if let Some(cand) =
+                            inspect_existing_skill_file(&skill_dir, target.as_str(), target.label())?
+                        {
+                            candidates.push(cand);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if components.mcp {
+        if let Some(ref cfg_dir) = config_dir {
+            match fs::symlink_metadata(cfg_dir) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(SafetyError::runtime(format!(
+                        "failed to inspect MCP snippet directory: {e}"
+                    )));
+                }
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || is_windows_reparse_point(&meta) || !meta.is_dir() {
+                        return Err(SafetyError::new(
+                            "safety block: MCP snippet directory must be a real directory, not a symlink",
+                        ));
+                    }
+                    validate_config_dir_no_symlink(cfg_dir)?;
+                    for target in AgentTarget::ALL {
+                        let fname = target.snippet_file_name();
+                        let dest = cfg_dir.join(fname);
+                        match fs::symlink_metadata(&dest) {
+                            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                            Err(e) => {
+                                return Err(SafetyError::runtime(format!(
+                                    "failed to inspect MCP snippet '{fname}': {e}"
+                                )));
+                            }
+                            Ok(_) => {
+                                let existing = read_existing_file_bounded(&dest, fname)?;
+                                let expected = target.snippet();
+                                let needs_update = existing != expected.as_bytes();
+                                candidates.push(RefreshCandidate::File {
+                                    agent: target.as_str(),
+                                    label: target.label(),
+                                    kind: "mcp",
+                                    path: dest,
+                                    expected,
+                                    needs_update,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 2: apply updates atomically (or report dry-run).
+    let mut items = Vec::with_capacity(candidates.len());
+    for cand in candidates {
+        match cand {
+            RefreshCandidate::SymlinkOk { agent, label, path } => {
+                items.push(SetupRefreshItem {
+                    scope: scope.as_str(),
+                    agent,
+                    label,
+                    kind: "plugin",
+                    path: path.to_string_lossy().replace('\\', "/"),
+                    action: "symlink_ok",
+                });
+            }
+            RefreshCandidate::File {
+                agent,
+                label,
+                kind,
+                path,
+                expected,
+                needs_update,
+            } => {
+                let action = if !needs_update {
+                    "up_to_date"
+                } else if dry_run {
+                    "would_update"
+                } else {
+                    write_or_plan_file(&path, expected, false, true, label)?;
+                    "updated"
+                };
+                items.push(SetupRefreshItem {
+                    scope: scope.as_str(),
+                    agent,
+                    label,
+                    kind,
+                    path: path.to_string_lossy().replace('\\', "/"),
+                    action,
+                });
+            }
+        }
+    }
+
+    Ok(items)
+}
+
+/// Refresh already-installed plugins (`SKILL.md`) and standalone MCP snippets
+/// across the requested `scopes`, deduplicating by exact normalized destination
+/// path so global-only locations (e.g. Antigravity & OpenCode) are still
+/// refreshed even when `cwd == HOME`.
+pub fn run_setup_refresh(
+    scopes: &[SetupScope],
+    components: SetupComponents,
+    dry_run: bool,
+) -> Result<SetupRefreshReport, SafetyError> {
+    let mut seen_scopes: Vec<&'static str> = Vec::new();
+    let mut seen_paths: Vec<String> = Vec::new();
+    let mut all_items: Vec<SetupRefreshItem> = Vec::new();
+
+    for &scope in scopes {
+        let root = resolve_scope_root(scope);
+        let cfg = resolve_snippet_dir(scope);
+        if root.is_none() && cfg.is_none() {
+            continue;
+        }
+        if !seen_scopes.contains(&scope.as_str()) {
+            seen_scopes.push(scope.as_str());
+        }
+        let items = run_setup_refresh_in_scope(
+            scope,
+            components,
+            dry_run,
+            cfg.as_deref(),
+            root.as_deref(),
+        )?;
+        for item in items {
+            let dedup_key = if cfg!(windows) {
+                item.path.to_ascii_lowercase()
+            } else {
+                item.path.clone()
+            };
+            if !seen_paths.contains(&dedup_key) {
+                seen_paths.push(dedup_key);
+                all_items.push(item);
+            }
+        }
+    }
+
+    if seen_scopes.is_empty() {
+        return Err(SafetyError::runtime(
+            "could not resolve any safe scope root or config directory for --refresh",
+        ));
+    }
+
+    let updated_count = all_items
+        .iter()
+        .filter(|i| matches!(i.action, "updated" | "would_update"))
+        .count();
+    let up_to_date_count = all_items
+        .iter()
+        .filter(|i| matches!(i.action, "up_to_date" | "symlink_ok"))
+        .count();
+
+    Ok(SetupRefreshReport {
+        scopes: seen_scopes,
+        dry_run,
+        mcp: components.mcp,
+        plugin: components.plugin,
+        updated_count,
+        up_to_date_count,
+        items: all_items,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1853,5 +2346,151 @@ mod tests {
         assert!(dry.to_human().contains("install_mode=symlink"));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn setup_refresh_updates_only_outdated_installed_plugins_and_mcp_snippets() {
+        let base = env::temp_dir().join(format!(
+            "rustport_setup_refresh_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let cfg_dir = base.join(".rustport");
+        let claude_skill_dir = base.join(".claude").join("skills").join("rustport");
+        let canonical_dir = base.join(".agents").join("skills").join("rustport");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::create_dir_all(&claude_skill_dir).unwrap();
+        fs::create_dir_all(&canonical_dir).unwrap();
+
+        // Outdated Claude SKILL.md + up-to-date canonical SKILL.md
+        fs::write(claude_skill_dir.join("SKILL.md"), "# stale v0.2.4 skill\n").unwrap();
+        fs::write(canonical_dir.join("SKILL.md"), SKILL_MD_CONTENT).unwrap();
+        // Outdated Claude MCP snippet + up-to-date Codex MCP snippet
+        fs::write(cfg_dir.join("mcp.claude.json"), "{\"old\": true}\n").unwrap();
+        fs::write(cfg_dir.join("mcp.codex.toml"), CODEX_SNIPPET_TOML).unwrap();
+
+        // Dry-run reports would_update without modifying files
+        let dry_items = run_setup_refresh_in_scope(
+            SetupScope::Project,
+            SetupComponents::default(),
+            true,
+            Some(&cfg_dir),
+            Some(&base),
+        )
+        .unwrap();
+        assert_eq!(dry_items.len(), 4);
+        assert!(dry_items.iter().any(|i| i.agent == "claude" && i.kind == "plugin" && i.action == "would_update"));
+        assert!(dry_items.iter().any(|i| i.agent == "generic" && i.kind == "plugin" && i.action == "up_to_date"));
+        assert!(dry_items.iter().any(|i| i.agent == "claude" && i.kind == "mcp" && i.action == "would_update"));
+        assert!(dry_items.iter().any(|i| i.agent == "codex" && i.kind == "mcp" && i.action == "up_to_date"));
+        assert_eq!(
+            fs::read_to_string(claude_skill_dir.join("SKILL.md")).unwrap(),
+            "# stale v0.2.4 skill\n"
+        );
+
+        // Apply refresh updates only outdated files and never creates unused harness dirs
+        let applied = run_setup_refresh_in_scope(
+            SetupScope::Project,
+            SetupComponents::default(),
+            false,
+            Some(&cfg_dir),
+            Some(&base),
+        )
+        .unwrap();
+        assert!(applied.iter().any(|i| i.agent == "claude" && i.kind == "plugin" && i.action == "updated"));
+        assert!(applied.iter().any(|i| i.agent == "claude" && i.kind == "mcp" && i.action == "updated"));
+        assert_eq!(
+            fs::read_to_string(claude_skill_dir.join("SKILL.md")).unwrap(),
+            SKILL_MD_CONTENT
+        );
+        assert_eq!(
+            fs::read_to_string(cfg_dir.join("mcp.claude.json")).unwrap(),
+            MCP_SNIPPET_JSON
+        );
+        // Unused harnesses must NOT be created
+        assert!(!base.join(".cursor").exists());
+        assert!(!base.join(".gemini").exists());
+        assert!(!cfg_dir.join("mcp.cursor.json").exists());
+
+        // Second run is 100% up_to_date
+        let second = run_setup_refresh_in_scope(
+            SetupScope::Project,
+            SetupComponents::default(),
+            false,
+            Some(&cfg_dir),
+            Some(&base),
+        )
+        .unwrap();
+        assert!(second.iter().all(|i| i.action == "up_to_date"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+
+    #[test]
+    fn setup_refresh_global_antigravity_and_opencode_and_report_rendering() {
+        let base = env::temp_dir().join(format!(
+            "rustport_setup_refresh_global_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let ag_global = base.join(".gemini").join("antigravity").join("global_skills").join("rustport");
+        let oc_global = base.join(".config").join("opencode").join("skills").join("rustport");
+        fs::create_dir_all(&ag_global).unwrap();
+        fs::create_dir_all(&oc_global).unwrap();
+        fs::write(ag_global.join("SKILL.md"), "# old global ag\n").unwrap();
+        fs::write(oc_global.join("SKILL.md"), "# old global oc\n").unwrap();
+
+        let items = run_setup_refresh_in_scope(
+            SetupScope::Global,
+            SetupComponents { mcp: false, plugin: true },
+            false,
+            Some(&base.join(".config").join("rustport")),
+            Some(&base),
+        )
+        .unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|i| i.action == "updated"));
+        assert_eq!(fs::read_to_string(ag_global.join("SKILL.md")).unwrap(), SKILL_MD_CONTENT);
+        assert_eq!(fs::read_to_string(oc_global.join("SKILL.md")).unwrap(), SKILL_MD_CONTENT);
+
+        let report = SetupRefreshReport {
+            scopes: vec!["global"],
+            dry_run: false,
+            mcp: false,
+            plugin: true,
+            updated_count: 2,
+            up_to_date_count: 0,
+            items,
+        };
+        assert!(report.to_human().contains("2 updated, 0 up_to_date"));
+        assert!(report.to_json().contains("\"mode\": \"refresh\""));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn setup_refresh_to_human_strips_terminal_escapes() {
+        let report = SetupRefreshReport {
+            scopes: vec!["project"],
+            dry_run: true,
+            mcp: false,
+            plugin: true,
+            updated_count: 1,
+            up_to_date_count: 0,
+            items: vec![SetupRefreshItem {
+                scope: "project",
+                agent: "canonical",
+                label: "Canonical skill store",
+                kind: "plugin",
+                path: "/tmp/evil\x1b[31m\x1b]52;c;ZGF0YQ==\x07\u{202E}/SKILL.md".to_string(),
+                action: "would_update",
+            }],
+        };
+        let human = report.to_human();
+        assert!(!human.contains('\x1b'));
+        assert!(!human.contains('\x07'));
+        assert!(!human.contains('\u{202E}'));
+        assert!(human.contains("/tmp/evil/SKILL.md"));
     }
 }

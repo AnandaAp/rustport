@@ -212,6 +212,40 @@ fn json_schema_key_sets_are_stable() {
         panic!("setup items array missing");
     }
 
+    let vbase = temp_root("schema_keys_verify");
+    let vout = vbase.join("out");
+    let vport = run(&[
+        "port",
+        "--source",
+        fixture,
+        "--output",
+        vout.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--json",
+    ]);
+    assert_eq!(vport.status.code(), Some(0));
+    let verify = parse_stdout_json(&run(&[
+        "verify",
+        "--output",
+        vout.to_str().unwrap(),
+        "--json",
+    ]));
+    assert_eq!(
+        json_keys(&verify),
+        [
+            "schema_version", "tool", "command", "output_dir", "framework", "passed",
+            "truncated", "expected_modules_count", "missing_modules_count",
+            "missing_assets_count", "orphaned_modules_count", "manifest_drift_count",
+            "symlink_violations_count", "placeholder_total", "missing_modules",
+            "missing_assets", "orphaned_modules", "manifest_drift", "symlink_violations",
+            "placeholders",
+        ]
+    );
+    assert_eq!(verify.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+    assert_eq!(verify.get("command"), Some(&rustport::json::Value::String("verify".into())));
+    let _ = fs::remove_dir_all(&vbase);
+
     let setup_list = parse_stdout_json(&run(&["setup", "--list", "--json"]));
     assert_eq!(
         json_keys(&setup_list),
@@ -1477,6 +1511,323 @@ fn v025_alpha01_setup_dry_run_json_and_non_tty_no_hang() {
         .output()
         .unwrap();
     assert_eq!(bad.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v030_rc01_setup_refresh_and_update_non_tty_e2e() {
+    let dir = temp_root("v030_rc01_refresh");
+    let fake_home = dir.join("home");
+    let project_dir = dir.join("proj");
+    let claude_skill = project_dir.join(".claude").join("skills").join("rustport");
+    let proj_cfg = project_dir.join(".rustport");
+    fs::create_dir_all(&fake_home).unwrap();
+    fs::create_dir_all(&claude_skill).unwrap();
+    fs::create_dir_all(&proj_cfg).unwrap();
+
+    fs::write(claude_skill.join("SKILL.md"), "# outdated skill\n").unwrap();
+    fs::write(proj_cfg.join("mcp.claude.json"), "{\"outdated\":true}\n").unwrap();
+
+    // 1. Incompatible flag combination exits 2
+    let bad = Command::new(bin())
+        .current_dir(&project_dir)
+        .env("HOME", &fake_home)
+        .env("USERPROFILE", &fake_home)
+        .env("XDG_CONFIG_HOME", fake_home.join(".config"))
+        .env("APPDATA", fake_home.join("AppData"))
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .args(["setup", "--refresh", "--list"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+
+    // 2. Dry-run reports 2 outdated items without touching disk
+    let dry = Command::new(bin())
+        .current_dir(&project_dir)
+        .env("HOME", &fake_home)
+        .env("USERPROFILE", &fake_home)
+        .env("XDG_CONFIG_HOME", fake_home.join(".config"))
+        .env("APPDATA", fake_home.join("AppData"))
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .args(["setup", "--refresh", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(dry.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&dry.stderr));
+    let dry_json = String::from_utf8(dry.stdout).unwrap();
+    let dv = rustport::json::parse(dry_json.trim()).unwrap();
+    assert!(matches!(dv.get("updated_count"), Some(rustport::json::Value::Number(n)) if *n == 2.0));
+    assert_eq!(fs::read_to_string(claude_skill.join("SKILL.md")).unwrap(), "# outdated skill\n");
+
+    // 3. Real refresh updates both installed plugin & MCP snippet and does not create unused harnesses
+    let applied = Command::new(bin())
+        .current_dir(&project_dir)
+        .env("HOME", &fake_home)
+        .env("USERPROFILE", &fake_home)
+        .env("XDG_CONFIG_HOME", fake_home.join(".config"))
+        .env("APPDATA", fake_home.join("AppData"))
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .args(["setup", "--refresh", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(applied.status.code(), Some(0));
+    let av = rustport::json::parse(String::from_utf8(applied.stdout).unwrap().trim()).unwrap();
+    assert!(matches!(av.get("updated_count"), Some(rustport::json::Value::Number(n)) if *n == 2.0));
+    assert_ne!(fs::read_to_string(claude_skill.join("SKILL.md")).unwrap(), "# outdated skill\n");
+    assert!(fs::read_to_string(proj_cfg.join("mcp.claude.json")).unwrap().contains("\"rustport\""));
+    assert!(!project_dir.join(".cursor").exists());
+
+    // 4. Non-TTY `rustport update --json` stays strictly offline and fast
+    let upd = Command::new(bin())
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .args(["update", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(upd.status.code(), Some(0));
+    let uv = rustport::json::parse(String::from_utf8(upd.stdout).unwrap().trim()).unwrap();
+    assert_eq!(uv.get("status").and_then(|v| v.as_str()), Some("check_required"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v030_alpha02_verify_cli_strict_and_mcp_e2e() {
+    let dir = temp_root("v030_alpha02_verify");
+    let src = dir.join("src_app");
+    let out = dir.join("out_app");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(
+        src.join("package.json"),
+        r#"{"name":"demo","dependencies":{"react":"18.2.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/Home.jsx"),
+        "export default function Home() { return <main><h1>Hello</h1></main>; }\n",
+    )
+    .unwrap();
+
+    // 1. Port project cleanly
+    let port_run = Command::new(bin())
+        .args(["port", "--source"])
+        .arg(&src)
+        .arg("--output")
+        .arg(&out)
+        .args(["--framework", "dioxus", "--no-config"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        port_run.status.code(),
+        Some(0),
+        "port failed: {}",
+        String::from_utf8_lossy(&port_run.stderr)
+    );
+
+    // 2. Clean output passes `rustport verify --strict --json` with exit 0
+    let clean = Command::new(bin())
+        .args(["verify", "--output"])
+        .arg(&out)
+        .args(["--strict", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        clean.status.code(),
+        Some(0),
+        "clean verify stderr: {}",
+        String::from_utf8_lossy(&clean.stderr)
+    );
+    let clean_out = String::from_utf8(clean.stdout).unwrap();
+    assert!(clean_out.contains("\"schema_version\": 1"), "{clean_out}");
+    assert!(clean_out.contains("\"command\": \"verify\""), "{clean_out}");
+    assert!(clean_out.contains("\"passed\": true"), "{clean_out}");
+
+    // 3. Inject drift: orphaned file + placeholder
+    fs::write(
+        out.join("src/converted/orphan_extra.rs"),
+        "// {{rustport: unresolved expr}}\npub fn orphan() {}\n",
+    )
+    .unwrap();
+
+    // Non-strict verify exits 0 with passed: false
+    let drifted = Command::new(bin())
+        .args(["verify", "--output"])
+        .arg(&out)
+        .args(["--json"])
+        .output()
+        .unwrap();
+    assert_eq!(drifted.status.code(), Some(0));
+    let drifted_out = String::from_utf8(drifted.stdout).unwrap();
+    assert!(drifted_out.contains("\"passed\": false"), "{drifted_out}");
+    assert!(drifted_out.contains("src/converted/orphan_extra.rs"), "{drifted_out}");
+    assert!(drifted_out.contains("\"placeholder_total\": 1"), "{drifted_out}");
+
+    // Strict verify exits 1 on drift
+    let strict_fail = Command::new(bin())
+        .args(["verify", "--output"])
+        .arg(&out)
+        .args(["--strict"])
+        .output()
+        .unwrap();
+    assert_eq!(strict_fail.status.code(), Some(1));
+    let strict_human = String::from_utf8(strict_fail.stdout).unwrap();
+    assert!(strict_human.contains("DRIFT DETECTED"), "{strict_human}");
+
+    // Invalid --limit and duplicate --output / --limit exit 2
+    let bad_limit = Command::new(bin())
+        .args(["verify", "--output"])
+        .arg(&out)
+        .args(["--limit", "0"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_limit.status.code(), Some(2));
+
+    let dup_out = Command::new(bin())
+        .args(["verify", "--output"])
+        .arg(&out)
+        .arg("--output")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert_eq!(dup_out.status.code(), Some(2));
+
+    let dup_limit = Command::new(bin())
+        .args(["verify", "--output"])
+        .arg(&out)
+        .args(["--limit", "10", "--limit", "20"])
+        .output()
+        .unwrap();
+    assert_eq!(dup_limit.status.code(), Some(2));
+
+    // 4. MCP `verify` tool returns structured verify JSON
+    let out_escaped = out.to_string_lossy().replace('\\', "\\\\");
+    let mcp_req = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"verify\",\"arguments\":{{\"output\":\"{out_escaped}\",\"limit\":20}}}}}}\n"
+    );
+    let mut child = Command::new(bin())
+        .args(["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        child.stdin.as_mut().unwrap().write_all(mcp_req.as_bytes()).unwrap();
+    }
+    let mcp_out = child.wait_with_output().unwrap();
+    assert_eq!(mcp_out.status.code(), Some(0));
+    let mcp_stdout = String::from_utf8(mcp_out.stdout).unwrap();
+    assert!(mcp_stdout.contains("\\\"command\\\": \\\"verify\\\""), "{mcp_stdout}");
+    assert!(mcp_stdout.contains("\\\"passed\\\": false"), "{mcp_stdout}");
+    assert!(mcp_stdout.contains("orphan_extra.rs"), "{mcp_stdout}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v030_alpha03_native_gui_hints_egui_iced_slint_e2e() {
+    let dir = temp_root("v030_alpha03_gui_hints");
+    let src = dir.join("gui_src");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(
+        src.join("src/main.py"),
+        "from PyQt6.QtWidgets import QVBoxLayout, QPushButton, QLineEdit\nlayout = QVBoxLayout()\nbtn = QPushButton('OK')\nedit = QLineEdit()\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/panel.jsx"),
+        "export const Panel = () => <form><input type=\"range\" /><button>Apply</button></form>;\n",
+    )
+    .unwrap();
+
+    for (fw, expected_api) in [
+        ("egui", "ui.vertical"),
+        ("iced", "column!"),
+        ("slint", "VerticalBox"),
+    ] {
+        let out = dir.join(format!("out_{fw}"));
+        let run_port = Command::new(bin())
+            .args(["port", "--source"])
+            .arg(&src)
+            .arg("--output")
+            .arg(&out)
+            .args(["--framework", fw, "--no-config"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            run_port.status.code(),
+            Some(0),
+            "port {fw} failed: {}",
+            String::from_utf8_lossy(&run_port.stderr)
+        );
+        let ui_hints = fs::read_to_string(out.join("src/ui_hints.rs")).unwrap();
+        assert!(ui_hints.contains("pub const GUI_HINTS"), "{fw}: {ui_hints}");
+        assert!(ui_hints.contains("pub notes: &'static str,"), "{fw}: {ui_hints}");
+        assert!(ui_hints.contains(expected_api), "{fw}: {ui_hints}");
+        let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
+        assert!(main_rs.contains("pub mod ui_hints;"), "{fw}: {main_rs}");
+        let plan = fs::read_to_string(out.join("PORTING_PLAN.md")).unwrap();
+        assert!(plan.contains("## Native GUI Layout & Widget Mapping Hints"), "{fw}: {plan}");
+        assert!(plan.contains("| Notes |"), "{fw}: {plan}");
+        assert!(plan.contains("QVBoxLayout"), "{fw}: {plan}");
+        assert!(plan.contains("Top-to-bottom container layout"), "{fw}: {plan}");
+
+        // `rustport verify --strict` must pass cleanly on the scaffolded GUI output
+        let verify = Command::new(bin())
+            .args(["verify", "--output"])
+            .arg(&out)
+            .args(["--strict", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            verify.status.code(),
+            Some(0),
+            "verify {fw} failed: {}",
+            String::from_utf8_lossy(&verify.stdout)
+        );
+    }
+
+    // --dry-run plans src/ui_hints.rs without writing to disk
+    let out_dry = dir.join("out_egui_dry");
+    let dry_run = Command::new(bin())
+        .args(["port", "--source"])
+        .arg(&src)
+        .arg("--output")
+        .arg(&out_dry)
+        .args(["--framework", "egui", "--dry-run", "--json", "--no-config"])
+        .output()
+        .unwrap();
+    assert_eq!(dry_run.status.code(), Some(0));
+    let dry_stdout = String::from_utf8(dry_run.stdout).unwrap();
+    assert!(dry_stdout.contains("src/ui_hints.rs"), "{dry_stdout}");
+    assert!(!out_dry.join("src/ui_hints.rs").exists());
+
+    // --resume emits warning when src/ui_hints.rs is newly generated while src/main.rs is preserved
+    let out_resume = dir.join("out_egui_resume");
+    let first_port = Command::new(bin())
+        .args(["port", "--source"])
+        .arg(&src)
+        .arg("--output")
+        .arg(&out_resume)
+        .args(["--framework", "egui", "--no-config"])
+        .output()
+        .unwrap();
+    assert_eq!(first_port.status.code(), Some(0));
+    fs::remove_file(out_resume.join("src/ui_hints.rs")).unwrap();
+    let resume_port = Command::new(bin())
+        .args(["port", "--source"])
+        .arg(&src)
+        .arg("--output")
+        .arg(&out_resume)
+        .args(["--framework", "egui", "--resume", "--json", "--no-config"])
+        .output()
+        .unwrap();
+    assert_eq!(resume_port.status.code(), Some(0));
+    let resume_stdout = String::from_utf8(resume_port.stdout).unwrap();
+    assert!(
+        resume_stdout.contains("src/ui_hints.rs was generated during --resume while existing src/main.rs was preserved"),
+        "{resume_stdout}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
