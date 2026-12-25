@@ -559,14 +559,7 @@ fn is_url_attr(name: &str) -> bool {
 }
 
 fn is_bidi_or_zero_width(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{FEFF}'
-    )
+    crate::safety::is_bidi_or_zero_width(c)
 }
 
 /// Detect dangerous executable URL schemes (`javascript:`, `vbscript:`, and any
@@ -614,15 +607,198 @@ fn dangerous_url_scheme(val: &str) -> Option<&'static str> {
     None
 }
 
+/// A single image candidate extracted from an HTML `srcset` attribute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SrcsetCandidate {
+    pub url: String,
+    pub descriptor: Option<String>,
+}
+
+/// Result of parsing an HTML `srcset` attribute with bounded caps and scheme filtering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SrcsetParseResult {
+    pub candidates: Vec<SrcsetCandidate>,
+    pub opaque_spans: Vec<crate::safety::OpaqueSpan>,
+    pub rejected_schemes: Vec<&'static str>,
+}
+
+fn is_ascii_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\x0C' | b'\r')
+}
+
+/// Validate a single `srcset` candidate URL against the strict `v0.3.1` allowlist:
+/// only `http`, `https`, and same-origin relative paths are permitted; `javascript:`,
+/// `data:`, `vbscript:`, protocol-relative `//`, and any other explicit URI scheme
+/// are unconditionally rejected. Scans only a bounded prefix so oversized URLs stay O(1).
+fn disallowed_srcset_scheme(url: &str) -> Option<&'static str> {
+    const MAX_SCHEME_PREFIX_CHARS: usize = 64;
+    let normalized: String = url
+        .chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace() && !is_bidi_or_zero_width(*c))
+        .take(MAX_SCHEME_PREFIX_CHARS)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if normalized.starts_with("javascript:") {
+        return Some("javascript:");
+    }
+    if normalized.starts_with("vbscript:") {
+        return Some("vbscript:");
+    }
+    if normalized.starts_with("data:") {
+        const NAMED_DATA: &[&str] = &[
+            "data:text/html",
+            "data:image/svg+xml",
+            "data:application/xhtml+xml",
+        ];
+        return NAMED_DATA
+            .iter()
+            .copied()
+            .find(|prefix| normalized.starts_with(prefix))
+            .or(Some("data:"));
+    }
+    if normalized.starts_with("//") {
+        return Some("protocol-relative:");
+    }
+    if normalized.starts_with("http:") || normalized.starts_with("https:") {
+        return None;
+    }
+    // Any colon before `/`, `?`, or `#` denotes an explicit URI scheme.
+    for ch in normalized.chars() {
+        match ch {
+            ':' => return Some("disallowed-scheme:"),
+            '/' | '?' | '#' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Parse an HTML `srcset` attribute in `O(n)` single-pass time using the HTML Living
+/// Standard image candidate string algorithm (preserving embedded commas in URLs),
+/// enforcing `MAX_SRCSET_CANDIDATES` (32) across all seen candidates,
+/// `MAX_SRCSET_URL_BYTES` (2048), and `http`/`https`/relative scheme allowlisting.
+pub fn parse_srcset(raw: &str) -> SrcsetParseResult {
+    use crate::safety::{
+        OpaqueSpan, OpaqueSpanKind, OpaqueSpanReason, MAX_SRCSET_CANDIDATES, MAX_SRCSET_URL_BYTES,
+    };
+
+    let bytes = raw.as_bytes();
+    let len = bytes.len();
+    let mut pos = 0;
+    let mut seen_candidates: usize = 0;
+    let mut candidates = Vec::new();
+    let mut opaque_spans = Vec::new();
+    let mut rejected_schemes = Vec::new();
+
+    while pos < len {
+        // 1. Skip leading ASCII whitespace and stray commas.
+        while pos < len && (is_ascii_ws(bytes[pos]) || bytes[pos] == b',') {
+            pos += 1;
+        }
+        if pos >= len {
+            break;
+        }
+        if seen_candidates >= MAX_SRCSET_CANDIDATES {
+            opaque_spans.push(OpaqueSpan {
+                kind: OpaqueSpanKind::Srcset,
+                byte_offset: pos,
+                reason: OpaqueSpanReason::ItemCap,
+            });
+            break;
+        }
+
+        // 2. Collect URL up to next ASCII whitespace.
+        let url_start = pos;
+        while pos < len && !is_ascii_ws(bytes[pos]) {
+            pos += 1;
+        }
+        let url_raw = &raw[url_start..pos];
+
+        // Per HTML Living Standard: trailing commas terminate the URL with no descriptor.
+        let (url_trimmed, descriptor) = if url_raw.ends_with(',') {
+            (url_raw.trim_end_matches(','), None)
+        } else {
+            // Skip ASCII whitespace, then scan descriptor until `,` outside parens or EOF.
+            while pos < len && is_ascii_ws(bytes[pos]) {
+                pos += 1;
+            }
+            let desc_start = pos;
+            let mut paren_depth: usize = 0;
+            while pos < len {
+                match bytes[pos] {
+                    b'(' => {
+                        paren_depth = paren_depth.saturating_add(1);
+                        pos += 1;
+                    }
+                    b')' => {
+                        paren_depth = paren_depth.saturating_sub(1);
+                        pos += 1;
+                    }
+                    b',' if paren_depth == 0 => {
+                        break;
+                    }
+                    _ => {
+                        pos += 1;
+                    }
+                }
+            }
+            let desc = raw[desc_start..pos].trim();
+            if pos < len && bytes[pos] == b',' {
+                pos += 1;
+            }
+            let desc_opt = if desc.is_empty() {
+                None
+            } else {
+                Some(desc.to_string())
+            };
+            (url_raw, desc_opt)
+        };
+
+        if url_trimmed.is_empty() {
+            continue;
+        }
+        seen_candidates = seen_candidates.saturating_add(1);
+        // Check scheme BEFORE byte-cap skip so oversized `javascript:` / `data:` URLs
+        // cannot bypass scheme rejection.
+        if let Some(scheme) = disallowed_srcset_scheme(url_trimmed) {
+            rejected_schemes.push(scheme);
+            continue;
+        }
+        if url_trimmed.len() > MAX_SRCSET_URL_BYTES {
+            opaque_spans.push(OpaqueSpan {
+                kind: OpaqueSpanKind::Srcset,
+                byte_offset: url_start,
+                reason: OpaqueSpanReason::ByteCap,
+            });
+            continue;
+        }
+
+        candidates.push(SrcsetCandidate {
+            url: url_trimmed.to_string(),
+            descriptor,
+        });
+    }
+
+    SrcsetParseResult {
+        candidates,
+        opaque_spans,
+        rejected_schemes,
+    }
+}
+
 /// Check a URL-bearing HTML attribute value for dangerous schemes.
-/// For `srcset`, every comma-separated candidate is checked individually so
-/// secondary candidates cannot smuggle `javascript:` or active `data:` URLs.
+/// For `srcset`, uses the HTML Living Standard `srcset` tokenizer so embedded
+/// URL commas parse intact, disallowed schemes (`javascript:`, `data:`,
+/// `vbscript:`, `//`) are unconditionally rejected, and cap-exceeded `srcset`
+/// attributes fail closed instead of allowing unvalidated trailing candidates.
 fn dangerous_url_attr_scheme(attr: &str, val: &str) -> Option<&'static str> {
     if attr.eq_ignore_ascii_case("srcset") {
-        for candidate in val.split(',') {
-            if let Some(scheme) = dangerous_url_scheme(candidate) {
-                return Some(scheme);
-            }
+        let parsed = parse_srcset(val);
+        if let Some(scheme) = parsed.rejected_schemes.into_iter().next() {
+            return Some(scheme);
+        }
+        if !parsed.opaque_spans.is_empty() {
+            return Some("srcset-cap-exceeded:");
         }
         None
     } else {
@@ -1688,7 +1864,7 @@ mod tests {
         );
         assert_eq!(
             dangerous_url_attr_scheme("srcset", "safe.png 1x, data:image/png;base64,iVBORw0KGgo= 2x"),
-            None
+            Some("data:")
         );
         let srcset_html = r#"<img srcset="safe.png 1x, javascript:alert(1) 2x" />"#;
         let srcset_out = convert_html(srcset_html, HtmlTarget::LeptosView, "SrcsetCheck");
@@ -1725,5 +1901,92 @@ mod tests {
             assert!(out.contains("https://example.com"), "{out}");
             assert!(out.contains("data:image/png;base64,AAAA"), "{out}");
         }
+    }
+
+    #[test]
+    fn srcset_tokenizer_preserves_embedded_commas_and_enforces_caps_and_schemes() {
+        // Embedded commas inside CDN URLs stay intact.
+        let cdn = "https://cdn.example.com/w_400,q_80/hero.jpg 1x, https://cdn.example.com/w_800,q_80/hero.jpg 2x";
+        let res = parse_srcset(cdn);
+        assert!(res.rejected_schemes.is_empty());
+        assert!(res.opaque_spans.is_empty());
+        assert_eq!(res.candidates.len(), 2);
+        assert_eq!(res.candidates[0].url, "https://cdn.example.com/w_400,q_80/hero.jpg");
+        assert_eq!(res.candidates[0].descriptor.as_deref(), Some("1x"));
+        assert_eq!(res.candidates[1].url, "https://cdn.example.com/w_800,q_80/hero.jpg");
+        assert_eq!(res.candidates[1].descriptor.as_deref(), Some("2x"));
+
+        // Relative paths and trailing-comma bare URLs work.
+        let rel = "/img/a,1.png, ./img/b.png 2x";
+        let rel_res = parse_srcset(rel);
+        assert_eq!(rel_res.candidates.len(), 2);
+        assert_eq!(rel_res.candidates[0].url, "/img/a,1.png");
+        assert_eq!(rel_res.candidates[0].descriptor, None);
+        assert_eq!(rel_res.candidates[1].url, "./img/b.png");
+        assert_eq!(rel_res.candidates[1].descriptor.as_deref(), Some("2x"));
+
+        // Reject javascript:, data:, vbscript: unconditionally in srcset.
+        let bad = "javascript:alert(1) 1x, data:image/png;base64,AAAA 2x, vbscript:msgbox(1) 3x, https://ok.example/a.jpg 4x";
+        let bad_res = parse_srcset(bad);
+        assert_eq!(bad_res.candidates.len(), 1);
+        assert_eq!(bad_res.candidates[0].url, "https://ok.example/a.jpg");
+        assert_eq!(bad_res.rejected_schemes, vec!["javascript:", "data:", "vbscript:"]);
+
+        // 32-candidate cap emits OpaqueSpan::ItemCap and stops cleanly.
+        let many: String = (0..40)
+            .map(|i| format!("https://cdn.example.com/img_{i}.jpg {}w", (i + 1) * 100))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let many_res = parse_srcset(&many);
+        assert_eq!(many_res.candidates.len(), crate::safety::MAX_SRCSET_CANDIDATES);
+        assert_eq!(many_res.opaque_spans.len(), 1);
+        assert_eq!(many_res.opaque_spans[0].kind, crate::safety::OpaqueSpanKind::Srcset);
+        assert_eq!(many_res.opaque_spans[0].reason, crate::safety::OpaqueSpanReason::ItemCap);
+
+        // 2048-byte URL cap emits OpaqueSpan::ByteCap and skips oversized URL.
+        let huge_url = format!("https://cdn.example.com/{}.jpg 1x, /ok.jpg 2x", "a".repeat(2100));
+        let huge_res = parse_srcset(&huge_url);
+        assert_eq!(huge_res.candidates.len(), 1);
+        assert_eq!(huge_res.candidates[0].url, "/ok.jpg");
+        assert_eq!(huge_res.opaque_spans.len(), 1);
+        assert_eq!(huge_res.opaque_spans[0].reason, crate::safety::OpaqueSpanReason::ByteCap);
+        // Oversized srcset fails closed in dangerous_url_attr_scheme.
+        assert_eq!(
+            dangerous_url_attr_scheme("srcset", &huge_url),
+            Some("srcset-cap-exceeded:")
+        );
+
+        // Cap bypass guard: >32 valid candidates followed by javascript: fails closed.
+        let cap_bypass = format!("{many}, javascript:alert(1) 99x");
+        assert_eq!(
+            dangerous_url_attr_scheme("srcset", &cap_bypass),
+            Some("srcset-cap-exceeded:")
+        );
+
+        // Byte-cap bypass guard: oversized javascript:/data: URLs are still rejected by scheme.
+        let huge_js = format!("javascript:alert(1)//{} 1x", "a".repeat(2100));
+        assert_eq!(
+            dangerous_url_attr_scheme("srcset", &huge_js),
+            Some("javascript:")
+        );
+        let huge_data = format!("data:text/html,{} 1x", "a".repeat(2100));
+        assert_eq!(
+            dangerous_url_attr_scheme("srcset", &huge_data),
+            Some("data:text/html")
+        );
+
+        // Unbounded allocation guard: 1000 rejected entries stop at 32 seen candidates.
+        let flood = "javascript:a, ".repeat(1000);
+        let flood_res = parse_srcset(&flood);
+        assert!(flood_res.candidates.is_empty());
+        assert_eq!(flood_res.rejected_schemes.len(), crate::safety::MAX_SRCSET_CANDIDATES);
+        assert_eq!(flood_res.opaque_spans.len(), 1);
+        assert_eq!(flood_res.opaque_spans[0].reason, crate::safety::OpaqueSpanReason::ItemCap);
+
+        // Protocol-relative URLs are rejected in srcset.
+        assert_eq!(
+            dangerous_url_attr_scheme("srcset", "//evil.example/a.png 1x"),
+            Some("protocol-relative:")
+        );
     }
 }

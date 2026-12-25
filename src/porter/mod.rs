@@ -369,6 +369,11 @@ pub fn run_port_with_only(
     } else {
         None
     };
+    let persisted_target_version = if opts.resume && resume_state.is_some() {
+        manifest::load_manifest_target_version(&out_root)?
+    } else {
+        None
+    };
 
     let mut report = PortReport {
         dry_run: opts.limits.dry_run,
@@ -414,6 +419,16 @@ pub fn run_port_with_only(
     let mut styles: Vec<StyleMapping> = Vec::new();
     if let Some(state) = &resume_state {
         report.resumed = true;
+        if let (Some(persisted), Some(expected)) =
+            (persisted_target_version.as_deref(), fw.target_crate_version())
+        {
+            if persisted != expected {
+                report.warnings.push(format!(
+                    "PORTING_MANIFEST.json recorded target_crate_version '{persisted}' for '{}', which differs from current pin '{expected}'",
+                    fw.id
+                ));
+            }
+        }
         let actionable: Vec<&String> = scan
             .html_files
             .iter()

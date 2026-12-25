@@ -7,59 +7,7 @@ pub fn cargo_toml(framework_id: &str, package_name: &str) -> String {
 }
 
 fn is_rust_keyword(s: &str) -> bool {
-    matches!(
-        s,
-        "as" | "async"
-            | "await"
-            | "break"
-            | "const"
-            | "continue"
-            | "crate"
-            | "dyn"
-            | "else"
-            | "enum"
-            | "extern"
-            | "false"
-            | "fn"
-            | "for"
-            | "if"
-            | "impl"
-            | "in"
-            | "let"
-            | "loop"
-            | "match"
-            | "mod"
-            | "move"
-            | "mut"
-            | "pub"
-            | "ref"
-            | "return"
-            | "self"
-            | "Self"
-            | "static"
-            | "struct"
-            | "super"
-            | "trait"
-            | "true"
-            | "type"
-            | "unsafe"
-            | "use"
-            | "where"
-            | "while"
-            | "abstract"
-            | "become"
-            | "box"
-            | "do"
-            | "final"
-            | "macro"
-            | "override"
-            | "priv"
-            | "try"
-            | "typeof"
-            | "unsized"
-            | "virtual"
-            | "yield"
-    )
+    safety::is_rust_reserved_ident(s)
 }
 
 fn sanitize_cargo_pkg_name(raw: &str) -> String {
@@ -99,20 +47,8 @@ fn is_safe_mod_ident(raw: &str) -> bool {
             .unwrap_or(true)
 }
 
-fn is_control_or_bidi(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{061C}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{FEFF}'
-        )
-}
-
 fn strip_control_and_bidi(raw: &str) -> String {
-    raw.chars().filter(|c| !is_control_or_bidi(*c)).collect()
+    safety::strip_control_and_bidi(raw)
 }
 
 fn is_safe_style_path(raw: &str) -> bool {
@@ -472,7 +408,7 @@ fn main() -> eframe::Result {{
             };
             format!(
                 r#"use iced::widget::{{column, text}};
-use iced::Element;
+use iced::{{Element, Task}};
 
 {ui_hints_mod}#[derive(Default)]
 struct App;
@@ -481,7 +417,9 @@ struct App;
 enum Message {{}}
 
 impl App {{
-    fn update(&mut self, _message: Message) {{}}
+    fn update(&mut self, _message: Message) -> Task<Message> {{
+        Task::none()
+    }}
 
     fn view(&self) -> Element<'_, Message> {{
         column![
@@ -495,7 +433,7 @@ impl App {{
 }}
 
 pub fn main() -> iced::Result {{
-    iced::run("{safe_title}", App::update, App::view)
+    iced::application("{safe_title}", App::update, App::view).run()
 }}
 "#
             )
@@ -806,5 +744,22 @@ mod tests {
     #[should_panic(expected = "unknown framework id")]
     fn unknown_framework_id_panics() {
         let _ = cargo_toml("nope", "demo_app");
+    }
+
+    #[test]
+    fn pins_eframe_031_and_iced_013_application_task() {
+        let egui_toml = cargo_toml("egui", "demo_egui");
+        assert!(egui_toml.contains("eframe = \"0.31\""), "{egui_toml}");
+
+        let iced_toml = cargo_toml("iced", "demo_iced");
+        assert!(iced_toml.contains("iced = \"0.13\""), "{iced_toml}");
+
+        let iced_main = main_rs("iced", "Demo Iced", &[]);
+        assert!(iced_main.contains("use iced::{Element, Task};"), "{iced_main}");
+        assert!(iced_main.contains("Task::none()"), "{iced_main}");
+        assert!(
+            iced_main.contains("iced::application(\"Demo Iced\", App::update, App::view).run()"),
+            "{iced_main}"
+        );
     }
 }

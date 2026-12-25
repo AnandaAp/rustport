@@ -25,6 +25,8 @@ rustport port --source ./my-react-app --output ./my-dioxus-app --framework dioxu
 rustport verify --output ./my-dioxus-app --strict   # audit output drift, orphans, and {{rustport:...}} placeholders
 ```
 
+Note: MSRV `1.70` applies to the `rustport` CLI binary itself; generated desktop scaffolds pin upstream crate versions (`eframe = "0.31"` for `egui`, `iced = "0.13"`) that follow their respective crate MSRVs.
+
 Or let your coding agent drive it over MCP: `rustport mcp` exposes scan, convert
 and port as native tools, with writes gated behind an explicit confirm.
 

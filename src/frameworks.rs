@@ -64,6 +64,15 @@ impl FrameworkInfo {
     pub fn main_rs(&self, app_title: &str, converted_mods: &[String]) -> String {
         templates::main_rs(self.id, app_title, converted_mods)
     }
+
+    /// Pinned upstream crate minor version for native GUI targets (`eframe` / `iced`).
+    pub fn target_crate_version(&self) -> Option<&'static str> {
+        match self.id {
+            "egui" => Some("0.31"),
+            "iced" => Some("0.13"),
+            _ => None,
+        }
+    }
 }
 
 pub const FRAMEWORKS: &[FrameworkInfo] = &[

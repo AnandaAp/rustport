@@ -237,7 +237,8 @@ fn json_schema_key_sets_are_stable() {
             "schema_version", "tool", "command", "output_dir", "framework", "passed",
             "truncated", "expected_modules_count", "missing_modules_count",
             "missing_assets_count", "orphaned_modules_count", "manifest_drift_count",
-            "symlink_violations_count", "placeholder_total", "missing_modules",
+            "symlink_violations_count", "placeholder_total", "hook_todo_count",
+            "lowering_loss_count", "missing_modules",
             "missing_assets", "orphaned_modules", "manifest_drift", "symlink_violations",
             "placeholders",
         ]

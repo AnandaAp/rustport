@@ -13,7 +13,7 @@ use crate::frameworks::HtmlTarget;
 use crate::html_convert;
 use crate::html_parser::{is_void_tag, Node};
 
-const MAX_JSX_DEPTH: usize = 64;
+const MAX_JSX_DEPTH: usize = crate::safety::MAX_NESTING_DEPTH;
 const MAX_PLACEHOLDER_CHARS: usize = 80;
 
 /// Convert JSX/TSX source into a Rust component for `target`.

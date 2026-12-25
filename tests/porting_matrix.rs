@@ -440,3 +440,140 @@ fn port_files_only_generates_only_rs_files() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn verify_audits_present_gated_artifacts_and_passes_v030_repo_without_ui_hints() {
+    let base = std::env::temp_dir().join(format!(
+        "rustport_v031_verify_gated_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("src")).unwrap();
+
+    // Minimal v0.3.0-style egui output without src/ui_hints.rs.
+    std::fs::write(
+        base.join("PORTING_STATE.json"),
+        r#"{"schema_version":1,"tool":"rustport","framework":"egui","truncated":false,"converted_modules":[],"preexisting_modules":[],"module_sources":[],"styles":[],"assets":[],"warnings":[],"pending":[]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        base.join("PORTING_MANIFEST.json"),
+        r#"{"schema_version":1,"tool":"rustport","framework":{"id":"egui"},"html_files":[],"jsx_files":[],"sfc_files":[],"css_files":[],"asset_files":[],"code_files_pending_port":[],"excluded_files":[],"warnings":[]}"#,
+    )
+    .unwrap();
+    std::fs::write(base.join("src").join("main.rs"), "fn main() {}\n").unwrap();
+
+    // 1. Absent src/ui_hints.rs passes cleanly on upgrade.
+    let clean = rustport::verify::verify_port_output(&base, 50).unwrap();
+    assert!(clean.passed, "v0.3.0 repo without ui_hints.rs should pass: {:?}", clean.manifest_drift);
+    assert_eq!(clean.hook_todo_count, 0);
+    assert_eq!(clean.lowering_loss_count, 0);
+
+    // 2. Present src/routes.rs with unbalanced braces and src/commands.rs with TODO(rustport) are audited.
+    std::fs::write(base.join("src").join("routes.rs"), "pub fn routes() {\n").unwrap();
+    std::fs::write(
+        base.join("src").join("commands.rs"),
+        "pub fn cmd() { // TODO(rustport): implement handler\n}\n",
+    )
+    .unwrap();
+    let audited = rustport::verify::verify_port_output(&base, 50).unwrap();
+    assert!(!audited.passed);
+    assert!(
+        audited
+            .manifest_drift
+            .iter()
+            .any(|m| m.contains("src/routes.rs") && m.contains("unbalanced")),
+        "expected unbalanced delimiter drift: {:?}",
+        audited.manifest_drift
+    );
+    assert_eq!(audited.placeholder_total, 1);
+    assert_eq!(audited.placeholders[0].file, "src/commands.rs");
+
+    // 3. Present src/ui_hints.rs, hook TODO count, lowering_losses aggregation,
+    //    manifest-registered-but-missing artifact drift, and to_human() parity.
+    std::fs::write(
+        base.join("PORTING_MANIFEST.json"),
+        r#"{"schema_version":1,"tool":"rustport","framework":{"id":"egui"},"html_files":[],"jsx_files":[],"sfc_files":[],"css_files":[],"asset_files":[],"code_files_pending_port":[],"excluded_files":[],"warnings":[],"lowering_losses":[{"category":"css_effect","token":"backdrop-blur","occurrences":3}],"generated_artifacts":["src/routes.rs","src/ui_hints.rs"]}"#,
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(base.join("src").join("routes.rs"));
+    std::fs::write(
+        base.join("src").join("ui_hints.rs"),
+        "pub fn hint() { // TODO(rustport): hook useEffect
+}
+",
+    )
+    .unwrap();
+    let full_audit = rustport::verify::verify_port_output(&base, 50).unwrap();
+    assert!(!full_audit.passed);
+    assert_eq!(full_audit.hook_todo_count, 1);
+    assert_eq!(full_audit.lowering_loss_count, 3);
+    assert!(
+        full_audit
+            .manifest_drift
+            .iter()
+            .any(|m| m.contains("src/routes.rs") && m.contains("missing on disk")),
+        "expected missing registered artifact drift: {:?}",
+        full_audit.manifest_drift
+    );
+    let human = full_audit.to_human();
+    assert!(human.contains("hook todos: 1"), "{human}");
+    assert!(human.contains("lowering losses: 3"), "{human}");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn resume_warns_when_manifest_target_crate_version_drifts_from_current_pin() {
+    let base = std::env::temp_dir().join(format!(
+        "rustport_v031_resume_pin_drift_{}",
+        std::process::id()
+    ));
+    let src = base.join("src_app");
+    let out = base.join("out_app");
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("index.html"), "<h1>Hello</h1>").unwrap();
+
+    let first = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--framework",
+        "iced",
+        "--json",
+    ]);
+    assert_eq!(first.status.code(), Some(0));
+
+    // Simulate an older persisted target_crate_version in PORTING_MANIFEST.json.
+    let manifest_path = out.join("PORTING_MANIFEST.json");
+    let manifest = fs::read_to_string(&manifest_path).unwrap();
+    assert!(manifest.contains(r#""target_crate_version": "0.13""#), "{manifest}");
+    let drifted = manifest.replace(
+        r#""target_crate_version": "0.13""#,
+        r#""target_crate_version": "0.12""#,
+    );
+    fs::write(&manifest_path, drifted).unwrap();
+
+    let resumed = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--framework",
+        "iced",
+        "--resume",
+        "--json",
+    ]);
+    assert_eq!(resumed.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&resumed.stdout);
+    assert!(
+        stdout.contains("target_crate_version '0.12'") && stdout.contains("'0.13'"),
+        "expected pin drift warning in --resume output: {stdout}"
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}

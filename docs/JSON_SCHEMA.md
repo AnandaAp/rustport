@@ -91,9 +91,9 @@ Each entry: `id`, `name`, `category` (strings), `targets` (string[]),
 
 ## PORTING_MANIFEST.json / PORTING_STATE.json
 
-Both carry `schema_version: 1` and `tool: "rustport"`. The manifest lists
+Both carry `schema_version: 1` and `tool: "rustport"`. Note that MSRV `1.70` applies to the `rustport` CLI binary itself; generated desktop scaffolds pin upstream crates (`eframe = "0.31"`, `iced = "0.13"`) that follow their own crate MSRVs. The manifest lists
 `source_root`, the full `framework` object (same shape as one
-`frameworks --json` entry), `detected_stacks`, the scanned
+`frameworks --json` entry), `target_crate_version` (pinned minor version string such as `"0.31"` for `egui`/`eframe` or `"0.13"` for `iced`, or `null` when not pinned), `detected_stacks`, the scanned
 `html_files`/`jsx_files`/`sfc_files`/`css_files`/`asset_files`,
 `code_files_pending_port`, `excluded_files`, and `warnings`. The state file lists `framework` (id),
 `truncated`, `converted_modules`, `preexisting_modules`,
@@ -155,7 +155,9 @@ Read-only, symlink-safe output auditor (`rustport verify --output <DIR> [--limit
 | `orphaned_modules_count` | number | `.rs` files in `src/converted/` (excluding `mod.rs`) absent from `PORTING_STATE.json`. |
 | `manifest_drift_count` | number | Framework, field, or `module_sources` mismatches between state and manifest. |
 | `symlink_violations_count` | number | Deduplicated symlink/reparse or non-regular-file violations. |
-| `placeholder_total` | number | Total `{{rustport:` occurrences scanned across `src/`. |
+| `placeholder_total` | number | Total `{{rustport:` occurrences scanned across `src/` (plus unresolved `TODO(rustport)` placeholders in present `src/routes.rs`, `src/commands.rs`, and `src/ui_hints.rs`). |
+| `hook_todo_count` | number | Count of emitted `TODO(rustport): hook` stubs across `src/`. |
+| `lowering_loss_count` | number | Total non-mappable or overridden styling tokens recorded in `PORTING_MANIFEST.json`. |
 | `missing_modules` | string[] | Up to `limit` missing module paths. |
 | `missing_assets` | string[] | Up to `limit` missing asset paths. |
 | `orphaned_modules` | string[] | Up to `limit` orphaned module paths. |

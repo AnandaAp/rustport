@@ -18,7 +18,7 @@ use crate::html_convert::{
 use crate::html_parser::{parse_nodes, Node};
 
 const MAX_PLACEHOLDER_CHARS: usize = 80;
-const MAX_SFC_DEPTH: usize = 64;
+const MAX_SFC_DEPTH: usize = crate::safety::MAX_NESTING_DEPTH;
 
 const INTERNAL_COMMENT_PREFIX: &str = "__RP_SFC_";
 const INTERNAL_ATTR_PREFIX: &str = "data-rp-";

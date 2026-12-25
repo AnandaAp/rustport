@@ -1,16 +1,27 @@
-//! `PORTING_MANIFEST.json` builder.
+//! `PORTING_MANIFEST.json` builder and bounded reader.
+
+use std::fs;
+use std::io::Read;
+use std::path::Path;
 
 use crate::frameworks::FrameworkInfo;
 use crate::json;
+use crate::safety::{self, SafetyError};
 use crate::scanner::ProjectScan;
 
 use super::PortReport;
+
+const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(super) fn build_porting_manifest(
     scan: &ProjectScan,
     fw: &FrameworkInfo,
     report: &PortReport,
 ) -> String {
+    let target_ver_json = match fw.target_crate_version() {
+        Some(v) => json::escape(v),
+        None => "null".to_string(),
+    };
     format!(
         concat!(
             "{{\n",
@@ -18,6 +29,7 @@ pub(super) fn build_porting_manifest(
             "  \"tool\": \"rustport\",\n",
             "  \"source_root\": {},\n",
             "  \"framework\": {},\n",
+            "  \"target_crate_version\": {},\n",
             "  \"detected_stacks\": {},\n",
             "  \"html_files\": {},\n",
             "  \"jsx_files\": {},\n",
@@ -33,6 +45,7 @@ pub(super) fn build_porting_manifest(
             &scan.root.display().to_string(),
         )),
         fw.to_json(),
+        target_ver_json,
         json::string_array(&scan.detected_stacks),
         json::string_array(&scan.html_files),
         json::string_array(&scan.jsx_files),
@@ -43,4 +56,119 @@ pub(super) fn build_porting_manifest(
         json::string_array(&scan.excluded_files),
         json::string_array(&report.warnings),
     )
+}
+
+fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Safely read the persisted additive `target_crate_version` from `<output>/PORTING_MANIFEST.json`
+/// during `--resume` to detect target crate pin drift without failing on older `v0.3.0` manifests.
+pub(super) fn load_manifest_target_version(out_root: &Path) -> Result<Option<String>, SafetyError> {
+    let manifest_path = out_root.join("PORTING_MANIFEST.json");
+    let meta = match fs::symlink_metadata(&manifest_path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(SafetyError::runtime(format!(
+                "cannot inspect PORTING_MANIFEST.json ({}): {e}",
+                manifest_path.display()
+            )));
+        }
+    };
+    if is_reparse_or_symlink(&meta) || !meta.is_file() {
+        return Err(SafetyError::new(
+            "safety block: PORTING_MANIFEST.json must be a regular file, not a symlink",
+        ));
+    }
+    if meta.len() > MAX_MANIFEST_BYTES {
+        return Err(SafetyError::new(
+            "safety block: PORTING_MANIFEST.json exceeds the 16 MiB limit",
+        ));
+    }
+    let mut file = safety::open_file_nofollow(&manifest_path)?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| SafetyError::runtime(format!("cannot stat opened PORTING_MANIFEST.json: {e}")))?;
+    if is_reparse_or_symlink(&fmeta) || !fmeta.is_file() || fmeta.len() > MAX_MANIFEST_BYTES {
+        return Err(SafetyError::new(
+            "safety block: PORTING_MANIFEST.json is not a regular file within the 16 MiB limit",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| SafetyError::runtime(format!("cannot read PORTING_MANIFEST.json: {e}")))?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(SafetyError::new(
+            "safety block: PORTING_MANIFEST.json exceeds the 16 MiB limit",
+        ));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| {
+        SafetyError::new("safety block: PORTING_MANIFEST.json is not valid UTF-8")
+    })?;
+    parse_manifest_target_version(&text)
+}
+
+pub(super) fn parse_manifest_target_version(text: &str) -> Result<Option<String>, SafetyError> {
+    let val = json::parse(text).map_err(|e| {
+        SafetyError::new(format!(
+            "safety block: invalid PORTING_MANIFEST.json ({e})"
+        ))
+    })?;
+    let json::Value::Object(obj) = &val else {
+        return Err(SafetyError::new(
+            "safety block: PORTING_MANIFEST.json top level must be a JSON object",
+        ));
+    };
+    match obj.iter().find(|(k, _)| k == "target_crate_version").map(|(_, v)| v) {
+        Some(json::Value::String(s)) => Ok(Some(s.clone())),
+        _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frameworks;
+
+    #[test]
+    fn manifest_persists_pinned_target_crate_version_and_tolerates_unknown_fields() {
+        let egui = frameworks::find("egui").unwrap();
+        let iced = frameworks::find("iced").unwrap();
+        let dioxus = frameworks::find("dioxus").unwrap();
+        assert_eq!(egui.target_crate_version(), Some("0.31"));
+        assert_eq!(iced.target_crate_version(), Some("0.13"));
+        assert_eq!(dioxus.target_crate_version(), None);
+
+        // Additive schema_version: 1 unknown-field tolerance in manifest parser.
+        let future_manifest = r#"{
+            "schema_version": 1,
+            "tool": "rustport",
+            "framework": {"id": "iced"},
+            "target_crate_version": "0.13",
+            "tailwind_version": "v4",
+            "future_unknown_field": {"nested": [1, 2, 3]}
+        }"#;
+        assert_eq!(
+            parse_manifest_target_version(future_manifest).unwrap(),
+            Some("0.13".to_string())
+        );
+
+        // Older v0.3.0 manifest without target_crate_version loads cleanly as None.
+        let v030_manifest = r#"{"schema_version": 1, "tool": "rustport", "framework": {"id": "iced"}}"#;
+        assert_eq!(parse_manifest_target_version(v030_manifest).unwrap(), None);
+    }
 }
