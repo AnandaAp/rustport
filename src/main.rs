@@ -48,7 +48,7 @@ USAGE:
                 [--no-config] [--json]
   rustport status --output <DIR> [--limit N] [--json]
   rustport update [--latest <VERSION>] [--release-json <FILE|->] [--no-prompt] [--json]
-  rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--copy|--symlink] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]
+  rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--copy|--symlink] [--refresh] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]
   rustport completions <bash|zsh|fish|powershell>
   rustport doctor [--json]
   rustport mcp   (MCP server over stdio for coding agents)
@@ -683,6 +683,25 @@ fn cmd_update(args: &[String]) -> ExitCode {
             Ok((ver, url)) => update::build_update_report(Some(&ver), url),
             Err(e) => Err(e),
         }
+    } else if latest.is_none()
+        && !as_json
+        && !no_prompt
+        && io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && io::stderr().is_terminal()
+    {
+        update::cleanup_stale_backup_exe();
+        eprintln!("Checking latest rustport release from GitHub...");
+        match update::fetch_latest_release_live() {
+            Ok((ver, url)) => update::build_update_report(Some(&ver), url),
+            Err(e) => {
+                eprintln!(
+                    "note: live release check unavailable ({}); showing offline update info.",
+                    e.message
+                );
+                update::build_update_report(None, None)
+            }
+        }
     } else {
         update::build_update_report(latest.as_deref(), None)
     };
@@ -713,12 +732,50 @@ fn cmd_update(args: &[String]) -> ExitCode {
                 }
                 let latest_ver = report.latest_version.as_deref().unwrap_or("latest");
                 return match update::prompt_confirm_update(&report.current_version, latest_ver) {
-                    Ok(true) => write_stdout(&ui::highlight_human_output(
-                        &report.format_upgrade_instructions(),
-                        ui::Style::stdout(),
-                    )),
+                    Ok(true) => {
+                        eprintln!(
+                            "Upgrading rustport to v{latest_ver} via `cargo install --locked --force`..."
+                        );
+                        match update::execute_safe_auto_upgrade(latest_ver) {
+                            Ok(outcome) => {
+                                let mut out = format!(
+                                    "rustport upgraded to v{}.
+",
+                                    outcome.upgraded_to
+                                );
+                                if let Some(note) = outcome.backup_note {
+                                    out.push_str(&format!("  note: {note}
+"));
+                                }
+                                if outcome.refresh_succeeded {
+                                    out.push_str("
+Automatic post-upgrade refresh (`rustport setup --refresh`):
+");
+                                    out.push_str(&outcome.refresh_output);
+                                } else {
+                                    out.push_str(
+                                        "
+warning: binary upgraded, but automatic `rustport setup --refresh` did not succeed.
+",
+                                    );
+                                    if !outcome.refresh_output.trim().is_empty() {
+                                        out.push_str(&format!(
+                                            "  details: {}
+",
+                                            outcome.refresh_output.trim()
+                                        ));
+                                    }
+                                    out.push_str("  Run `rustport setup --refresh` manually to sync installed agent plugins and MCP snippets.
+");
+                                }
+                                write_stdout(&ui::highlight_human_output(&out, ui::Style::stdout()))
+                            }
+                            Err(e) => handle_err(&e),
+                        }
+                    }
                     Ok(false) => write_stdout(&format!(
-                        "Update skipped (staying on v{}).\n",
+                        "Update skipped (staying on v{}).
+",
                         report.current_version
                     )),
                     Err(e) => handle_err(&e),
@@ -881,6 +938,8 @@ fn cmd_setup(args: &[String]) -> ExitCode {
     let mut skip_plugin = false;
     let mut opt_copy = false;
     let mut opt_symlink = false;
+    let mut refresh = false;
+    let mut explicit_global = false;
     let mut list_only = false;
     let mut assume_yes = false;
     let mut no_prompt = false;
@@ -897,13 +956,17 @@ fn cmd_setup(args: &[String]) -> ExitCode {
                 Err(code) => return code,
             },
             "--all" => all_agents = true,
-            "-g" | "--global" => scope = setup::SetupScope::Global,
+            "-g" | "--global" => {
+                scope = setup::SetupScope::Global;
+                explicit_global = true;
+            }
             "--mcp" => opt_mcp = Some(true),
             "--skip-mcp" => skip_mcp = true,
             "--plugin" => opt_plugin = Some(true),
             "--skip-plugin" => skip_plugin = true,
             "--copy" => opt_copy = true,
             "--symlink" => opt_symlink = true,
+            "--refresh" => refresh = true,
             "-l" | "--list" => list_only = true,
             "-y" | "--yes" => assume_yes = true,
             "--no-prompt" => no_prompt = true,
@@ -933,6 +996,12 @@ fn cmd_setup(args: &[String]) -> ExitCode {
         setup::SkillInstallMode::Copy
     };
 
+    if refresh && list_only {
+        return usage_err(
+            "--refresh scans already-installed plugins/MCP snippets and cannot be combined with --list, --copy, --symlink, --all, or --agent",
+        );
+    }
+
     let scope_root = setup::resolve_scope_root(scope);
     if list_only {
         let Some(root) = scope_root.as_deref() else {
@@ -958,6 +1027,32 @@ fn cmd_setup(args: &[String]) -> ExitCode {
         return usage_err(
             "--copy and --symlink require plugin installation (add --plugin or omit --mcp)",
         );
+    }
+
+    if refresh {
+        if list_only || opt_copy || opt_symlink || all_agents || !agent_specs.is_empty() {
+            return usage_err(
+                "--refresh scans already-installed plugins/MCP snippets and cannot be combined with --list, --copy, --symlink, --all, or --agent",
+            );
+        }
+        if components.is_empty() {
+            return usage_err("both MCP and plugin refresh were skipped; nothing to refresh");
+        }
+        let scopes: &[setup::SetupScope] = if explicit_global {
+            &[setup::SetupScope::Global]
+        } else {
+            &[setup::SetupScope::Project, setup::SetupScope::Global]
+        };
+        return match setup::run_setup_refresh(scopes, components, dry_run) {
+            Ok(report) => {
+                if as_json {
+                    write_stdout(&report.to_json())
+                } else {
+                    write_stdout(&report.to_human())
+                }
+            }
+            Err(e) => handle_err(&e),
+        };
     }
 
     let interactive_allowed = !assume_yes

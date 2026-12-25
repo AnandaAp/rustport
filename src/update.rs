@@ -1,15 +1,18 @@
 //! Std-only version check and SemVer comparator for `rustport update`.
 //!
 //! Preserves rustport's zero-dependency and zero-shell-out invariants:
-//! this module never spawns subprocesses or opens raw network sockets.
-//! Users and coding agents can run `rustport update` offline for release
-//! endpoint metadata, pass `--latest <VERSION>`, or pipe a GitHub Releases /
-//! crates.io JSON response into `--release-json -`.
+//! `std::process::Command` is strictly isolated to this module (enforced by CI /
+//! `sync_check.py`) and is only invoked on interactive human TTYs after
+//! explicit user confirmation — never via a shell (`sh -c`/`cmd /C`), never in
+//! `--json`/`--no-prompt`/non-TTY modes, and never from the MCP server (which
+//! remains strictly offline/read-only).
 
 use std::cmp::Ordering;
+use std::env;
 use std::fs;
-use std::io::{self, BufRead, IsTerminal, Write};
-use std::path::Path;
+use std::io::{self, BufRead, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use crate::json;
 use crate::safety::{self, SafetyError};
@@ -19,6 +22,8 @@ pub const REPO_URL: &str = env!("CARGO_PKG_REPOSITORY");
 pub const RELEASES_PAGE_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
 /// Hard cap for `--release-json` input (file, stdin, or MCP argument).
 pub const MAX_RELEASE_JSON_BYTES: u64 = 1024 * 1024;
+/// Hard cap for live HTTPS release metadata fetched via `curl` (256 KiB).
+pub const MAX_LIVE_FETCH_BYTES: usize = 262_144;
 
 /// Derive the GitHub Releases API latest endpoint from `CARGO_PKG_REPOSITORY`.
 pub fn releases_api_url() -> String {
@@ -662,6 +667,222 @@ pub fn prompt_confirm_update(current: &str, latest: &str) -> Result<bool, Safety
     run_confirm_update_io(&mut reader, &mut stderr, current, latest)
 }
 
+
+/// Outcome of an interactive safe auto-upgrade (`cargo install` + automatic
+/// post-upgrade `rustport setup --refresh`).
+#[derive(Debug, Clone)]
+pub struct AutoUpgradeOutcome {
+    pub upgraded_to: String,
+    pub refresh_ran: bool,
+    pub refresh_succeeded: bool,
+    pub refresh_output: String,
+    pub backup_note: Option<String>,
+}
+
+/// Best-effort cleanup of a leftover Windows `rustport.exe.old` backup created
+/// during a previous self-upgrade (never follows symlinks).
+pub fn cleanup_stale_backup_exe() {
+    #[cfg(windows)]
+    {
+        if let Ok(exe) = env::current_exe() {
+            let backup = exe.with_file_name("rustport.exe.old");
+            if let Ok(meta) = fs::symlink_metadata(&backup) {
+                if !meta.file_type().is_symlink() && meta.is_file() {
+                    let _ = fs::remove_file(&backup);
+                }
+            }
+        }
+    }
+}
+
+/// Phase 1 (interactive TTY only): fetch the latest GitHub Release JSON using
+/// `curl` with hardcoded TLS 1.2+, HTTPS-only, timeout, and response size cap.
+/// Never invokes a shell and never touches MCP paths.
+pub fn fetch_latest_release_live() -> Result<(String, Option<String>), SafetyError> {
+    let url = releases_api_url();
+    if !url.starts_with("https://api.github.com/repos/") {
+        return Err(SafetyError::new(
+            "safety block: refusing live check against non-GitHub API URL",
+        ));
+    }
+    let mut child = Command::new("curl")
+        .args([
+            "--proto",
+            "=https",
+            "--tlsv1.2",
+            "-fsSL",
+            "--max-time",
+            "10",
+            "--max-filesize",
+            "262144",
+            &url,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| SafetyError::runtime(format!("could not run curl for live check: {e}")))?;
+
+    let mut stdout_bytes = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        stdout
+            .take(MAX_LIVE_FETCH_BYTES as u64 + 1)
+            .read_to_end(&mut stdout_bytes)
+            .map_err(|e| SafetyError::runtime(format!("failed to read curl output: {e}")))?;
+    }
+    let status = child
+        .wait()
+        .map_err(|e| SafetyError::runtime(format!("failed waiting for curl: {e}")))?;
+
+    if !status.success() {
+        return Err(SafetyError::runtime(format!(
+            "curl exited with status {status} while checking latest release"
+        )));
+    }
+    if stdout_bytes.len() > MAX_LIVE_FETCH_BYTES {
+        return Err(SafetyError::new(
+            "safety block: live release metadata exceeded 256 KiB limit",
+        ));
+    }
+    let body = String::from_utf8(stdout_bytes)
+        .map_err(|_| SafetyError::new("safety block: live release metadata is not valid UTF-8"))?;
+    extract_latest_from_release_json(&body)
+}
+
+#[cfg(windows)]
+fn is_windows_reparse_point_meta(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_windows_reparse_point_meta(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+/// Phase 2 (interactive TTY after explicit `[y/N]` confirmation):
+/// 1. Strictly validates `target_version` as SemVer 2.0.0.
+/// 2. On Windows, renames the running executable to `rustport.exe.old` before
+///    installing (rolling back automatically if `cargo install` fails).
+/// 3. Runs `cargo install rustport --version <semver> --locked --force` without
+///    any shell wrapper.
+/// 4. Automatically invokes `<new_rustport> setup --refresh` so already-installed
+///    agent plugins (`SKILL.md`) and standalone MCP snippets stay in sync.
+pub fn execute_safe_auto_upgrade(target_version: &str) -> Result<AutoUpgradeOutcome, SafetyError> {
+    let ver = SemVer::parse(target_version)?;
+    let ver_str = ver.as_str().to_string();
+    // Defense-in-depth: SemVer::parse already forbids leading '-' or whitespace.
+    if ver_str.starts_with('-') || ver_str.is_empty() {
+        return Err(SafetyError::new(
+            "safety block: invalid target version for cargo install",
+        ));
+    }
+
+    cleanup_stale_backup_exe();
+
+    let current_exe = env::current_exe().ok();
+    #[allow(unused_mut)]
+    let mut renamed_backup: Option<(PathBuf, PathBuf)> = None;
+
+    #[cfg(windows)]
+    if let Some(ref exe) = current_exe {
+        if let Ok(meta) = fs::symlink_metadata(exe) {
+            if !meta.file_type().is_symlink()
+                && !is_windows_reparse_point_meta(&meta)
+                && meta.is_file()
+            {
+                let backup = exe.with_file_name("rustport.exe.old");
+                let backup_safe = match fs::symlink_metadata(&backup) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+                    Ok(bmeta)
+                        if !bmeta.file_type().is_symlink()
+                            && !is_windows_reparse_point_meta(&bmeta)
+                            && bmeta.is_file() =>
+                    {
+                        fs::remove_file(&backup).is_ok()
+                    }
+                    _ => false,
+                };
+                if backup_safe && fs::rename(exe, &backup).is_ok() {
+                    renamed_backup = Some((exe.clone(), backup));
+                }
+            }
+        }
+    }
+
+    let install_status = Command::new("cargo")
+        .args([
+            "install",
+            "rustport",
+            "--version",
+            &ver_str,
+            "--locked",
+            "--force",
+        ])
+        .stdin(Stdio::null())
+        .status();
+
+    let succeeded = matches!(&install_status, Ok(s) if s.success());
+    if !succeeded {
+        if let Some((ref orig, ref backup)) = renamed_backup {
+            let _ = fs::rename(backup, orig);
+        }
+        return match install_status {
+            Ok(status) => Err(SafetyError::runtime(format!(
+                "cargo install exited with status {status}; original binary preserved"
+            ))),
+            Err(e) => Err(SafetyError::runtime(format!(
+                "failed to run cargo install ({e}); install manually via `cargo install rustport --version {ver_str} --locked --force` or GitHub Releases"
+            ))),
+        };
+    }
+
+    // Invoke the NEWLY installed binary so `setup --refresh` writes the new
+    // release's embedded SKILL.md and MCP snippet templates.
+    let new_exe = current_exe
+        .filter(|p| fs::symlink_metadata(p).map(|m| m.is_file() && !m.file_type().is_symlink()).unwrap_or(false))
+        .unwrap_or_else(|| PathBuf::from("rustport"));
+
+    let (refresh_ran, refresh_succeeded, refresh_output) = match Command::new(&new_exe)
+        .args(["setup", "--refresh"])
+        .stdin(Stdio::null())
+        .output()
+    {
+        Ok(out) => {
+            let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
+            let err_str = String::from_utf8_lossy(&out.stderr);
+            if !err_str.trim().is_empty() {
+                if !combined.is_empty() && !combined.ends_with('\n') {
+                    combined.push('\n');
+                }
+                combined.push_str(&err_str);
+            }
+            (true, out.status.success(), combined)
+        }
+        Err(e) => (
+            false,
+            false,
+            format!("failed to invoke newly installed `rustport setup --refresh`: {e}"),
+        ),
+    };
+
+    let backup_note = renamed_backup.as_ref().map(|(_, b)| {
+        format!(
+            "previous Windows binary moved to {} (auto-cleaned on next `rustport update`)",
+            b.display()
+        )
+    });
+
+    Ok(AutoUpgradeOutcome {
+        upgraded_to: ver_str,
+        refresh_ran,
+        refresh_succeeded,
+        refresh_output,
+        backup_note,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -861,4 +1082,21 @@ mod tests {
         assert!(instr.contains("Refresh local plugin files if installed"));
         assert!(instr.contains("rustport --version"));
     }
+
+    #[test]
+    fn execute_safe_auto_upgrade_rejects_invalid_or_flag_like_versions_before_spawning() {
+        for bad in [
+            "",
+            "--locked",
+            "-v0.3.0",
+            "0.3.0; rm -rf /",
+            "0.3.0 && echo pwn",
+            "v0.3.0\n",
+            "not-a-semver",
+        ] {
+            let err = execute_safe_auto_upgrade(bad).unwrap_err();
+            assert_eq!(err.kind, crate::safety::ErrorKind::Safety, "bad={bad}: {err}");
+        }
+    }
+
 }

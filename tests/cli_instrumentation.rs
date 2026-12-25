@@ -1480,3 +1480,78 @@ fn v025_alpha01_setup_dry_run_json_and_non_tty_no_hang() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v030_rc01_setup_refresh_and_update_non_tty_e2e() {
+    let dir = temp_root("v030_rc01_refresh");
+    let fake_home = dir.join("home");
+    let project_dir = dir.join("proj");
+    let claude_skill = project_dir.join(".claude").join("skills").join("rustport");
+    let proj_cfg = project_dir.join(".rustport");
+    fs::create_dir_all(&fake_home).unwrap();
+    fs::create_dir_all(&claude_skill).unwrap();
+    fs::create_dir_all(&proj_cfg).unwrap();
+
+    fs::write(claude_skill.join("SKILL.md"), "# outdated skill\n").unwrap();
+    fs::write(proj_cfg.join("mcp.claude.json"), "{\"outdated\":true}\n").unwrap();
+
+    // 1. Incompatible flag combination exits 2
+    let bad = Command::new(bin())
+        .current_dir(&project_dir)
+        .env("HOME", &fake_home)
+        .env("USERPROFILE", &fake_home)
+        .env("XDG_CONFIG_HOME", fake_home.join(".config"))
+        .env("APPDATA", fake_home.join("AppData"))
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .args(["setup", "--refresh", "--list"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+
+    // 2. Dry-run reports 2 outdated items without touching disk
+    let dry = Command::new(bin())
+        .current_dir(&project_dir)
+        .env("HOME", &fake_home)
+        .env("USERPROFILE", &fake_home)
+        .env("XDG_CONFIG_HOME", fake_home.join(".config"))
+        .env("APPDATA", fake_home.join("AppData"))
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .args(["setup", "--refresh", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(dry.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&dry.stderr));
+    let dry_json = String::from_utf8(dry.stdout).unwrap();
+    let dv = rustport::json::parse(dry_json.trim()).unwrap();
+    assert!(matches!(dv.get("updated_count"), Some(rustport::json::Value::Number(n)) if *n == 2.0));
+    assert_eq!(fs::read_to_string(claude_skill.join("SKILL.md")).unwrap(), "# outdated skill\n");
+
+    // 3. Real refresh updates both installed plugin & MCP snippet and does not create unused harnesses
+    let applied = Command::new(bin())
+        .current_dir(&project_dir)
+        .env("HOME", &fake_home)
+        .env("USERPROFILE", &fake_home)
+        .env("XDG_CONFIG_HOME", fake_home.join(".config"))
+        .env("APPDATA", fake_home.join("AppData"))
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .args(["setup", "--refresh", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(applied.status.code(), Some(0));
+    let av = rustport::json::parse(String::from_utf8(applied.stdout).unwrap().trim()).unwrap();
+    assert!(matches!(av.get("updated_count"), Some(rustport::json::Value::Number(n)) if *n == 2.0));
+    assert_ne!(fs::read_to_string(claude_skill.join("SKILL.md")).unwrap(), "# outdated skill\n");
+    assert!(fs::read_to_string(proj_cfg.join("mcp.claude.json")).unwrap().contains("\"rustport\""));
+    assert!(!project_dir.join(".cursor").exists());
+
+    // 4. Non-TTY `rustport update --json` stays strictly offline and fast
+    let upd = Command::new(bin())
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .args(["update", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(upd.status.code(), Some(0));
+    let uv = rustport::json::parse(String::from_utf8(upd.stdout).unwrap().trim()).unwrap();
+    assert_eq!(uv.get("status").and_then(|v| v.as_str()), Some("check_required"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

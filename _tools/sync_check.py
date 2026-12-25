@@ -89,6 +89,24 @@ def main() -> int:
         if p.is_file() and re.search(r'(?<![A-Z])AGENT\.md', p.read_text(encoding="utf-8")):
             errors.append(f"stale AGENT.md reference in {rel} (use AGENTS.md)")
 
+    # 5. Enforce std::process::Command isolation strictly to src/update.rs (and zero shells)
+    shell_call_re = re.compile(
+        r'Command::new\(\s*"(?:sh|bash|zsh|dash|fish|cmd|cmd\.exe|powershell|pwsh|/bin/sh|/bin/bash)"\s*\)'
+    )
+    for rs in rs_files:
+        rel = rs.relative_to(ROOT).as_posix()
+        src_text = rs.read_text(encoding="utf-8")
+        if rel != "src/update.rs":
+            if "process::Command" in src_text or "Command::new" in src_text:
+                errors.append(
+                    f"subprocess violation in {rel}: std::process::Command is strictly isolated to src/update.rs"
+                )
+        else:
+            if shell_call_re.search(src_text):
+                errors.append(
+                    "shell invocation violation in src/update.rs: never invoke sh/bash/cmd/powershell via Command::new"
+                )
+
     if errors:
         print("SYNC CHECK FAILED:")
         for e in errors:

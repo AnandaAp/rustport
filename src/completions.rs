@@ -51,6 +51,7 @@ pub const FLAGS: &[&str] = &[
     "--skip-plugin",
     "--copy",
     "--symlink",
+    "--refresh",
     "--all",
     "--list",
     "--yes",
