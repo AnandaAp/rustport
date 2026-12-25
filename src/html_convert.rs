@@ -569,9 +569,8 @@ fn is_bidi_or_zero_width(c: char) -> bool {
     )
 }
 
-/// Detect dangerous executable URL schemes (`javascript:`, `vbscript:`, and
-/// scriptable `data:` MIME types such as `text/html`, `image/svg+xml`,
-/// `application/xhtml+xml`, `*/javascript`, and `*/xml`), ignoring embedded
+/// Detect dangerous executable URL schemes (`javascript:`, `vbscript:`, and any
+/// `data:` URL outside a strict safe raster image allowlist), ignoring embedded
 /// whitespace, control, and Unicode BiDi/zero-width characters.
 fn dangerous_url_scheme(val: &str) -> Option<&'static str> {
     let normalized: String = val
@@ -579,21 +578,56 @@ fn dangerous_url_scheme(val: &str) -> Option<&'static str> {
         .filter(|c| !c.is_control() && !c.is_whitespace() && !is_bidi_or_zero_width(*c))
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    const BLOCKED: &[&str] = &[
-        "javascript:",
-        "vbscript:",
-        "data:text/html",
-        "data:image/svg+xml",
-        "data:application/xhtml+xml",
-        "data:text/javascript",
-        "data:application/javascript",
-        "data:text/xml",
-        "data:application/xml",
-    ];
-    BLOCKED
-        .iter()
-        .copied()
-        .find(|prefix| normalized.starts_with(prefix))
+    if normalized.starts_with("javascript:") {
+        return Some("javascript:");
+    }
+    if normalized.starts_with("vbscript:") {
+        return Some("vbscript:");
+    }
+    if normalized.starts_with("data:") {
+        const SAFE_DATA_RASTER: &[&str] = &[
+            "data:image/png;",
+            "data:image/png,",
+            "data:image/jpeg;",
+            "data:image/jpeg,",
+            "data:image/gif;",
+            "data:image/gif,",
+            "data:image/webp;",
+            "data:image/webp,",
+            "data:image/avif;",
+            "data:image/avif,",
+        ];
+        if SAFE_DATA_RASTER.iter().any(|p| normalized.starts_with(p)) {
+            return None;
+        }
+        const NAMED_DATA: &[&str] = &[
+            "data:text/html",
+            "data:image/svg+xml",
+            "data:application/xhtml+xml",
+        ];
+        return NAMED_DATA
+            .iter()
+            .copied()
+            .find(|prefix| normalized.starts_with(prefix))
+            .or(Some("data:"));
+    }
+    None
+}
+
+/// Check a URL-bearing HTML attribute value for dangerous schemes.
+/// For `srcset`, every comma-separated candidate is checked individually so
+/// secondary candidates cannot smuggle `javascript:` or active `data:` URLs.
+fn dangerous_url_attr_scheme(attr: &str, val: &str) -> Option<&'static str> {
+    if attr.eq_ignore_ascii_case("srcset") {
+        for candidate in val.split(',') {
+            if let Some(scheme) = dangerous_url_scheme(candidate) {
+                return Some(scheme);
+            }
+        }
+        None
+    } else {
+        dangerous_url_scheme(val)
+    }
 }
 
 /// Attributes that inject raw unescaped HTML in JS frameworks and must be
@@ -1012,12 +1046,18 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
                 match v {
                     Some(val) => {
                         if !is_component && is_url_attr(k) {
-                            if let Some(scheme) = dangerous_url_scheme(val) {
+                            if let Some(scheme) = dangerous_url_attr_scheme(k, val) {
                                 out.push_str(&format!(
                                     "{pad}    // SECURITY: blocked dangerous URL scheme ({scheme}) on {}\n",
                                     sanitize_comment(k)
                                 ));
-                                let safe_val = if k.eq_ignore_ascii_case("src") { "" } else { "#" };
+                                let safe_val = if k.eq_ignore_ascii_case("src")
+                                    || k.eq_ignore_ascii_case("srcset")
+                                {
+                                    ""
+                                } else {
+                                    "#"
+                                };
                                 out.push_str(&format!("{pad}    {key}: \"{safe_val}\",\n"));
                                 continue;
                             }
@@ -1399,12 +1439,18 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                 match v {
                     Some(val) => {
                         if !is_component && is_url_attr(k) {
-                            if let Some(scheme) = dangerous_url_scheme(val) {
+                            if let Some(scheme) = dangerous_url_attr_scheme(k, val) {
                                 pre_comments.push(format!(
                                     "SECURITY: blocked dangerous URL scheme ({scheme}) on {}",
                                     sanitize_comment(k)
                                 ));
-                                let safe_val = if k.eq_ignore_ascii_case("src") { "" } else { "#" };
+                                let safe_val = if k.eq_ignore_ascii_case("src")
+                                    || k.eq_ignore_ascii_case("srcset")
+                                {
+                                    ""
+                                } else {
+                                    "#"
+                                };
                                 attr_str.push_str(&format!(" {name}=\"{safe_val}\""));
                                 continue;
                             }
@@ -1625,6 +1671,29 @@ mod tests {
         assert!(out.contains(r##"<object data="#">"##), "{out}");
         assert!(out.contains("SECURITY: blocked dangerous URL scheme (data:image/svg+xml)"), "{out}");
         assert!(out.contains("SECURITY: raw HTML sink (x-html)"), "{out}");
+
+        // Strict data: allowlist (block active/unlisted subtypes, allow safe raster)
+        assert_eq!(dangerous_url_scheme("data:text/ecmascript,alert(1)"), Some("data:"));
+        assert_eq!(dangerous_url_scheme("data:image/png;base64,iVBORw0KGgo="), None);
+        assert_eq!(dangerous_url_scheme("data:image/png+xml,<svg/>"), Some("data:"));
+
+        // Multi-candidate srcset bypass prevention
+        assert_eq!(
+            dangerous_url_attr_scheme("srcset", "safe.png 1x, javascript:alert(1) 2x"),
+            Some("javascript:")
+        );
+        assert_eq!(
+            dangerous_url_attr_scheme("srcset", "safe.png 1x, data:image/svg+xml;base64,PHN2Zy8+ 2x"),
+            Some("data:image/svg+xml")
+        );
+        assert_eq!(
+            dangerous_url_attr_scheme("srcset", "safe.png 1x, data:image/png;base64,iVBORw0KGgo= 2x"),
+            None
+        );
+        let srcset_html = r#"<img srcset="safe.png 1x, javascript:alert(1) 2x" />"#;
+        let srcset_out = convert_html(srcset_html, HtmlTarget::LeptosView, "SrcsetCheck");
+        assert!(!srcset_out.contains("javascript:alert"), "{srcset_out}");
+        assert!(srcset_out.contains("SECURITY: blocked dangerous URL scheme (javascript:) on srcset"), "{srcset_out}");
     }
 
     #[test]

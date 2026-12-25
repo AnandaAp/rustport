@@ -6,6 +6,62 @@ pub fn cargo_toml(framework_id: &str, package_name: &str) -> String {
     cargo_toml_with_routes(framework_id, package_name, false)
 }
 
+fn is_rust_keyword(s: &str) -> bool {
+    matches!(
+        s,
+        "as" | "async"
+            | "await"
+            | "break"
+            | "const"
+            | "continue"
+            | "crate"
+            | "dyn"
+            | "else"
+            | "enum"
+            | "extern"
+            | "false"
+            | "fn"
+            | "for"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "return"
+            | "self"
+            | "Self"
+            | "static"
+            | "struct"
+            | "super"
+            | "trait"
+            | "true"
+            | "type"
+            | "unsafe"
+            | "use"
+            | "where"
+            | "while"
+            | "abstract"
+            | "become"
+            | "box"
+            | "do"
+            | "final"
+            | "macro"
+            | "override"
+            | "priv"
+            | "try"
+            | "typeof"
+            | "unsized"
+            | "virtual"
+            | "yield"
+    )
+}
+
 fn sanitize_cargo_pkg_name(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -16,12 +72,14 @@ fn sanitize_cargo_pkg_name(raw: &str) -> String {
         }
     }
     let trimmed = out.trim_matches(|c| c == '_' || c == '-');
-    if trimmed.is_empty()
-        || trimmed
-            .as_bytes()
-            .first()
-            .map(|b| b.is_ascii_digit())
-            .unwrap_or(false)
+    if trimmed.is_empty() {
+        "app".to_string()
+    } else if trimmed
+        .as_bytes()
+        .first()
+        .map(|b| b.is_ascii_digit())
+        .unwrap_or(false)
+        || is_rust_keyword(trimmed)
     {
         format!("app_{trimmed}")
     } else {
@@ -31,6 +89,8 @@ fn sanitize_cargo_pkg_name(raw: &str) -> String {
 
 fn is_safe_mod_ident(raw: &str) -> bool {
     !raw.is_empty()
+        && raw != "_"
+        && !is_rust_keyword(raw)
         && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         && !raw
             .as_bytes()
@@ -40,10 +100,26 @@ fn is_safe_mod_ident(raw: &str) -> bool {
 }
 
 fn is_safe_style_path(raw: &str) -> bool {
-    let trimmed = raw.trim();
+    // Strip control and BiDi/zero-width chars before inspecting so obfuscated
+    // schemes or protocol-relative paths (`\n//evil.com`, `ht\ttps:`) cannot bypass.
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{061C}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{2028}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{FEFF}'
+                )
+        })
+        .collect();
+    let trimmed = cleaned.trim();
     if trimmed.is_empty()
         || trimmed.starts_with("//")
-        || trimmed.contains("\\")
+        || trimmed.contains('\\')
         || trimmed.contains('?')
         || trimmed.contains('#')
     {
@@ -688,6 +764,20 @@ mod tests {
         assert!(axum_main.contains("TODO(security):"), "{axum_main}");
         let tauri_main = main_rs("tauri", "Desktop", &["commands".to_string()]);
         assert!(tauri_main.contains("TODO(security):"), "{tauri_main}");
+
+        // Edge cases: empty/punctuation/keyword package names, keyword/wildcard mod idents, whitespace/quote style paths
+        assert_eq!(sanitize_cargo_pkg_name(""), "app");
+        assert_eq!(sanitize_cargo_pkg_name("!!!"), "app");
+        assert_eq!(sanitize_cargo_pkg_name("type"), "app_type");
+        assert_eq!(sanitize_cargo_pkg_name("fn"), "app_fn");
+        assert!(!is_safe_mod_ident("_"));
+        assert!(!is_safe_mod_ident("type"));
+        assert!(!is_safe_mod_ident("super"));
+        assert!(!is_safe_mod_ident("crate"));
+        assert!(!is_safe_style_path(" //evil.com/a.css"));
+        assert!(!is_safe_style_path("\t\n//evil.com/a.css"));
+        assert!(!is_safe_style_path("\u{200B}//evil.com/a.css"));
+        assert!(!is_safe_style_path("ht\ttps://evil.com/a.css"));
     }
 
     #[test]
