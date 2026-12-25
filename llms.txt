@@ -24,13 +24,15 @@
 - Prebuilt binaries: https://github.com/AnandaAp/rustport/releases/latest
 
 ## Agent interfaces
-- MCP server: `rustport mcp` (stdio, JSON-RPC 2.0). Tools: scan, frameworks,
+- MCP server: `rustport mcp` (stdio, JSON-RPC 2.0). 10 tools: scan, frameworks,
   doctor, convert_html, convert_jsx, convert_sfc, port (supports selective
-  only/file globs), status, update. Built-in MCP prompts (`prompts/list`,
-  `prompts/get`): `port-project` and `continue-port`. Port is dry-run by
-  default; a real write requires dry_run=false and confirm=true.
+  only/file globs), status, verify, update (strictly offline/read-only). Built-in
+  MCP prompts (`prompts/list`, `prompts/get`): `port-project` and `continue-port`.
+  Port is dry-run by default; a real write requires dry_run=false and confirm=true.
 - CLI with --json on scan, frameworks, port (--only/--file/--resume), status,
-  update (/update), setup (-a/--agent, -g/--global, --mcp/--plugin,
+  verify (--output, --limit, --strict), update (/update; interactive TTY also
+  supports live HTTPS check + safe cargo auto-upgrade + auto setup --refresh),
+  setup (--refresh, -a/--agent, -g/--global, --mcp/--plugin,
   --skip-mcp/--skip-plugin, --copy/--symlink, --all, -l/--list, -y/--yes, --dry-run, --force,
   --no-prompt), doctor. Default setup scope is project-level (-g for global;
   pure `cargo install rustport`, zero npm wrapper). Bare `rustport` on first
@@ -53,4 +55,5 @@
   guardrails (blocking javascript:/vbscript:/data:text/html URLs, raw HTML
   sinks, and sentinel spoofing); complex expressions
   become clearly marked placeholders for a human or agent to finish.
+- Native GUI targets (`egui`, `iced`, `slint`) emit layout & widget mapping hints (`src/ui_hints.rs` + `PORTING_PLAN.md`) rather than full UI conversion; run `rustport verify --output <DIR> --strict --json` to audit drift, orphans, and remaining `{{rustport:...}}` placeholders.
 - Business logic is ported separately; rustport converts UI structure.

@@ -16,7 +16,10 @@ fixes were prioritized.
   account and the generated scaffold's dependencies are out of scope.
 - Verified there is no shell-out anywhere: no `std::process::Command`
   in `src/`, and no `unsafe` blocks. All file writes go through the
-  guarded helpers in `src/safety.rs`.
+  guarded helpers in `src/safety.rs`. *(Historical v0.1.2-v0.2.5 invariant; as of
+  v0.3.0, `std::process::Command` is strictly isolated to `src/update.rs` with an
+  explicit binary allowlist and zero shell invocations — see `v0.3.0 Security Audit`
+  below.)*
 - Dependencies: `Cargo.lock` contains exactly one package (rustport
   itself); zero third-party crates, so there is no crate CVE surface.
   `cargo audit` was not available in the audit environment and was
@@ -427,3 +430,47 @@ onboarding and `rustport setup` module (`src/setup.rs`), CLI integration
    ISO-2022 charset designations, and Unicode BiDi/control characters. Documented
    the constraint-bounded parent-directory path TOCTOU window inherent to pure-`std`
    without `symlinkat`/`openat`.
+
+
+## `v0.3.0` Security Audit & Hardening (`alpha01`-`rc01`)
+
+Cumulative multi-pass EGM Goldfish security and code-quality audit across all four
+`v0.3.0` pillars (`setup --refresh`, safe interactive `update`, `verify` CLI/MCP, and
+native GUI layout/widget hints in `src/porter/gui_hints.rs`):
+
+1. **Isolated `std::process::Command` & safe interactive auto-update (`src/update.rs`, `_tools/sync_check.py`):**
+   `std::process::Command` is strictly confined to `src/update.rs` with an explicit
+   binary allowlist (`"curl"`, `"cargo"`, `cargo_exe`, `new_exe`) and zero shell
+   invocations (`sh -c` / `cmd /C`), enforced in CI by `_tools/sync_check.py` Check #5
+   using a Rust state-machine lexer (preserving string, raw-string, and char literals,
+   handling nested `/* */` block comments, and rejecting grouped `use std::{..., process}`
+   imports). `fetch_latest_release_live()` rejects `..`, `?`, `#`, and whitespace/control
+   chars in the GitHub Releases API URL and pins `curl -q --proto =https --proto-redir =https --tlsv1.2 -fsSL --max-time 10 --max-filesize 262144`
+   with a 256 KiB Rust-side read cap. `execute_safe_auto_upgrade()` verifies Cargo-managed
+   installs, prefers `CARGO_HOME/bin/cargo` as a plain regular file before falling back to
+   `PATH`, performs Windows `rustport.exe.old` rename + rollback on failure, and invokes
+   the newly installed binary by verified absolute path for `setup --refresh` with a
+   64 KiB stdout cap. MCP `update`, `--json`, `--no-prompt`, and non-TTY streams stay
+   strictly offline and read-only.
+2. **Non-destructive `setup --refresh` hardening (`src/setup.rs`, `src/update.rs`):**
+   Updates only already-installed `SKILL.md` files (canonical `.agents/skills/rustport/SKILL.md`
+   and/or per-agent copies) and existing standalone MCP snippets without creating
+   directories for unused harnesses. Accepts symlinks only when `read_link` matches the
+   canonical relative store target, adds post-open `fmeta` symlink and Windows NTFS
+   reparse-point checks (`is_windows_reparse_point`) in `read_existing_file_bounded`, and
+   strips ANSI CSI/OSC/DCS/BiDi terminal escapes from `SetupRefreshReport::to_human()`
+   via `sanitize_terminal_text`.
+3. **Read-only `verify` loop hardening (`src/verify.rs`, `src/mcp.rs`):**
+   Enforces fail-closed symlink verification in `check_no_symlink_components` (only
+   `ErrorKind::NotFound` is treated as absent; all other metadata errors fail closed),
+   adds post-open `is_reparse_or_symlink(&fmeta)` verification in `read_json_file_nofollow`,
+   rejects Windows reserved names / BiDi / traversal paths, and caps directory/file/byte
+   scans across `src/` and `src/converted/`.
+4. **Native GUI hints extraction hardening (`src/porter/gui_hints.rs`, `src/porter/plan.rs`):**
+   Validates every source path via `is_safe_source_rel` (symlink + Windows reparse-point
+   component walk), enforces post-open `is_reparse_or_symlink` + size checks in
+   `read_source_capped`, debits the shared cumulative `--max-bytes` budget on all reads
+   (including non-UTF-8/oversize inputs), escapes generated Rust string literals via
+   `safety::escape_rust_str` and Markdown table cells via `escape_md_cell`, and adds
+   seeded-LCG mutation fuzz coverage (`mutated_gui_hints_never_panics_seeded_lcg`,
+   bringing the crate to 10 fuzz suites).

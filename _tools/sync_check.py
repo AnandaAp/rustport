@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MANIFESTS = [
     "plugin.json",
     "gemini-extension.json",
+    "server.json",
     "opencode.json",
     ".claude-plugin/plugin.json",
     ".claude-plugin/marketplace.json",
@@ -65,6 +66,12 @@ def main() -> int:
             errors.append(
                 f"version drift in {rel}: {data['version']} != Cargo.toml {cargo_ver}"
             )
+        if rel == "server.json" and isinstance(data, dict):
+            for idx, pkg in enumerate(data.get("packages", [])):
+                if isinstance(pkg, dict) and "version" in pkg and pkg["version"] != cargo_ver:
+                    errors.append(
+                        f"version drift in {rel} packages[{idx}].version: {pkg['version']} != Cargo.toml {cargo_ver}"
+                    )
 
     # 2. Every src/**/*.rs module is mapped in CONTEXT.md
     context_md = (ROOT / "CONTEXT.md").read_text(encoding="utf-8")

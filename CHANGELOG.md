@@ -4,7 +4,7 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.0-rc.1] - 2026-12-25
+## [0.3.0-rc.2] - 2026-12-25
 
 ### Added
 - **Post-upgrade plugin & MCP sync (`rustport setup --refresh`, `src/setup.rs`, `src/main.rs`)**: Scans only already-installed `SKILL.md` files (canonical `.agents/skills/rustport/SKILL.md` and/or per-agent copies) and existing standalone MCP snippets across project/global scopes, diffs against embedded templates, and updates only outdated files without creating directories for unused harnesses (supports `--dry-run`, `--json`, `-g`/`--global`, and `--mcp`/`--plugin` component filters).
@@ -16,9 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - **Cumulative `v0.3.0` `@egm` Goldfish hardening (`src/setup.rs`, `src/verify.rs`, `src/update.rs`, `src/porter/gui_hints.rs`, `_tools/sync_check.py`)**:
   - Neutralized ANSI/OSC/BiDi terminal escapes in `SetupRefreshReport::to_human()` (`sanitize_terminal_text`).
-  - Made `check_no_symlink_components` in `src/verify.rs` fail-closed on non-`NotFound` metadata errors and added post-open `is_reparse_or_symlink` checks to `read_json_file_nofollow` (`src/verify.rs`) and `read_existing_file_bounded` (`src/setup.rs`).
-  - Upgraded `_tools/sync_check.py` Check #5 from regex comment stripping to a Rust state-machine lexer (preserving string/raw-string/char literals and nested `/* */` comments) with grouped `use std::{..., process}` detection.
+  - Made `check_no_symlink_components` in `src/verify.rs` fail-closed on non-`NotFound` metadata errors and added post-open symlink/reparse-point checks to `read_json_file_nofollow` (`src/verify.rs`) and `read_existing_file_bounded` (`src/setup.rs`).
+  - Hardened `src/porter/gui_hints.rs` and `src/porter/plan.rs` with `is_safe_source_rel` symlink/reparse-point walks, post-open `read_source_capped` checks, shared cumulative `--max-bytes` accounting on all reads, `escape_rust_str` / `escape_md_cell` injection neutralization, and `mutated_gui_hints_never_panics_seeded_lcg` fuzzing.
+  - Upgraded `_tools/sync_check.py` Check #5 from regex comment stripping to a Rust state-machine lexer (preserving string/raw-string/char literals and nested `/* */` comments) with grouped `use std::{..., process}` detection, and added `server.json` (including nested `packages[*].version`) to manifest drift checks.
   - Hardened `fetch_latest_release_live()` URL validation (rejecting `..`, `?`, `#`, whitespace/control chars) and preferred `CARGO_HOME/bin/cargo` when available as a plain regular file before falling back to `PATH`.
+
+### Documentation
+- **Full `v0.3.0-rc.2` documentation parity (`README.md`, `CONTEXT.md`, `AGENTS.md`, `llms.txt`, `SECURITY.md`, `CONTRIBUTING.md`, `skills/rustport/SKILL.md`, `commands/update.{md,toml}`, `docs/SECURITY_AUDIT.md`, `docs/TEST_EVIDENCE.md`, `docs/JSON_SCHEMA.md`, `docs/ROADMAP.md`, `src/lib.rs`)**: Added the `v0.3.0` Security Audit section, `v0.3.x` Deprecation & Compatibility Policy, `v0.3.1` structural HTML/Tailwind -> native GUI converter roadmap item, `setup --refresh --json` schema, 10 MCP tools & 241-test/10-fuzz-suite counts, live `CONTEXT.md` module line counts, and `v0.3.0-rc.1` Release Pipeline (`51749449674`) evidence.
 
 ## [0.2.5] - 2026-12-25
 
@@ -137,7 +141,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.2.0-rc01] - 2026-12-24
 
 ### Release Candidate Freeze
-- **Release candidate verification (`v0.2.0-rc01`)**: Feature-freeze candidate consolidating all `v0.2.0-alpha01` through `v0.2.0-beta03` work ? modularized `src/porter/`, TS props & dynamic attribute extraction, `useMemo`/`useCallback` preludes, sentinel/URL/raw-HTML security guardrails (HTML/JSX/Vue/Svelte/Astro/`srcdoc`), Windows deep-nesting stack-safety cap (`64`), MSRV `1.70` / Clippy zero-warning hygiene, and real-world integration test suite.
+- **Release candidate verification (`v0.2.0-rc01`)**: Feature-freeze candidate consolidating all `v0.2.0-alpha01` through `v0.2.0-beta03` work - modularized `src/porter/`, TS props & dynamic attribute extraction, `useMemo`/`useCallback` preludes, sentinel/URL/raw-HTML security guardrails (HTML/JSX/Vue/Svelte/Astro/`srcdoc`), Windows deep-nesting stack-safety cap (`64`), MSRV `1.70` / Clippy zero-warning hygiene, and real-world integration test suite.
 - **Verified standing invariants**: zero external dependencies in `Cargo.lock`, zero `unsafe` blocks and zero `std::process::Command` in `src/`, `--locked` release binary smoke-tested end-to-end.
 
 ## [0.2.0-beta03] - 2026-12-23

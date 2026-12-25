@@ -59,7 +59,7 @@ relative to the source root with `/` separators unless noted.
 | `already_done` | number | Modules converted in a previous run, left untouched. |
 | `retried` | number | Previously skipped files processed again. |
 | `newly_converted` | number | Modules converted (or planned) by this run. |
-| `written_files` | string[] | Files written, or planned in dry-run (relative to output). |
+| `written_files` | string[] | Files written, or planned in dry-run (relative to output; includes `src/ui_hints.rs` for `egui`/`iced`/`slint` when hints are extracted, `src/routes.rs` for routed web/Axum targets, and `src/commands.rs` for Tauri). |
 | `skipped_files` | string[] | Files not written because they already exist (no `--force`). |
 | `skipped_with_reason` | object[] | `{path, reason}` for every scanned file not converted/copied; nothing is dropped silently. |
 | `excluded_files` | string[] | Same as scan (also present in `skipped_with_reason` as `excluded_by_config`, `filtered_by_only`). |
@@ -167,7 +167,7 @@ CLI exit codes: `0` when clean or when drift is reported without `--strict`; `1`
 
 ## `update --json`
 
-Std-only, offline-safe version check and SemVer 2.0.0 comparator (`rustport update` / `rustport /update` / MCP `update`). Pass `--latest <VERSION>` or `--release-json <FILE|->` (GitHub Releases or crates.io JSON, max 1 MiB) to compare against the installed version; omit both to receive endpoint metadata (`status: "check_required"`). Interactive TTY confirmation when `update_available` is `true` is automatically suppressed on `--json`, non-TTY streams, `--release-json -`, or `--no-prompt`.
+Std-only, offline-safe version check and SemVer 2.0.0 comparator (`rustport update` / `rustport /update` / MCP `update`). Pass `--latest <VERSION>` or `--release-json <FILE|->` (GitHub Releases or crates.io JSON, max 1 MiB) to compare against the installed version; omit both to receive endpoint metadata (`status: "check_required"`). Live `curl` version checks and interactive TTY auto-upgrade prompts (with `cargo install rustport --locked` + `setup --refresh`) are automatically suppressed on `--json`, non-TTY streams, `--release-json -`, `--no-prompt`, and MCP `update` (which remains strictly offline-only).
 
 ```json
 {
@@ -208,7 +208,7 @@ Non-destructive standalone MCP config snippet and optional `SKILL.md` installer 
 
 Passing `-l`/`--list` with `--json` returns `{schema_version, tool, command, scope, agents}` where each entry holds `{agent, label, detected, mcp_snippet, skill_dir, target_hint}`.
 
-## setup --refresh --json
+## `setup --refresh --json`
 
 Scans only already-installed `SKILL.md` files (canonical `.agents/skills/rustport/SKILL.md` and/or per-agent copies) and existing standalone MCP snippets across project/global scopes, updating only outdated files without creating new harness directories.
 

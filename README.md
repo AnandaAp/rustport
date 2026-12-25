@@ -125,7 +125,7 @@ Commands enforce the following filesystem and CLI guardrails (see [AGENTS.md](./
 - **Bounded limits:** `--max-files` (default `5000`) and `--max-bytes` (default `256 MiB`, cumulative across converted HTML/JSX/SFC sources and copied assets). `convert-html`/`convert-jsx`/`convert-sfc` input is capped at 8 MiB.
 - **Portable generated names:** asset/module filenames are sanitized for every OS (Windows reserved names like `CON.png`, invalid characters, trailing dots/spaces, length caps) and case-insensitive collisions (`Logo.png` vs `logo.PNG` on NTFS/APFS) are deduped deterministically. Windows drive/UNC/backslash traversal and case-insensitive source/output overlap are refused on any host OS.
 - **Deterministic exit codes:** `0` = success, `1` = runtime error, `2` = usage or safety violation.
-- **Machine-readable output & adaptive human UI:** `--json` supported on `frameworks`, `scan`, `port`, `status`, `update`, `setup`, and `doctor`. Human terminal output adapts to `IsTerminal`, `NO_COLOR`, and `TERM=dumb` (grouped ASCII tree for `scan` & `port --dry-run`, actionable `hint:` lines on exit code `2`, TTY-only `stderr` progress; zero ANSI codes on pipes or `--json`). Port JSON reports `truncated` and `skipped_with_reason`; no scanned file is dropped silently.
+- **Machine-readable output & adaptive human UI:** `--json` supported on `frameworks`, `scan`, `port`, `status`, `verify`, `update`, `setup`, and `doctor`. Human terminal output adapts to `IsTerminal`, `NO_COLOR`, and `TERM=dumb` (grouped ASCII tree for `scan` & `port --dry-run`, actionable `hint:` lines on exit code `2`, TTY-only `stderr` progress; zero ANSI codes on pipes or `--json`). Port JSON reports `truncated` and `skipped_with_reason`; no scanned file is dropped silently.
 
 ---
 
@@ -136,9 +136,9 @@ Commands enforce the following filesystem and CLI guardrails (see [AGENTS.md](./
 | `dioxus` | **Dioxus** | Cross-platform | Web WASM, Desktop, Mobile, SSR | Yes (`rsx!`) |
 | `leptos` | **Leptos** | Web Fullstack | Web WASM, SSR, Hydration | Yes (`view!`) |
 | `yew` | **Yew** | Web SPA | Web WASM, SSR | Yes (`html!`) |
-| `egui` | **egui (eframe)** | Immediate Mode GUI | Desktop, Web WASM | Manual |
-| `iced` | **iced** | Elm-like GUI | Desktop, Web WASM | Manual |
-| `slint` | **Slint** | Declarative GUI | Desktop, Embedded, Web WASM | Manual |
+| `egui` | **egui (eframe)** | Immediate Mode GUI | Desktop, Web WASM | Manual (auto `src/ui_hints.rs` hints) |
+| `iced` | **iced** | Elm-like GUI | Desktop, Web WASM | Manual (auto `src/ui_hints.rs` hints) |
+| `slint` | **Slint** | Declarative GUI | Desktop, Embedded, Web WASM | Manual (auto `src/ui_hints.rs` hints) |
 | `tauri` | **Tauri v2** | Hybrid Desktop | Desktop, Mobile (Rust + Web UI) | Keeps Web UI |
 | `axum` | **Axum** | Backend / API | Server, API, SSR | Keeps Web UI |
 
@@ -155,7 +155,7 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 - **Linux:** `x86_64`, `aarch64` (`.tar.gz`)
 - **macOS:** `x86_64`, `aarch64` (`.tar.gz`)
 - **Windows:** `x86_64`, `aarch64` (`.zip`)
-- **Android / iOS:** `aarch64` (`.tar.gz`)
+- **Android:** `aarch64` (`.tar.gz`)
 
 ```bash
 # Example (Linux x86_64, current release v0.2.5)
@@ -250,6 +250,9 @@ rustport port --source ./my-app --output ./my-app-rust \
 # Inspect read-only progress and next batch suggestions from PORTING_STATE.json
 rustport status --output ./my-app-rust --limit 10 --json
 
+# Verify output integrity (missing files, orphans, manifest drift, {{rustport:...}} placeholders)
+rustport verify --output ./my-app-rust --strict --json
+
 # Resume a previous port: leave converted modules untouched, retry skipped
 # files under current limits, pick up new sources
 rustport port --source ./my-app --output ./my-app-rust \
@@ -274,7 +277,9 @@ Unknown keys warn in scan/port output, malformed config exits `2`, and excluded 
 ```bash
 rustport doctor            # version, framework catalog, live guardrail checks
 rustport doctor --json
+rustport update            # interactive TTY: live HTTPS check + [y/N] cargo auto-upgrade + auto setup --refresh
 rustport update --json     # offline-safe SemVer check (--latest / --release-json - / --no-prompt / /update)
+rustport setup --refresh   # update only already-installed SKILL.md & MCP snippets after upgrading
 rustport setup --list      # show supported harnesses & detected status (default: project scope; add -g for global)
 rustport setup -a claude -a cursor --mcp --dry-run
 rustport setup -a antigravity --plugin -g --yes
@@ -288,9 +293,9 @@ Because `cargo install` does not execute interactive post-install hooks, running
 ### 6. MCP server mode (for coding agents)
 
 `rustport mcp` runs a Model Context Protocol server over stdio (JSON-RPC 2.0,
-zero dependencies), exposing 9 native tools (`scan`, `frameworks`, `doctor`,
+zero dependencies), exposing 10 native tools (`scan`, `frameworks`, `doctor`,
 `convert_html`, `convert_jsx`, `convert_sfc`, `port` with `only`/`file`,
-`status`, and `update`) plus built-in MCP `prompts` (`prompts/list`,
+`status`, `verify`, and strictly offline `update`) plus built-in MCP `prompts` (`prompts/list`,
 `prompts/get` with `port-project` and `continue-port` workflows). `port` is
 dry-run by default; a real write requires `dry_run: false` together with
 `confirm: true`.
@@ -319,6 +324,9 @@ Client configuration example (Claude Code / Muse / other MCP clients):
 ├── Cargo.toml
 ├── src/
 │   ├── main.rs
+│   ├── ui_hints.rs           # Native GUI layout & widget hints (egui / iced / slint)
+│   ├── routes.rs             # Starter router stubs (routed web apps / axum)
+│   ├── commands.rs           # Starter #[tauri::command] stubs (tauri)
 │   └── converted/            # Auto-generated when targeting dioxus / leptos / yew
 │       ├── mod.rs
 │       └── <page>.rs
@@ -332,7 +340,7 @@ Client configuration example (Claude Code / Muse / other MCP clients):
 
 ## Testing & Evidence
 
-`cargo test --locked` runs **225 tests** (**177** library unit tests, **1** binary unit test, and **47** integration & E2E tests across [tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), [tests/fixture_corpus.rs](./tests/fixture_corpus.rs), and [tests/real_world_cases.rs](./tests/real_world_cases.rs)) covering the 12 scaffold matrix fixtures, an **8-project** real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site, Express -> Axum 0.8, and Electron -> Tauri v2), **9** seeded-LCG mutation fuzz suites (HTML, JSX, SFC, backend routes, Tauri IPC, glob/exclude ReDoS, `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization), semantic JSX/SFC conversion, stable JSON `schema_version: 1` key-set snapshots (including `setup --json` and `setup --list --json`), `rustport setup` (`--copy` vs `--symlink` canonical `.agents/skills/rustport` store, Windows `1314` copy fallback, NTFS reparse-point & symlink guards, interactive onboarding & `CI`/`RUSTPORT_NO_ONBOARD` env guards), `rustport update` interactive confirmation & terminal escape sanitization, `rustport status`, selective `--only`/`--file`, MCP server tools & prompts, CSS/Tailwind/asset pipelines, `--files-only`, `--resume`, `doctor`, and `completions`.
+`cargo test --locked` runs **241 tests** (**189** library unit tests, **1** binary unit test, and **51** integration & E2E tests across [tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), [tests/fixture_corpus.rs](./tests/fixture_corpus.rs), and [tests/real_world_cases.rs](./tests/real_world_cases.rs)) covering the 12 scaffold matrix fixtures, an **8-project** real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site, Express -> Axum 0.8, and Electron -> Tauri v2), **10** seeded-LCG mutation fuzz suites (HTML, JSX, SFC, backend routes, Tauri IPC, native GUI hints, glob/exclude ReDoS, `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization), semantic JSX/SFC conversion, native GUI layout & widget hints (`egui`/`iced`/`slint`), `rustport verify` CLI & MCP drift/placeholder checks, stable JSON `schema_version: 1` key-set snapshots (including `verify --json`, `setup --json`, `setup --list --json`, and `setup --refresh --json`), `rustport setup` (`--refresh`, `--copy` vs `--symlink` canonical `.agents/skills/rustport` store, Windows `1314` copy fallback, NTFS reparse-point & symlink guards, interactive onboarding & `CI`/`RUSTPORT_NO_ONBOARD` env guards), `rustport update` interactive live check / safe auto-upgrade & terminal escape sanitization, `rustport status`, selective `--only`/`--file`, MCP server tools & prompts, CSS/Tailwind/asset pipelines, `--files-only`, `--resume`, `doctor`, and `completions`.
 
 | Stack / Language | Recommended Target | Scaffold Test |
 |---|---|---|
@@ -367,8 +375,9 @@ cargo test --test porting_matrix    # language/stack matrix only
 - [skills/rustport/SKILL.md](./skills/rustport/SKILL.md) → Reusable agent skill for porting projects with the `rustport` CLI.
 - [CHANGELOG.md](./CHANGELOG.md) → Release history (Keep a Changelog format).
 - [SECURITY.md](./SECURITY.md) → Vulnerability reporting policy.
-- [docs/SECURITY_AUDIT.md](./docs/SECURITY_AUDIT.md) → beta03 + v0.1.5 audit scope, findings, fixes, residual risks.
+- [docs/SECURITY_AUDIT.md](./docs/SECURITY_AUDIT.md) → `v0.1.2`-`v0.3.0` security audit scope, findings, hardening, and residual risks.
 - [docs/ROADMAP.md](./docs/ROADMAP.md) → `v0.2.x` -> `v0.3.x` milestone plan and standing invariants.
+- [examples/README.md](./examples/README.md) → Committed `source/` + `ported/` examples and previews for all 8 target frameworks (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum 0.8`).
 - [examples/ported-react-app](./examples/ported-react-app/README.md) → Hand-written React source plus committed generated Dioxus scaffold.
 - [examples/ported-sveltekit-tailwind-app](./examples/ported-sveltekit-tailwind-app/README.md) → Hand-written SvelteKit (Svelte 5 runes + Tailwind v4 + file-based routing) source plus committed generated Leptos scaffold.
 

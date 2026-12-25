@@ -1,6 +1,6 @@
 # rustport Roadmap (`v0.2.x` -> `v0.3.x`)
 
-Current baseline: **`v0.3.0-rc.1`** (native GUI hints for `egui`/`iced`/`slint`, `verify` CLI + MCP drift audit, `setup --refresh` post-upgrade sync, safe interactive `update` with automatic refresh, full `@egm` security/code hardening, and `241` passing tests; zero external dependencies, `std`-only CLI + MCP server).
+Current baseline: **`v0.3.0-rc.2`** (native GUI hints for `egui`/`iced`/`slint`, `verify` CLI + MCP drift audit, `setup --refresh` post-upgrade sync, safe interactive `update` with automatic refresh, full `@egm` security/code hardening, and `241` passing tests; zero external dependencies, `std`-only CLI + MCP server).
 
 This roadmap defines the planned release sequence for `rustport` so human contributors and AI coding agents share the same scope, priorities, and invariants.
 
@@ -26,7 +26,8 @@ Feature work in `0.2.x` spans **`0.2.0` through `0.2.3`**, followed by **`0.2.4`
 | **`v0.2.3`** | Backend & Hybrid Expansion | `axum` route stub extractor, Electron -> `tauri` IPC stub, enhanced interactive CLI wizard |
 | **`v0.2.4`** | Stabilization & Edge Cases | Real-world parser/converter bugfixes, regression & fuzz tests, cross-OS verification, `TEST_EVIDENCE.md` refresh |
 | **`v0.2.5`** | Agent Onboarding, Setup & `0.2.x` Freeze | First-run TTY onboarding, project-first `rustport setup` (`--copy`/`--symlink` canonical store, 7 harnesses), full schema/doc/manifest sync, `0.3.0` stability notes |
-| **`v0.3.x`** | Next-Gen Porting & Ecosystem | Native GUI (`egui`/`iced`/`slint`) hints, `verify` loop, monorepo workspaces, custom mapping rules, HTML reports |
+| **`v0.3.0`** | Native GUI Hints, Verify & Auto-Update | Native GUI (`egui`/`iced`/`slint`) hints (`src/ui_hints.rs`), `verify` CLI/MCP drift loop, `setup --refresh`, safe interactive `update` |
+| **`v0.3.1`-`v0.3.3`** | Structural GUI, Monorepos & Reports | Structural HTML/Tailwind -> native GUI (`convert-html --target egui\|iced\|slint`), monorepo workspaces, custom mapping rules (`rustport.toml` v2), static HTML reports |
 
 ## `v0.2.x` Detailed Milestones
 
@@ -87,7 +88,7 @@ Focus: zero-npm agent onboarding ergonomics and a clean handoff to `0.3.x`.
 
 ## `v0.3.x` Direction — Next-Gen Porting & Ecosystem
 
-* **`v0.3.0` — Native GUI Intelligence, Verification Loop & Self-Update Ergonomics *(Implemented in `v0.3.0-rc.1`)*:**
+* **`v0.3.0` — Native GUI Intelligence, Verification Loop & Self-Update Ergonomics *(Implemented in `v0.3.0-rc.2`)*:**
   * Layout and widget mapping hints for `egui`, `iced`, and `slint` from HTML/JSX/Qt/Tk sources.
   * `verify` CLI command and MCP tool to audit an output directory against `PORTING_STATE.json` and `PORTING_MANIFEST.json` (detecting drift, orphaned files, and remaining `{{rustport: ...}}` placeholders).
   * **`rustport setup --refresh` (post-upgrade plugin & MCP sync):** Scan only already-installed `SKILL.md` locations (canonical `.agents/skills/rustport/SKILL.md` and/or per-agent copies) and existing standalone MCP snippet files across project/global scope, diff against the binary's embedded templates, and update only outdated installations without creating directories for unused harnesses (preserving symlink/reparse guards and `--dry-run`).
@@ -114,5 +115,5 @@ Focus: zero-npm agent onboarding ergonomics and a clean handoff to `0.3.x`.
 ## Working With This Roadmap (For AI Agents)
 
 1. Implement **one milestone (or one logical slice) per branch/PR** against `main`.
-2. Do not bump `Cargo.toml` or manifest versions on feature PRs; reserve version bumps for dedicated `release: v0.2.x` commits after PRs merge.
+2. Do not bump `Cargo.toml` or manifest versions on feature PRs; reserve version bumps for dedicated `release: v0.3.x` commits after PRs merge.
 3. Whenever a milestone adds a new `src/` module, CLI command, MCP tool, or JSON field, update `CONTEXT.md`, `AGENTS.md`, `docs/JSON_SCHEMA.md`, and `tests/cli_instrumentation.rs` in the same PR and verify with `python3 _tools/sync_check.py`.
