@@ -1,6 +1,6 @@
 # rustport Roadmap (`v0.2.x` -> `v0.3.x`)
 
-Current baseline: **`v0.2.4`** (stabilization, interactive update confirmation, Unicode `Cf`/BiDi path hardening, template-literal lexing, and expanded fuzz/fixture suites; zero external dependencies, `std`-only CLI + MCP server).
+Current baseline: **`v0.2.5`** (first-run interactive agent onboarding, project-first `rustport setup` with dedicated `--copy` vs canonical `--symlink` plugin installation across 7 harnesses, Windows NTFS reparse-point/privilege-fallback guards, full schema/doc/manifest parity, and `225` passing tests; zero external dependencies, `std`-only CLI + MCP server).
 
 This roadmap defines the planned release sequence for `rustport` so human contributors and AI coding agents share the same scope, priorities, and invariants.
 
@@ -25,7 +25,7 @@ Feature work in `0.2.x` spans **`0.2.0` through `0.2.3`**, followed by **`0.2.4`
 | **`v0.2.2`** | Human CLI UI/UX & Agent/MCP UX | `status` command/tool, selective `--only`, MCP `prompts`, adaptive ANSI colors, dry-run tree, actionable errors |
 | **`v0.2.3`** | Backend & Hybrid Expansion | `axum` route stub extractor, Electron -> `tauri` IPC stub, enhanced interactive CLI wizard |
 | **`v0.2.4`** | Stabilization & Edge Cases | Real-world parser/converter bugfixes, regression & fuzz tests, cross-OS verification, `TEST_EVIDENCE.md` refresh |
-| **`v0.2.5`** | Final Polish & `0.2.x` Freeze | Small fixes, minor allocation/speed cleanup, full schema/doc/manifest sync, `0.3.0` deprecation notes |
+| **`v0.2.5`** | Agent Onboarding, Setup & `0.2.x` Freeze | First-run TTY onboarding, project-first `rustport setup` (`--copy`/`--symlink` canonical store, 7 harnesses), full schema/doc/manifest sync, `0.3.0` stability notes |
 | **`v0.3.x`** | Next-Gen Porting & Ecosystem | Native GUI (`egui`/`iced`/`slint`) hints, `verify` loop, monorepo workspaces, custom mapping rules, HTML reports |
 
 ## `v0.2.x` Detailed Milestones
@@ -77,13 +77,13 @@ Focus: harden everything shipped in `0.2.0`–`0.2.3` without adding new surface
 * Expand `tests/fixtures/` regression coverage and seeded mutation/fuzz tests for `--only`, `status`, and route/IPC extractors.
 * Re-verify cross-OS behavior (Linux, Windows, macOS, Android) and refresh `docs/TEST_EVIDENCE.md`.
 
-### `v0.2.5` — Final Polish & `0.2.x` Freeze
+### `v0.2.5` — Agent Onboarding, Setup & `0.2.x` Freeze *(Shipped)*
 
-Focus: small fixes, cleanups, and a clean handoff to `0.3.x`.
+Focus: zero-npm agent onboarding ergonomics and a clean handoff to `0.3.x`.
 
-* Resolve remaining minor bugs, compiler/clippy warnings, and minor memory/allocation hot spots.
-* Lock and synchronize `docs/JSON_SCHEMA.md`, `AGENTS.md`, `README.md`, `llms.txt`, and all plugin manifests (`_tools/sync_check.py`).
-* Document any planned schema or CLI deprecations ahead of `v0.3.0`.
+* Shipped pure-`cargo` first-run interactive TTY onboarding and `rustport setup` (project-first scope, `-g`/`--global`, independent `--mcp`/`--plugin`, `--copy` vs canonical `--symlink` store `.agents/skills/rustport` with Windows `1314` copy fallback, 7 harnesses, `CI`/`RUSTPORT_NO_ONBOARD` env guards, and shell completions).
+* Hardened setup filesystem safety (symlink-safe ancestor walks, atomic staged writes, Windows NTFS reparse-point/junction guards, full MCP + Copy + Symlink pre-validation atomicity, and shared `sanitize_terminal_echo`).
+* Locked and synchronized `docs/JSON_SCHEMA.md`, `AGENTS.md`, `README.md`, `llms.txt`, `CONTEXT.md`, `docs/SECURITY_AUDIT.md`, `docs/TEST_EVIDENCE.md`, and all 11 plugin manifests (`_tools/sync_check.py`), plus `v0.3.0` stability notes in `src/lib.rs`.
 
 ## `v0.3.x` Direction — Next-Gen Porting & Ecosystem
 

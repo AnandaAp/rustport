@@ -19,6 +19,7 @@
 
 ```bash
 cargo install rustport
+rustport setup             # interactive wizard (project-first MCP + optional SKILL.md, --copy or --symlink)
 rustport scan --source ./my-react-app
 rustport port --source ./my-react-app --output ./my-dioxus-app --framework dioxus --dry-run
 ```
@@ -156,10 +157,10 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 - **Android / iOS:** `aarch64` (`.tar.gz`)
 
 ```bash
-# Example (Linux x86_64, current release v0.2.4)
-curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.2.4/rustport-v0.2.4-linux-x86_64.tar.gz \
+# Example (Linux x86_64, current release v0.2.5)
+curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.2.5/rustport-v0.2.5-linux-x86_64.tar.gz \
   | tar -xz
-sudo mv rustport-v0.2.4-linux-x86_64/rustport /usr/local/bin/
+sudo mv rustport-v0.2.5-linux-x86_64/rustport /usr/local/bin/
 rustport --help
 ```
 
@@ -330,7 +331,7 @@ Client configuration example (Claude Code / Muse / other MCP clients):
 
 ## Testing & Evidence
 
-`cargo test` runs **119 unit tests** plus **22 integration & CLI instrumentation tests** ([tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), and [tests/fixture_corpus.rs](./tests/fixture_corpus.rs)) covering the 12 scaffold matrix fixtures, a 6-project real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site), seeded mutation fuzzing of the JSX/SFC converters, semantic JSX conversion (`useState`, `useEffect`, `useRef`, handlers, lists, conditionals, `{children}`, spread props, conditional classes), stable JSON schema key-set snapshots, cross-platform path rules (Windows reserved/UNC/backslash, macOS case-insensitivity, Linux symlinks), `rustport.toml` config (precedence, malformed/hostile config, exclude accounting), asset pipeline (referenced img/font copying, reference rewrites, `referenced_by`), security-audit regression tests (doctor temp-dir, MCP argument/batch caps, JSON duplicate keys), MCP server mode, HTML/JSX/SFC conversion, `--files-only`, `--resume`, CSS pipeline, `doctor`, `completions`, `--version`/`--help`, JSON `schema_version: 1`, symlink guards, bounded convert input, and injection escaping.
+`cargo test --locked` runs **225 tests** (**177** library unit tests, **1** binary unit test, and **47** integration & E2E tests across [tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), [tests/fixture_corpus.rs](./tests/fixture_corpus.rs), and [tests/real_world_cases.rs](./tests/real_world_cases.rs)) covering the 12 scaffold matrix fixtures, an **8-project** real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site, Express -> Axum 0.8, and Electron -> Tauri v2), **9** seeded-LCG mutation fuzz suites (HTML, JSX, SFC, backend routes, Tauri IPC, glob/exclude ReDoS, `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization), semantic JSX/SFC conversion, stable JSON `schema_version: 1` key-set snapshots (including `setup --json` and `setup --list --json`), `rustport setup` (`--copy` vs `--symlink` canonical `.agents/skills/rustport` store, Windows `1314` copy fallback, NTFS reparse-point & symlink guards, interactive onboarding & `CI`/`RUSTPORT_NO_ONBOARD` env guards), `rustport update` interactive confirmation & terminal escape sanitization, `rustport status`, selective `--only`/`--file`, MCP server tools & prompts, CSS/Tailwind/asset pipelines, `--files-only`, `--resume`, `doctor`, and `completions`.
 
 | Stack / Language | Recommended Target | Scaffold Test |
 |---|---|---|

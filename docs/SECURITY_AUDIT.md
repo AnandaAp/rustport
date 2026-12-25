@@ -390,3 +390,40 @@ and template-literal lexing hardening built on the `v0.2.3` baseline:
    `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization) and
    adds `express-api` (Axum 0.8) and `electron-app` (Tauri v2) end-to-end
    fixtures with balanced-syntax guardrails.
+
+## `v0.2.5` Security Audit & Hardening (`alpha01`–`rc03`)
+
+Cumulative multi-pass EGM Goldfish security audit across the new first-run
+onboarding and `rustport setup` module (`src/setup.rs`), CLI integration
+(`src/main.rs`), and shared terminal sanitizer (`src/update.rs`):
+
+1. **Symlink-safe directory walks & Windows NTFS reparse-point/junction guards (`src/setup.rs`):**
+   Replaced raw `fs::create_dir_all` with `validate_config_dir_no_symlink` (read-only
+   for `--dry-run`) and `ensure_config_dir_no_symlink` (stepwise `create_dir_all_no_symlink`),
+   classifying Unix `ENOTDIR (20)` and Windows `ERROR_DIRECTORY (267)` as safety
+   blocks (`ErrorKind::Safety`). Added `is_windows_reparse_point`
+   (`FILE_ATTRIBUTE_REPARSE_POINT = 0x0400`) in both `plan_or_create_skill_symlink`
+   and `write_or_plan_file` so Windows NTFS directory junctions cannot bypass
+   `is_symlink()`.
+2. **Atomic pre-validation & non-destructive symlink/copy installation (`src/setup.rs`):**
+   Pre-validates all MCP snippet targets (`<config_dir>/<fname>`), dedicated copy
+   targets (`<skill_dir>/SKILL.md`), and canonical symlink targets (`.agents/skills/rustport`
+   plus every agent symlink destination) before any write occurs so a safety block on
+   a later target never leaves partial artifacts. Refuses foreign symlinks, refuses
+   replacing existing real directories even under `--force` (never calls `remove_dir_all`),
+   falls back cleanly to dedicated copy on Windows `ERROR_PRIVILEGE_NOT_HELD (1314)`,
+   and uses atomic `open_staged_write_nofollow` for all snippet/skill/marker writes.
+3. **Base directory & environment variable hardening (`src/setup.rs`, `src/main.rs`):**
+   Enforces `is_safe_base_dir` (absolute path, `<= 4096` bytes, no control chars,
+   no `..`, no UNC or mixed `\/`/`/\` prefixes), gates `APPDATA`/`USERPROFILE`
+   behind `cfg!(windows)`, fails closed on unresolved `scope_root`, rejects
+   contradictory CLI flags (`--copy`+`--symlink`, `--skip-plugin`+`--copy`/`--symlink`,
+   `--mcp` without `--plugin` + `--copy`/`--symlink`) with exit `2`, and suppresses
+   interactive prompts automatically on non-TTY, `mcp`, `--json`, `--no-prompt`,
+   `CI=true`, and `RUSTPORT_NO_ONBOARD=1`.
+4. **Shared terminal echo sanitization & residual TOCTOU disclosure (`src/update.rs`, `src/setup.rs`):**
+   Deduplicated `sanitize_terminal_echo` (`pub(crate)`) across update and setup
+   prompts with original-casing preservation before stripping ANSI CSI/OSC/DCS/APC/PM/SOS,
+   ISO-2022 charset designations, and Unicode BiDi/control characters. Documented
+   the constraint-bounded parent-directory path TOCTOU window inherent to pure-`std`
+   without `symlinkat`/`openat`.

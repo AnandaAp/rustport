@@ -23,16 +23,16 @@ Entrypoint: [src/main.rs](src/main.rs) (`main()` dispatches 12 commands; exit co
 
 | File | Lines | Owns | Direct `crate::` imports | Unit tests |
 |---|---|---|---|---|
-| [src/lib.rs](src/lib.rs) | 159 | Public library module exports shared by CLI and integration tests | *(re-exports)* | unit tests run via `cargo test --lib` |
-| [src/main.rs](src/main.rs) | 824 | Thin CLI entrypoint, arg parsing helpers, `--version`/`--help`, `BrokenPipe`-safe stdout, exit codes | `rustport::*` | yes (`should_prompt_update_matrix`) + [tests/cli_instrumentation.rs](tests/cli_instrumentation.rs) |
+| [src/lib.rs](src/lib.rs) | 177 | Public library module exports shared by CLI and integration tests | *(re-exports)* | unit tests run via `cargo test --lib` |
+| [src/main.rs](src/main.rs) | 1091 | Thin CLI entrypoint, arg parsing helpers, `--version`/`--help`, `BrokenPipe`-safe stdout, exit codes | `rustport::*` | yes (`should_prompt_update_matrix`) + [tests/cli_instrumentation.rs](tests/cli_instrumentation.rs) |
 | [src/config.rs](src/config.rs) | 569 | Optional `rustport.toml` (source root, then cwd): hand-rolled bounded parser for `framework`/`copy_assets`/`max_files`/`exclude`, unknown-key warnings, glob matching (DP, no backtracking blowup) | `safety` | yes |
 | [src/paths.rs](src/paths.rs) | 413 | Cross-platform generated-name rules: Windows reserved names/invalid chars/trailing dots-spaces, component length cap, case-insensitive (NTFS/APFS) dedupe, BiDi/C1/Default Ignorable/Plane 14 neutralization, display normalization | *(leaf)* | yes |
-| [src/completions.rs](src/completions.rs) | 255 | Static shell completion scripts (bash/zsh/fish/PowerShell) | *(leaf)* | yes |
+| [src/completions.rs](src/completions.rs) | 276 | Static shell completion scripts (bash/zsh/fish/PowerShell) | *(leaf)* | yes |
 | [src/doctor.rs](src/doctor.rs) | 265 | `doctor` self-check: catalog + live guardrail checks in a temp dir | `frameworks`, `json`, `porter`, `safety` | yes |
 | [src/frameworks.rs](src/frameworks.rs) | 585 | `HtmlTarget`, `FrameworkInfo`, `FRAMEWORKS`, human/JSON render, interactive TTY wizard (`prompt_interactive_wizard`, `prompt_confirm_write`) | `json`, `templates` | yes |
 | [src/setup.rs](src/setup.rs) | 1857 | First-run interactive TTY onboarding marker & `rustport setup` project-first non-destructive MCP/plugin (`SKILL.md`) writer (`std`-only, symlink-safe staged writes) | `json`, `safety`, `update` | yes |
 | [src/templates.rs](src/templates.rs) | 564 | `cargo_toml_with_routes()`, `index_html()`, and `main_rs_with_styles()` scaffold templates | `safety` | yes |
-| [src/update.rs](src/update.rs) | 857 | Std-only SemVer 2.0.0 comparator, GitHub/crates.io release JSON parser, interactive TTY confirmation (`--no-prompt`), and `rustport update` / MCP `update` report builder | `json`, `safety` | yes |
+| [src/update.rs](src/update.rs) | 864 | Std-only SemVer 2.0.0 comparator, GitHub/crates.io release JSON parser, interactive TTY confirmation (`--no-prompt`), and `rustport update` / MCP `update` report builder | `json`, `safety` | yes |
 | [src/ui.rs](src/ui.rs) | 314 | Adaptive `std`-only CLI UI/UX helpers (`NO_COLOR`/`IsTerminal` ANSI styling, grouped ASCII tree renderer, actionable exit-2 hints, TTY progress counter) | *(leaf)* | yes |
 | [src/html_parser.rs](src/html_parser.rs) | 355 | Pure-Rust bounded-depth (`MAX_HTML_DEPTH = 64`) HTML tokenizer/parser, zero-alloc lookahead, `Node`, `is_void_tag` | *(leaf)* | yes (incl. seeded-LCG mutation test) |
 | [src/html_convert.rs](src/html_convert.rs) | 1597 | `convert_html`/`convert_nodes` for `dioxus` / `leptos` / `yew`, semantic conditional/list/handler/children/spread/conditional-class rendering, SVG attr mapping, component props, dynamic attrs, sentinel/URL/raw-HTML security guardrails | `frameworks::HtmlTarget`, `html_parser`, `safety` | yes |
