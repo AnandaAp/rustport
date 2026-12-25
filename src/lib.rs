@@ -144,12 +144,14 @@
 //! ??? PORTING_PLAN.md           # Step-by-step migration checklist with routes, styles & pros/cons
 //! ```
 //!
-//! ## Stability & `v0.3.0` Notes
+//! ## Stability & Deprecation Notes (`v0.3.x`)
 //!
-//! No CLI flags or `schema_version: 1` JSON fields are deprecated in `0.2.x`.
-//! Compatibility flags (`setup --no-prompt`, `/update` alias) remain supported
-//! across `v0.2.x`; any breaking schema change in `v0.3.0` will bump
-//! `schema_version`.
+//! `v0.3.0` is additive over `v0.2.5`: no CLI flags, MCP tools, or
+//! `schema_version: 1` JSON fields are deprecated or broken. Compatibility
+//! flags (`setup --no-prompt`, `/update` alias) remain supported across
+//! `v0.3.x`. Future deprecations require at least one full minor release
+//! grace period, emit notices only to `stderr`, and bump `schema_version` for
+//! any breaking JSON change (see `docs/ROADMAP.md`).
 //!
 //! ## License
 //!

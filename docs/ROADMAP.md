@@ -99,6 +99,17 @@ Focus: zero-npm agent onboarding ergonomics and a clean handoff to `0.3.x`.
 * **`v0.3.3` — Rich Static Migration Reports:**
   * Single-file, zero-JS HTML migration report generated from `PORTING_MANIFEST.json` for team review.
 
+## Deprecation & Compatibility Policy (`v0.3.x`)
+
+`v0.3.0` is **100% additive** over `v0.2.5`: no CLI flags, MCP tools, or `schema_version: 1` JSON fields are removed or broken. For all `v0.3.x` releases and future transitions, `rustport` follows these rules:
+
+* **Grace period:** Any deprecated CLI flag, config key, or MCP parameter remains functional for **at least one full minor release** (e.g., deprecated in `v0.3.x`, earliest removal in `v0.4.0`), and is called out in `CHANGELOG.md` and `docs/ROADMAP.md`.
+* **Agent-safe deprecation notices:** Runtime deprecation warnings are emitted exclusively to `stderr` (never `stdout`), so `--json` pipelines and MCP stdio JSON-RPC streams are never corrupted.
+* **JSON schema contract:** Within `schema_version: 1`, fields are only added — never removed, renamed, or retyped. Any breaking change to CLI JSON, `PORTING_MANIFEST.json`, `PORTING_STATE.json`, or MCP `structuredContent` bumps `schema_version` to `2`.
+* **Compatibility flags & config migration:**
+  * `setup --no-prompt` and the `/update` plugin command alias remain supported across `v0.3.x` with zero breaking behavior.
+  * When `rustport.toml` v2 custom mapping rules land in `v0.3.2`, all existing `v1` keys (`framework`, `copy_assets`, `max_files`, `exclude`) stay backward-compatible; any superseded key will trigger a non-fatal warning rather than a hard failure during `v0.3.x`.
+
 ## Working With This Roadmap (For AI Agents)
 
 1. Implement **one milestone (or one logical slice) per branch/PR** against `main`.
