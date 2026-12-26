@@ -2668,3 +2668,90 @@ export function Panel() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn slint_negative_verify_and_resume_split_brain_coverage() {
+    let base = temp_dir("slint_neg");
+    let src = base.join("src_app");
+    let out = base.join("out_slint");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(src.join("package.json"), r#"{"name":"slint-neg","dependencies":{"react":"18.3.0"}}"#).unwrap();
+    fs::write(
+        src.join("src/First.tsx"),
+        "export function First() { const [n, setN] = useState(1); return <button onClick={() => setN(2)}>One</button>; }\n",
+    ).unwrap();
+
+    let fw = rustport::frameworks::find("slint").expect("slint framework");
+    let opts = PortOptions {
+        source: src.clone(),
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: vec![],
+        warnings: vec![],
+        limits: SafetyLimits::default(),
+    };
+    run_port(&opts, fw).expect("initial slint port");
+    assert!(rustport::verify::verify_port_output(&out, 50).unwrap().passed);
+
+    // 1. Resume with a new component while ui/app.slint is preserved emits split-brain warning.
+    fs::write(
+        src.join("src/Second.tsx"),
+        "export function Second() { return <div>Two</div>; }\n",
+    ).unwrap();
+    let resume_opts = PortOptions { resume: true, ..opts };
+    let r2 = run_port(&resume_opts, fw).expect("resume slint port");
+    assert!(
+        r2.warnings.iter().any(|w| w.contains("ui/app.slint")),
+        "expected split-brain warning for preserved ui/app.slint: {:?}", r2.warnings
+    );
+
+    // 2. Orphaned .slint in ui/converted/ is caught by verify.
+    fs::write(out.join("ui/converted/orphan.slint"), "export component Orphan inherits Rectangle { }\n").unwrap();
+    let v_orphan = rustport::verify::verify_port_output(&out, 50).unwrap();
+    assert!(!v_orphan.passed);
+    assert!(v_orphan.orphaned_modules.iter().any(|m| m == "ui/converted/orphan.slint"));
+    let _ = fs::remove_file(out.join("ui/converted/orphan.slint"));
+
+    // 3. Placeholder inside .slint is counted by verify.
+    let first_path = out.join("ui/converted/first.slint");
+    let orig_first = fs::read_to_string(&first_path).unwrap();
+    fs::write(&first_path, format!("{orig_first}// {{{{rustport: finish wiring}}}}\n")).unwrap();
+    let v_ph = rustport::verify::verify_port_output(&out, 50).unwrap();
+    assert!(v_ph.placeholder_total >= 1, "expected placeholder hit in .slint: {v_ph:?}");
+    fs::write(&first_path, &orig_first).unwrap();
+
+    // 4. Missing build.rs and missing ui/app.slint are caught by verify.
+    let orig_build = fs::read_to_string(out.join("build.rs")).unwrap();
+    fs::remove_file(out.join("build.rs")).unwrap();
+    let v_no_build = rustport::verify::verify_port_output(&out, 50).unwrap();
+    assert!(!v_no_build.passed);
+    assert!(v_no_build.manifest_drift.iter().any(|d| d.contains("build.rs")));
+    fs::write(out.join("build.rs"), orig_build).unwrap();
+
+    let orig_app = fs::read_to_string(out.join("ui/app.slint")).unwrap();
+    fs::remove_file(out.join("ui/app.slint")).unwrap();
+    let v_no_app = rustport::verify::verify_port_output(&out, 50).unwrap();
+    assert!(!v_no_app.passed);
+    assert!(v_no_app.manifest_drift.iter().any(|d| d.contains("ui/app.slint")));
+    fs::write(out.join("ui/app.slint"), orig_app).unwrap();
+
+    // 5. On Unix, symlinked ui/converted is caught by verify.
+    #[cfg(unix)]
+    {
+        let decoy = base.join("decoy_dir");
+        fs::create_dir_all(&decoy).unwrap();
+        let conv = out.join("ui/converted");
+        fs::remove_dir_all(&conv).unwrap();
+        std::os::unix::fs::symlink(&decoy, &conv).unwrap();
+        let v_sym = rustport::verify::verify_port_output(&out, 50).unwrap();
+        assert!(!v_sym.passed);
+        assert!(
+            v_sym.symlink_violations.iter().any(|s| s.contains("ui/converted")),
+            "expected symlink violation for ui/converted: {:?}", v_sym.symlink_violations
+        );
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}

@@ -345,9 +345,21 @@ fn is_safe_rel_path(p: &str) -> bool {
 }
 
 fn is_safe_module_path(p: &str) -> bool {
-    let valid_prefix_ext = (p.starts_with("src/converted/") && p.ends_with(".rs"))
-        || (p.starts_with("ui/converted/") && p.ends_with(".slint"));
-    valid_prefix_ext && p.len() <= 256 && is_safe_rel_path(p) && p.matches('/').count() == 2
+    if p.len() > 256 || !is_safe_rel_path(p) || p.matches('/').count() != 2 {
+        return false;
+    }
+    let stem = if let Some(rest) = p.strip_prefix("src/converted/") {
+        let Some(stem) = rest.strip_suffix(".rs") else { return false; };
+        stem
+    } else if let Some(rest) = p.strip_prefix("ui/converted/") {
+        let Some(stem) = rest.strip_suffix(".slint") else { return false; };
+        stem
+    } else {
+        return false;
+    };
+    !stem.is_empty()
+        && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !is_windows_reserved_segment(stem)
 }
 
 fn extract_string_list(
@@ -912,8 +924,87 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
         }
     }
 
-    // 6. Pure-std `ui/**/*.slint` syntax, symlink/reparse-point, and case-sensitive extension audit.
+    // 6. Pure-std Slint layout (`build.rs`, `ui/app.slint`) and `ui/**/*.slint` audit
+    //    with its own bounded directory/byte budgets so a large `src/` cannot starve `ui/`.
+    if framework == "slint" {
+        if let Err(msg) = check_no_symlink_components(&canon, "build.rs") {
+            symlink_violations.insert(msg);
+        } else {
+            let build_rs_path = canon.join("build.rs");
+            match fs::symlink_metadata(&build_rs_path) {
+                Ok(meta) => {
+                    if is_reparse_or_symlink(&meta) || !meta.is_file() {
+                        symlink_violations
+                            .insert("build.rs is a symlink or non-file".to_string());
+                    } else if meta.len() > MAX_SOURCE_FILE_BYTES {
+                        scan_truncated = true;
+                    } else if let Ok(mut file) = safety::open_file_nofollow(&build_rs_path) {
+                        let mut bytes = Vec::new();
+                        if file
+                            .by_ref()
+                            .take(MAX_SOURCE_FILE_BYTES + 1)
+                            .read_to_end(&mut bytes)
+                            .is_ok()
+                            && bytes.len() as u64 <= MAX_SOURCE_FILE_BYTES
+                        {
+                            let content = String::from_utf8_lossy(&bytes);
+                            if !has_balanced_rust_delimiters(&content) {
+                                manifest_drift
+                                    .push("build.rs has unbalanced Rust delimiters".to_string());
+                            }
+                            for (idx, line) in content.lines().enumerate() {
+                                if line.contains(HOOK_TODO_NEEDLE)
+                                    || line.contains(CLEANUP_TODO_NEEDLE)
+                                {
+                                    hook_todo_count += 1;
+                                }
+                                if line.contains(PLACEHOLDER_NEEDLE) {
+                                    placeholder_total += 1;
+                                    if placeholders.len() < limit {
+                                        placeholders.push(PlaceholderHit {
+                                            file: "build.rs".to_string(),
+                                            line: idx + 1,
+                                            snippet: sanitize_terminal_echo(line.trim()),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    manifest_drift.push("build.rs is missing for slint target".to_string());
+                }
+                Err(e) => {
+                    return Err(SafetyError::runtime(format!("cannot inspect build.rs: {e}")));
+                }
+            }
+        }
+        if let Err(msg) = check_no_symlink_components(&canon, "ui/app.slint") {
+            symlink_violations.insert(msg);
+        } else {
+            let app_slint_path = canon.join("ui").join("app.slint");
+            match fs::symlink_metadata(&app_slint_path) {
+                Ok(meta) => {
+                    if is_reparse_or_symlink(&meta) || !meta.is_file() {
+                        symlink_violations
+                            .insert("ui/app.slint is a symlink or non-file".to_string());
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    manifest_drift.push("ui/app.slint is missing for slint target".to_string());
+                }
+                Err(e) => {
+                    return Err(SafetyError::runtime(format!(
+                        "cannot inspect ui/app.slint: {e}"
+                    )));
+                }
+            }
+        }
+    }
+
     let mut slint_files: Vec<String> = Vec::new();
+    let mut slint_entries_seen: usize = 0;
     if let Err(msg) = check_no_symlink_components(&canon, "ui") {
         symlink_violations.insert(msg);
     } else {
@@ -927,7 +1018,7 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
                     &ui_dir,
                     "ui",
                     0,
-                    &mut entries_seen,
+                    &mut slint_entries_seen,
                     &mut slint_files,
                     &mut manifest_drift,
                     &mut symlink_violations,
@@ -937,6 +1028,7 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
         }
     }
     slint_files.sort();
+    let mut slint_source_bytes: u64 = 0;
     for rel in &slint_files {
         if let Err(msg) = check_no_symlink_components(&canon, rel) {
             symlink_violations.insert(msg);
@@ -946,7 +1038,7 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
         let Ok(meta) = fs::symlink_metadata(&full) else { continue; };
         if is_reparse_or_symlink(&meta) || !meta.is_file() { continue; }
         if meta.len() > MAX_SOURCE_FILE_BYTES { scan_truncated = true; continue; }
-        if total_source_bytes.saturating_add(meta.len()) > MAX_TOTAL_SOURCE_BYTES {
+        if slint_source_bytes.saturating_add(meta.len()) > MAX_TOTAL_SOURCE_BYTES {
             scan_truncated = true;
             break;
         }
@@ -958,11 +1050,26 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
             continue;
         }
         if bytes.len() as u64 > MAX_SOURCE_FILE_BYTES { scan_truncated = true; continue; }
-        total_source_bytes = total_source_bytes.saturating_add(bytes.len() as u64);
-        if total_source_bytes > MAX_TOTAL_SOURCE_BYTES { scan_truncated = true; break; }
+        slint_source_bytes = slint_source_bytes.saturating_add(bytes.len() as u64);
+        if slint_source_bytes > MAX_TOTAL_SOURCE_BYTES { scan_truncated = true; break; }
         let content = String::from_utf8_lossy(&bytes);
         if let Err(reason) = audit_slint_source(&content) {
             manifest_drift.push(format!("{rel}: {reason}"));
+        }
+        for (idx, line) in content.lines().enumerate() {
+            if line.contains(HOOK_TODO_NEEDLE) || line.contains(CLEANUP_TODO_NEEDLE) {
+                hook_todo_count += 1;
+            }
+            if line.contains(PLACEHOLDER_NEEDLE) {
+                placeholder_total += 1;
+                if placeholders.len() < limit {
+                    placeholders.push(PlaceholderHit {
+                        file: rel.clone(),
+                        line: idx + 1,
+                        snippet: sanitize_terminal_echo(line.trim()),
+                    });
+                }
+            }
         }
     }
 
@@ -1121,12 +1228,14 @@ fn collect_slint_files(
     Ok(())
 }
 
-/// Pure-std Slint source audit: balanced `{}` outside strings/comments and zero
-/// unescaped `\{` interpolation sequences inside string literals.
+/// Pure-std Slint source audit: balanced `{}`, `()`, `[]` outside strings/comments
+/// and zero unescaped `\{` interpolation sequences inside string literals.
 fn audit_slint_source(src: &str) -> Result<(), &'static str> {
     let bytes = src.as_bytes();
     let mut i = 0usize;
     let mut brace_depth: i32 = 0;
+    let mut paren_depth: i32 = 0;
+    let mut bracket_depth: i32 = 0;
     let mut block_comment_depth: usize = 0;
     while i < bytes.len() {
         if block_comment_depth > 0 {
@@ -1185,6 +1294,20 @@ fn audit_slint_source(src: &str) -> Result<(), &'static str> {
                     return Err("unbalanced closing `}` in Slint file");
                 }
             }
+            b'(' => paren_depth += 1,
+            b')' => {
+                paren_depth -= 1;
+                if paren_depth < 0 {
+                    return Err("unbalanced closing `)` in Slint file");
+                }
+            }
+            b'[' => bracket_depth += 1,
+            b']' => {
+                bracket_depth -= 1;
+                if bracket_depth < 0 {
+                    return Err("unbalanced closing `]` in Slint file");
+                }
+            }
             _ => {}
         }
         i += 1;
@@ -1194,6 +1317,12 @@ fn audit_slint_source(src: &str) -> Result<(), &'static str> {
     }
     if brace_depth != 0 {
         return Err("unbalanced `{}` braces in Slint file");
+    }
+    if paren_depth != 0 {
+        return Err("unbalanced `()` parentheses in Slint file");
+    }
+    if bracket_depth != 0 {
+        return Err("unbalanced `[]` brackets in Slint file");
     }
     Ok(())
 }
@@ -1695,6 +1824,21 @@ mod tests {
         assert!(report.passed, "report failed: {report:?}");
         assert_eq!(report.lowering_loss_count, 140);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn goldfish_audit_verify_module_path_and_slint_delimiters() {
+        assert!(!is_safe_module_path("ui/converted/.slint"));
+        assert!(!is_safe_module_path("src/converted/.rs"));
+        assert!(is_safe_module_path("ui/converted/card.slint"));
+        assert!(is_safe_module_path("src/converted/card.rs"));
+
+        assert!(audit_slint_source("export component A { callback hi(); }").is_ok());
+        assert!(audit_slint_source("export component A { callback hi(; }").is_err());
+        assert!(audit_slint_source("export component A { property <[int> x; }").is_err());
+        assert!(audit_slint_source("export component A { Text { text: \"\\{bad}\"; } }").is_err());
+        assert!(audit_slint_source("export component A { Text { text: \"\\\\{ok}\"; } }").is_ok());
     }
 
 }

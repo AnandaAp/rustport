@@ -498,10 +498,7 @@ pub fn run_port_with_only(
                 let candidate = peek_mod_name(&safety::sanitize_ident(&stem), &used_mods);
                 if let Some(was_converted) = state.done_kind(rel_html, &candidate, is_slint) {
                     let mod_rel = converted_module_rel(&candidate, is_slint);
-                    let target = out_root.join(&mod_rel);
-                    let present = fs::symlink_metadata(&target)
-                        .map(|m| m.is_file() && !m.file_type().is_symlink())
-                        .unwrap_or(false);
+                    let present = is_safe_regular_target(&out_root, &mod_rel);
                     if present {
                         used_mods.push(candidate.clone());
                         module_sources.push((mod_rel, rel_html.clone()));
@@ -588,7 +585,11 @@ pub fn run_port_with_only(
             let mod_name = peek_mod_name(&safety::sanitize_ident(&stem), &used_mods);
             used_mods.push(mod_name.clone());
 
-            let component_name = to_pascal_case(&mod_name);
+            let component_name = if is_slint {
+                mod_name.clone()
+            } else {
+                to_pascal_case(&mod_name)
+            };
             let converted = if let Some(gui_target) = native_gui_target {
                 let doc = match kind {
                     ConvertKind::Html => crate::gui_ir::lower_html(
@@ -1053,6 +1054,7 @@ pub fn run_port_with_only(
             &mut report,
         )?;
         let slint_mods: Vec<String> = all_mods.iter().map(|m| (*m).clone()).collect();
+        let before_app_slint_skip = report.skipped_files.len();
         write_guarded(
             &out_root,
             Path::new("ui/app.slint"),
@@ -1060,6 +1062,17 @@ pub fn run_port_with_only(
             &opts.limits,
             &mut report,
         )?;
+        let app_slint_skipped = report.skipped_files.len() > before_app_slint_skip;
+        let slint_modules_written = report.converted_html_count
+            + report.converted_jsx_count
+            + report.converted_sfc_count
+            > 0;
+        if opts.resume && !opts.limits.allow_overwrite && slint_modules_written && app_slint_skipped {
+            report.warnings.push(
+                "New ui/converted/*.slint modules were generated during --resume while existing ui/app.slint was preserved; re-run with --force or import the new components in ui/app.slint manually."
+                    .to_string(),
+            );
+        }
     }
     if let Some(html) = crate::templates::index_html(fw.id, &scan.project_name, &wired_styles) {
         write_guarded(
@@ -1210,6 +1223,45 @@ fn converted_module_rel(mod_name: &str, is_slint: bool) -> String {
     }
 }
 
+#[cfg(windows)]
+fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+/// Verify every ancestor component is a non-symlink directory and the leaf is a
+/// non-symlink regular file before trusting a `--resume` target.
+fn is_safe_regular_target(out_root: &Path, rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return false;
+    }
+    let mut cur = out_root.to_path_buf();
+    for (idx, part) in parts.iter().enumerate() {
+        cur.push(part);
+        let Ok(meta) = fs::symlink_metadata(&cur) else {
+            return false;
+        };
+        if is_reparse_or_symlink(&meta) {
+            return false;
+        }
+        if idx + 1 < parts.len() {
+            if !meta.is_dir() {
+                return false;
+            }
+        } else if !meta.is_file() {
+            return false;
+        }
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_planned_modules(
     out_root: &Path,
@@ -1252,9 +1304,17 @@ fn write_planned_modules(
         let mut body = module.text.clone();
         const MAX_ASSET_REWRITES: usize = 512;
         for (original, copied_to) in asset_rewrites.iter().take(MAX_ASSET_REWRITES) {
-            let quoted_orig = format!("\"{}\"", safety::escape_rust_str(original));
+            let quoted_orig = if is_slint {
+                format!("\"{}\"", crate::gui_emit::escape_slint_string(original))
+            } else {
+                format!("\"{}\"", safety::escape_rust_str(original))
+            };
             if body.contains(&quoted_orig) {
-                let quoted_new = format!("\"{}\"", safety::escape_rust_str(copied_to));
+                let quoted_new = if is_slint {
+                    format!("\"{}\"", crate::gui_emit::escape_slint_string(copied_to))
+                } else {
+                    format!("\"{}\"", safety::escape_rust_str(copied_to))
+                };
                 body = body.replace(&quoted_orig, &quoted_new);
             }
         }

@@ -401,11 +401,20 @@ fn emit_egui_node_inner(
                     let action_opt = action_id
                         .as_deref()
                         .and_then(|id| doc.contract.actions.iter().find(|a| a.ident == id));
-                    if meta.is_disabled && action_opt.is_none() {
-                        // Statically disabled button with no custom handler: omit redundant click TODO.
-                    } else if let Some(effect) =
-                        action_opt.and_then(|a| a.deterministic_effect.as_ref())
-                    {
+                    let valid_effect = action_opt
+                        .and_then(|a| a.deterministic_effect.as_ref())
+                        .filter(|eff| {
+                            let target_slot = match eff {
+                                crate::gui_ir::DeterministicEffect::SetLiteral { slot_ident, .. }
+                                | crate::gui_ir::DeterministicEffect::ToggleBool { slot_ident } => {
+                                    slot_ident.as_str()
+                                }
+                            };
+                            doc.contract.state_slots.iter().any(|s| s.ident == target_slot)
+                        });
+                    if meta.is_disabled {
+                        // Statically disabled button: click handler is unreachable.
+                    } else if let Some(effect) = valid_effect {
                         match effect {
                             crate::gui_ir::DeterministicEffect::SetLiteral { slot_ident, value } => {
                                 let _ = writeln!(
@@ -672,7 +681,16 @@ fn emit_iced(doc: &GuiDocument) -> String {
     out.push_str("        match message {\n");
     for action in &doc.contract.actions {
         if let Some(variant) = variants.actions.get(&action.ident) {
-            match action.deterministic_effect.as_ref() {
+            let valid_effect = action.deterministic_effect.as_ref().filter(|eff| {
+                let target_slot = match eff {
+                    crate::gui_ir::DeterministicEffect::SetLiteral { slot_ident, .. }
+                    | crate::gui_ir::DeterministicEffect::ToggleBool { slot_ident } => {
+                        slot_ident.as_str()
+                    }
+                };
+                doc.contract.state_slots.iter().any(|s| s.ident == target_slot)
+            });
+            match valid_effect {
                 Some(crate::gui_ir::DeterministicEffect::SetLiteral { slot_ident, value }) => {
                     let _ = writeln!(
                         out,
@@ -1088,10 +1106,27 @@ const SLINT_BUILTIN_ELEMENTS: &[&str] = &[
     "TouchArea", "VerticalBox", "VerticalLayout", "Window",
 ];
 
+/// Built-in `Rectangle` and common Slint element properties (normalized with `_`)
+/// that would collide if re-declared inside `export component ... inherits Rectangle`.
+const SLINT_COMMON_PROPERTIES: &[&str] = &[
+    "x", "y", "z", "width", "height", "min_width", "max_width", "min_height", "max_height",
+    "preferred_width", "preferred_height", "horizontal_stretch", "vertical_stretch",
+    "col", "row", "colspan", "rowspan", "background", "border_color", "border_width",
+    "border_radius", "clip", "opacity", "visible", "padding", "padding_left", "padding_right",
+    "padding_top", "padding_bottom", "drop_shadow_blur", "drop_shadow_color",
+    "drop_shadow_offset_x", "drop_shadow_offset_y", "inner_shadow_blur", "inner_shadow_color",
+    "inner_shadow_offset_x", "inner_shadow_offset_y", "backdrop_blur", "transform_rotation",
+    "transform_scale", "transform_scale_x", "transform_scale_y", "transform_origin",
+    "accessible_role", "accessible_label", "accessible_description", "accessible_value",
+    "accessible_checkable", "accessible_checked", "accessible_enabled",
+    "accessible_placeholder_text", "accessible_read_only", "cache_rendering_hint",
+    "dialog_button_role", "forward_focus",
+];
+
 /// Single-pass Slint string-literal escaper.
-/// Escapes `\`, `"`, `\n`, `\r`, `\t`, `\0`, ASCII control chars, BiDi/zero-width
-/// chars, and `{` (as `\u{007B}`) so neither `\{expr}` nor `\\{expr}` can trigger
-/// Slint string interpolation injection.
+/// Per Slint's string literal grammar, only `\"`, `\\`, `\n`, `\u{x}`, and `\{expr}`
+/// are valid escapes (`\r` and `\t` are invalid in Slint), so `\r`, `\t`, `\0`,
+/// control/BiDi/zero-width chars, and `{` are emitted as `\u{XXXX}`.
 pub fn escape_slint_string(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 8);
     for ch in input.chars() {
@@ -1099,8 +1134,8 @@ pub fn escape_slint_string(input: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\u{000D}"),
+            '\t' => out.push_str("\\u{0009}"),
             '{' => out.push_str("\\u{007B}"),
             '\0' => out.push_str("\\u{0000}"),
             c if c.is_control()
@@ -1140,7 +1175,9 @@ pub fn sanitize_slint_ident(raw: &str, used_canonical: &mut HashSet<String>) -> 
     } else {
         trimmed
     };
-    if SLINT_RESERVED_KEYWORDS.contains(&ident.as_str()) {
+    if SLINT_RESERVED_KEYWORDS.contains(&ident.as_str())
+        || SLINT_COMMON_PROPERTIES.contains(&ident.as_str())
+    {
         ident = format!("{ident}_val");
     }
     let canonical_base = ident.replace('-', "_");
@@ -1227,6 +1264,38 @@ fn slint_initial_value(value_type: crate::gui_ir::StateValueType, rust_lit: &str
                             Some('\\') => unescaped.push('\\'),
                             Some('"') => unescaped.push('"'),
                             Some('0') => unescaped.push('\0'),
+                            Some('u') => {
+                                let mut hex = String::new();
+                                let mut parsed = None;
+                                if chars.clone().next() == Some('{') {
+                                    let _ = chars.next();
+                                    let mut closed = false;
+                                    for hc in chars.by_ref() {
+                                        if hc == '}' {
+                                            closed = true;
+                                            break;
+                                        }
+                                        if hex.len() < 8 {
+                                            hex.push(hc);
+                                        }
+                                    }
+                                    if closed && !hex.is_empty() {
+                                        parsed = u32::from_str_radix(&hex, 16)
+                                            .ok()
+                                            .and_then(char::from_u32);
+                                    }
+                                }
+                                if let Some(decoded) = parsed {
+                                    unescaped.push(decoded);
+                                } else {
+                                    unescaped.push_str("\\u");
+                                    if !hex.is_empty() {
+                                        unescaped.push('{');
+                                        unescaped.push_str(&hex);
+                                        unescaped.push('}');
+                                    }
+                                }
+                            }
                             Some(other) => {
                                 unescaped.push('\\');
                                 unescaped.push(other);
@@ -1744,4 +1813,38 @@ export function Counter() {
         assert!(!slint.contains("\\{evil}"), "interpolation leaked: {slint}");
         assert!(!slint.contains("\\{also_evil}"), "double-backslash interpolation leaked: {slint}");
     }
+
+    #[test]
+    fn goldfish_audit_slint_escapes_common_props_and_disabled_egui() {
+        let esc = escape_slint_string("a\rb\tc\nd{e}\\f");
+        assert!(!esc.contains("\\r"), "raw \\r is invalid in Slint: {esc}");
+        assert!(!esc.contains("\\t"), "raw \\t is invalid in Slint: {esc}");
+        assert!(esc.contains("\\u{000D}") && esc.contains("\\u{0009}") && esc.contains("\\n"), "{esc}");
+        assert!(esc.contains("\\u{007B}"), "{esc}");
+
+        // BiDi unicode escape round-trip in slint_initial_value
+        let rust_bidi = "\"hi\\u{202E}ok\".to_string()";
+        let slint_bidi = slint_initial_value(crate::gui_ir::StateValueType::String, rust_bidi);
+        assert_eq!(slint_bidi, "\"hi\\u{202E}ok\"");
+
+        // Built-in Rectangle/common property collisions and `-`/`_` dedupe
+        let mut used = HashSet::new();
+        assert_eq!(sanitize_slint_ident("width", &mut used), "width_val");
+        assert_eq!(sanitize_slint_ident("border-radius", &mut used), "border_radius_val");
+        assert_eq!(sanitize_slint_ident("foo-bar", &mut used), "foo_bar");
+        assert_eq!(sanitize_slint_ident("foo_bar", &mut used), "foo_bar_2");
+
+        // Statically disabled egui button with deterministic effect omits unreachable click branch
+        let jsx = r#"
+export function Dis() {
+    const [count, setCount] = useState(0);
+    return <button disabled onClick={() => setCount(5)}>Locked</button>;
+}
+"#;
+        let doc = gui_ir::lower_jsx(jsx, "src/Dis.tsx", "Dis", &CustomTokenMap::default());
+        let egui_code = emit_gui_module(&doc, NativeGuiTarget::Egui);
+        assert!(egui_code.contains("ui.add_enabled(false, egui::Button::new(\"Locked\"))"), "{egui_code}");
+        assert!(!egui_code.contains("response.clicked()"), "disabled button must not emit click branch: {egui_code}");
+    }
+
 }

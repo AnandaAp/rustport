@@ -1254,7 +1254,7 @@ fn extract_top_level_state_bindings(source: &str, is_vue: bool) -> Vec<Extracted
                 let mut bracket = 0usize;
                 while stmt_end < bytes.len() {
                     let c = bytes[stmt_end];
-                    if c == b'"' || c == b'\'' {
+                    if c == b'"' || c == b'\'' || c == b'`' {
                         let q = c;
                         stmt_end += 1;
                         while stmt_end < bytes.len() {
@@ -1369,12 +1369,30 @@ fn extract_call_arg<'a>(rhs: &'a str, callees: &[&str]) -> Option<&'a str> {
     let mut after = rest?;
     // Skip optional TypeScript generic annotation `<...>`
     if after.starts_with('<') {
+        let abytes = after.as_bytes();
         let mut depth = 0usize;
+        let mut in_quote: Option<u8> = None;
+        let mut escaped = false;
         let mut end_idx = None;
-        for (idx, ch) in after.char_indices() {
-            match ch {
-                '<' => depth += 1,
-                '>' => {
+        for (idx, &b) in abytes.iter().enumerate() {
+            if let Some(q) = in_quote {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == q {
+                    in_quote = None;
+                }
+                continue;
+            }
+            match b {
+                b'"' | b'\'' | b'`' => in_quote = Some(b),
+                b'<' => depth += 1,
+                b'>' => {
+                    // Ignore arrow `=>` inside TypeScript function type generics
+                    if idx > 0 && abytes[idx - 1] == b'=' {
+                        continue;
+                    }
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
                         end_idx = Some(idx + 1);
@@ -1405,7 +1423,7 @@ fn extract_call_arg<'a>(rhs: &'a str, callees: &[&str]) -> Option<&'a str> {
             continue;
         }
         match b {
-            b'"' | b'\'' => in_quote = Some(b),
+            b'"' | b'\'' | b'`' => in_quote = Some(b),
             b'(' => depth += 1,
             b')' => {
                 depth -= 1;
@@ -1438,6 +1456,63 @@ fn strip_arrow_wrapper(raw: &str) -> &str {
     s.trim_end_matches(';').trim()
 }
 
+fn has_unquoted_semicolon(s: &str) -> bool {
+    let mut in_quote: Option<u8> = None;
+    let mut escaped = false;
+    for &b in s.as_bytes() {
+        if let Some(q) = in_quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' | b'`' => in_quote = Some(b),
+            b';' => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn find_matching_paren(s: &str, open_idx: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.get(open_idx) != Some(&b'(') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut in_quote: Option<u8> = None;
+    let mut escaped = false;
+    for (idx, &b) in bytes.iter().enumerate().skip(open_idx) {
+        if let Some(q) = in_quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' | b'`' => in_quote = Some(b),
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn parse_deterministic_effect(
     raw_handler: &str,
     binding_map: &[StateBindingEntry],
@@ -1448,13 +1523,13 @@ fn parse_deterministic_effect(
         return None;
     }
     let expr = strip_arrow_wrapper(raw_handler);
-    if expr.is_empty() || expr.contains(';') {
+    if expr.is_empty() || has_unquoted_semicolon(expr) {
         return None;
     }
 
     // 1) React setter call: `setX(arg)`
     if let Some(open_idx) = expr.find('(') {
-        if expr.ends_with(')') {
+        if find_matching_paren(expr, open_idx) == Some(expr.len() - 1) {
             let callee = expr[..open_idx].trim();
             let arg = expr[open_idx + 1..expr.len() - 1].trim();
             if is_js_ident(callee) {
@@ -2058,4 +2133,35 @@ const count = ref(0);
         assert!(vdoc.contract.actions.iter().any(|a| a.deterministic_effect == Some(DeterministicEffect::ToggleBool { slot_ident: "open".to_string() })));
         assert!(vdoc.contract.actions.iter().any(|a| a.deterministic_effect == Some(DeterministicEffect::SetLiteral { slot_ident: "count".to_string(), value: StateLiteral::Int(7) })));
     }
+
+    #[test]
+    fn goldfish_audit_edge_cases_generics_backticks_semicolons_and_compound_calls() {
+        let src = r#"
+export function EdgePanel() {
+    const templateNote = `semi; brace { inside backtick`;
+    const [fnVal, setFnVal] = useState<() => void>(0);
+    const [msg, setMsg] = useState("init");
+    return (
+        <div>
+            <button onClick={() => setMsg("a;b")}>SemiOk</button>
+            <button onClick={() => setMsg("a") + setFnVal(1)}>CompoundReject</button>
+        </div>
+    );
+}
+"#;
+        let doc = lower_jsx(src, "src/EdgePanel.tsx", "EdgePanel", &CustomTokenMap::default());
+        assert!(doc.contract.state_slots.iter().any(|s| s.ident == "fn_val" && s.value_type == StateValueType::Int), "slots: {:?}", doc.contract.state_slots);
+        assert!(doc.contract.state_slots.iter().any(|s| s.ident == "msg" && s.value_type == StateValueType::String), "slots: {:?}", doc.contract.state_slots);
+        assert!(
+            doc.contract.actions.iter().any(|a| a.deterministic_effect == Some(DeterministicEffect::SetLiteral {
+                slot_ident: "msg".to_string(),
+                value: StateLiteral::String("a;b".to_string()),
+            })),
+            "semicolon inside string literal must lower cleanly: {:?}", doc.contract.actions
+        );
+        // Compound expression `setMsg("a") + setFnVal(1)` must NOT produce a deterministic effect.
+        let det_count = doc.contract.actions.iter().filter(|a| a.deterministic_effect.is_some()).count();
+        assert_eq!(det_count, 1, "compound call must not lower deterministically: {:?}", doc.contract.actions);
+    }
+
 }
