@@ -378,6 +378,9 @@ fn cmd_port(args: &[String]) -> ExitCode {
     let mut output: Option<PathBuf> = None;
     let mut fw_id: Option<String> = None;
     let mut copy_assets_cli: Option<bool> = None;
+    let mut workspace_cli: Option<bool> = None;
+    let mut saw_workspace = false;
+    let mut saw_no_workspace = false;
     let mut max_files_cli: Option<usize> = None;
     let mut no_config = false;
     let mut files_only = false;
@@ -414,6 +417,14 @@ fn cmd_port(args: &[String]) -> ExitCode {
             },
             "--copy-assets" => copy_assets_cli = Some(true),
             "--no-copy-assets" => copy_assets_cli = Some(false),
+            "--workspace" => {
+                saw_workspace = true;
+                workspace_cli = Some(true);
+            }
+            "--no-workspace" => {
+                saw_no_workspace = true;
+                workspace_cli = Some(false);
+            }
             "--files-only" => files_only = true,
             "--resume" => resume = true,
             "--dry-run" => limits.dry_run = true,
@@ -456,6 +467,7 @@ fn cmd_port(args: &[String]) -> ExitCode {
     if let Err(e) = limits.validate() {
         return handle_err(&e);
     }
+    let cli_framework_explicit = fw_id.is_some();
     let fw_id = fw_id.or_else(|| cfg.framework.clone());
     let mut wizard_preview_only = false;
     let fw = match fw_id {
@@ -497,6 +509,12 @@ fn cmd_port(args: &[String]) -> ExitCode {
     if files_only && resume {
         return usage_err("--files-only cannot be combined with --resume");
     }
+    if saw_workspace && saw_no_workspace {
+        return usage_err("--workspace cannot be combined with --no-workspace");
+    }
+    if files_only && cfg.effective_workspace_mode(workspace_cli) == config::WorkspaceMode::Multi {
+        return usage_err("--workspace cannot be combined with --files-only");
+    }
 
     let opts = PortOptions {
         source,
@@ -514,10 +532,24 @@ fn cmd_port(args: &[String]) -> ExitCode {
         as_json,
     );
     progress.start(&opts.source.display().to_string());
-    let res = porter::run_port_with_only(&opts, fw, &only);
+    let res = porter::run_port_with_config(&opts, fw, &only, &cfg, workspace_cli, cli_framework_explicit);
     progress.finish();
     match res {
         Ok(report) => {
+            if cfg.effective_workspace_mode(workspace_cli) == config::WorkspaceMode::Single
+                && !saw_no_workspace
+                && !files_only
+            {
+                if let Some(ws) = &report.scan.workspace {
+                    if ws.members.len() >= 2 {
+                        eprintln!(
+                            "note: detected {} monorepo workspace members ({}); pass --workspace or set [workspace] mode = \"multi\" in rustport.toml to scaffold a multi-crate Cargo workspace.",
+                            ws.members.len(),
+                            ws.kind.as_str()
+                        );
+                    }
+                }
+            }
             if as_json {
                 return write_stdout(&format!("{}\n", report.to_json()));
             }
@@ -534,7 +566,7 @@ fn cmd_port(args: &[String]) -> ExitCode {
                     write_opts.limits.dry_run = false;
                     let write_progress = ui::ProgressCounter::new("porting", false);
                     write_progress.start(&write_opts.source.display().to_string());
-                    let write_res = porter::run_port_with_only(&write_opts, fw, &only);
+                    let write_res = porter::run_port_with_config(&write_opts, fw, &only, &cfg, workspace_cli, cli_framework_explicit);
                     write_progress.finish();
                     match write_res {
                         Ok(final_report) => write_stdout(&ui::highlight_human_output(

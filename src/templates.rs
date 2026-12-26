@@ -90,6 +90,19 @@ pub fn cargo_toml_with_options(
     has_routes: bool,
     tailwind_css_path: Option<&str>,
 ) -> String {
+    cargo_toml_with_edition(framework_id, package_name, has_routes, tailwind_css_path, "2021")
+}
+
+/// Generate a target-crate `Cargo.toml` with explicit Rust edition (`"2021"` or `"2024"`).
+/// Any unrecognized edition falls back to `"2021"`.
+pub fn cargo_toml_with_edition(
+    framework_id: &str,
+    package_name: &str,
+    has_routes: bool,
+    tailwind_css_path: Option<&str>,
+    edition: &str,
+) -> String {
+    let edition = if edition == "2024" { "2024" } else { "2021" };
     let package_name = sanitize_cargo_pkg_name(package_name);
     match framework_id {
         "dioxus" => {
@@ -102,7 +115,7 @@ pub fn cargo_toml_with_options(
                 r#"[package]
 name = "{package_name}"
 version = "0.1.0"
-edition = "2021"
+edition = "{edition}"
 
 [dependencies]
 dioxus = {{ version = "0.6", features = {features} }}
@@ -129,7 +142,7 @@ dioxus = {{ version = "0.6", features = {features} }}
                 r#"[package]
 name = "{package_name}"
 version = "0.1.0"
-edition = "2021"
+edition = "{edition}"
 
 [dependencies]
 leptos = {{ version = "0.7", features = ["csr"] }}
@@ -147,7 +160,7 @@ leptos = {{ version = "0.7", features = ["csr"] }}
                 r#"[package]
 name = "{package_name}"
 version = "0.1.0"
-edition = "2021"
+edition = "{edition}"
 
 [dependencies]
 yew = {{ version = "0.21", features = ["csr"] }}
@@ -158,7 +171,7 @@ yew = {{ version = "0.21", features = ["csr"] }}
             r#"[package]
 name = "{package_name}"
 version = "0.1.0"
-edition = "2021"
+edition = "{edition}"
 
 [dependencies]
 eframe = "0.31"
@@ -168,7 +181,7 @@ eframe = "0.31"
             r#"[package]
 name = "{package_name}"
 version = "0.1.0"
-edition = "2021"
+edition = "{edition}"
 
 [dependencies]
 iced = "0.13"
@@ -178,7 +191,7 @@ iced = "0.13"
             r#"[package]
 name = "{package_name}"
 version = "0.1.0"
-edition = "2021"
+edition = "{edition}"
 
 [dependencies]
 slint = "1.9"
@@ -191,7 +204,7 @@ slint-build = "1.9"
             r#"[package]
 name = "{package_name}"
 version = "0.1.0"
-edition = "2021"
+edition = "{edition}"
 
 [dependencies]
 serde = {{ version = "1", features = ["derive"] }}
@@ -206,7 +219,7 @@ tauri-build = "2"
             r#"[package]
 name = "{package_name}"
 version = "0.1.0"
-edition = "2021"
+edition = "{edition}"
 
 [dependencies]
 axum = "0.8"
@@ -215,6 +228,73 @@ tokio = {{ version = "1", features = ["rt-multi-thread", "macros", "net"] }}
         ),
         _ => unreachable!("unknown framework id"),
     }
+}
+
+/// Generate a root Cargo `[workspace]` `Cargo.toml` referencing `crates/<slug>` members.
+pub fn cargo_workspace_root_toml(member_slugs: &[String]) -> String {
+    let mut out = String::from("[workspace]\nresolver = \"2\"\nmembers = [\n");
+    for slug in member_slugs {
+        let safe = sanitize_cargo_pkg_name(slug);
+        out.push_str(&format!("  \"crates/{safe}\",\n"));
+    }
+    out.push_str("]\n");
+    out
+}
+
+/// Generate a workspace member crate `Cargo.toml` with optional framework dependencies,
+/// target-crate `edition`, and internal sibling `{ path = "../<slug>" }` dependencies.
+pub fn workspace_member_cargo_toml(
+    framework_id: Option<&str>,
+    package_name: &str,
+    edition: &str,
+    sibling_deps: &[String],
+) -> String {
+    let edition = if edition == "2024" { "2024" } else { "2021" };
+    let safe_pkg = sanitize_cargo_pkg_name(package_name);
+    let mut base = match framework_id {
+        Some(fw_id) => cargo_toml_with_edition(fw_id, &safe_pkg, false, None, edition),
+        None => format!(
+            "[package]\nname = \"{safe_pkg}\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n\n[dependencies]\n"
+        ),
+    };
+    if sibling_deps.is_empty() {
+        return base;
+    }
+    let mut dep_lines = String::new();
+    for dep in sibling_deps {
+        let safe_dep = sanitize_cargo_pkg_name(dep);
+        if safe_dep == safe_pkg {
+            continue;
+        }
+        dep_lines.push_str(&format!("{safe_dep} = {{ path = \"../{safe_dep}\" }}\n"));
+    }
+    if dep_lines.is_empty() {
+        return base;
+    }
+    if let Some(idx) = base.find("\n[build-dependencies]") {
+        base.insert_str(idx, &format!("\n{dep_lines}"));
+    } else if let Some(idx) = base.find("\n[package.metadata.") {
+        base.insert_str(idx, &format!("\n{dep_lines}"));
+    } else {
+        if !base.ends_with('\n') {
+            base.push('\n');
+        }
+        base.push_str(&dep_lines);
+    }
+    base
+}
+
+/// Generate a starter `src/lib.rs` for a `SharedLib` workspace member crate.
+pub fn workspace_shared_lib_rs(crate_name: &str, source_rel: &str) -> String {
+    let safe_name = sanitize_cargo_pkg_name(crate_name);
+    let safe_rel = safety::escape_rust_str(&strip_control_and_bidi(source_rel));
+    format!(
+        "// Shared library crate `{safe_name}` ported from `{safe_rel}`.\n\
+// TODO(rustport): move shared types, domain models, and utilities here.\n\n\
+pub fn crate_banner() -> &'static str {{\n\
+    \"{safe_name}\"\n\
+}}\n"
+    )
 }
 
 /// Generate a config-only Tailwind CSS v3 config scanning Rust UI sources (`./src/**/*.rs`).

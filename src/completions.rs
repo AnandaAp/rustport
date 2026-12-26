@@ -40,6 +40,8 @@ pub const FLAGS: &[&str] = &[
     "--max-bytes",
     "--no-config",
     "--no-copy-assets",
+    "--workspace",
+    "--no-workspace",
     "--limit",
     "--strict",
     "--latest",

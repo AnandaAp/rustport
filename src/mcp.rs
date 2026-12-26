@@ -804,6 +804,7 @@ fn tools_list() -> Value {
                     ("dry_run", "boolean", "Preview only, no writes (default true)"),
                     ("confirm", "boolean", "Must be true together with dry_run=false to write files"),
                     ("copy_assets", "boolean", "Copy CSS and static assets (default false)"),
+                    ("workspace", "boolean", "Scaffold a multi-crate Cargo workspace when monorepo members are detected (default false)"),
                     ("resume", "boolean", "Resume from existing PORTING_STATE.json (default false)"),
                     ("no_config", "boolean", "Ignore rustport.toml config (default false)"),
                 ],
@@ -926,7 +927,7 @@ fn call_tool(params: &Value) -> Value {
         "convert_html" | "convert_jsx" => &["input", "framework", "component"],
         "convert_sfc" => &["input", "framework", "component", "kind"],
         "port" => &[
-            "source", "output", "framework", "dry_run", "confirm", "copy_assets",
+            "source", "output", "framework", "dry_run", "confirm", "copy_assets", "workspace",
             "resume", "no_config", "only", "file",
         ],
         "status" => &["output", "limit"],
@@ -1049,6 +1050,7 @@ fn call_tool(params: &Value) -> Value {
                     .map_err(|e| e.message)?;
                 let cfg = config::load_config(&canon, opt_bool(&args, "no_config", false)?)
                     .map_err(|e| e.message)?;
+                let cli_framework_explicit = opt_str(&args, "framework")?.is_some();
                 let framework_id = match opt_str(&args, "framework")? {
                     Some(id) => id.to_string(),
                     None => cfg.framework.clone().ok_or(
@@ -1110,7 +1112,12 @@ fn call_tool(params: &Value) -> Value {
                 if let Some(f) = opt_str(&args, "file")? {
                     only.push(f.to_string());
                 }
-                let report = porter::run_port_with_only(&opts, fw, &only).map_err(|e| e.message)?;
+                let workspace_arg = match args.get("workspace") {
+                    None | Some(Value::Null) => None,
+                    _ => Some(opt_bool(&args, "workspace", false)?),
+                };
+                let report = porter::run_port_with_config(&opts, fw, &only, &cfg, workspace_arg, cli_framework_explicit)
+                    .map_err(|e| e.message)?;
                 Ok((report.to_json(), false))
             }
             other => Err(format!("unknown tool '{other}'")),

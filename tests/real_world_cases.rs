@@ -2755,3 +2755,236 @@ fn slint_negative_verify_and_resume_split_brain_coverage() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn v033_alpha03_monorepo_config_v2_precedence_and_truncation_e2e() {
+    let base = temp_dir("v033_ws_e2e");
+    let src = base.join("mono");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+
+    fs::write(
+        src.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'apps/*'\n  - 'packages/*'\n",
+    )
+    .unwrap();
+    fs::write(src.join("turbo.json"), r#"{"pipeline":{}}"#).unwrap();
+    fs::write(
+        src.join("rustport.toml"),
+        r#"
+config_version = 2
+edition = "2024"
+framework = "dioxus"
+
+[workspace]
+mode = "multi"
+shared_crate = "acme_core"
+
+[workspace.members."apps/web"]
+framework = "leptos"
+crate_name = "acme_web"
+
+[workspace.members."apps/desktop"]
+framework = "slint"
+"#,
+    )
+    .unwrap();
+
+    for (rel, pkg) in [
+        ("apps/web", r#"{"name":"@acme/web","dependencies":{"react":"19.0.0","@acme/shared":"workspace:*"}}"#),
+        ("apps/api", r#"{"name":"@acme/api","dependencies":{"express":"4.19.0","@acme/shared":"workspace:*"}}"#),
+        ("apps/desktop", r#"{"name":"@acme/desktop","dependencies":{"electron":"33.0.0","@acme/shared":"workspace:*"}}"#),
+        ("packages/shared", r#"{"name":"@acme/shared"}"#),
+    ] {
+        fs::create_dir_all(src.join(rel)).unwrap();
+        fs::write(src.join(rel).join("package.json"), pkg).unwrap();
+    }
+
+    let cfg = rustport::config::load_config(&src, false).unwrap();
+    assert_eq!(cfg.config_version, 2);
+    assert_eq!(cfg.effective_edition(), "2024");
+    assert!(cfg.warnings.iter().any(|w| w.contains("2024") && w.contains("1.85")));
+
+    let opts = PortOptions {
+        source: src.clone(),
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: cfg.exclude.clone(),
+        warnings: cfg.warnings.clone(),
+        limits: SafetyLimits::default(),
+    };
+    let fw = frameworks::find("dioxus").unwrap();
+    let report = rustport::porter::run_port_with_config(&opts, fw, &[], &cfg, None, false).unwrap();
+
+    assert_eq!(report.workspace_crates.len(), 4);
+    let root_cargo = fs::read_to_string(out.join("Cargo.toml")).unwrap();
+    assert!(root_cargo.contains("crates/acme_web"), "{root_cargo}");
+    assert!(root_cargo.contains("crates/acme_core"), "{root_cargo}");
+    assert!(root_cargo.contains("crates/api"), "{root_cargo}");
+    assert!(root_cargo.contains("crates/desktop"), "{root_cargo}");
+
+    // Member framework override: apps/web -> leptos, apps/desktop -> slint (with build.rs + ui/app.slint)
+    let web_cargo = fs::read_to_string(out.join("crates/acme_web/Cargo.toml")).unwrap();
+    assert!(web_cargo.contains("leptos = "), "{web_cargo}");
+    assert!(web_cargo.contains("edition = \"2024\""), "{web_cargo}");
+    assert!(web_cargo.contains("acme_core = { path = \"../acme_core\" }"), "{web_cargo}");
+
+    assert!(out.join("crates/desktop/build.rs").is_file());
+    assert!(out.join("crates/desktop/ui/app.slint").is_file());
+    assert!(out.join("crates/acme_core/src/lib.rs").is_file());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn workspace_reserved_keyword_member_and_cli_framework_precedence_and_hyphen_override() {
+    let dir = std::env::temp_dir().join(format!(
+        "rustport_ws_audit_fixes_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let src = dir.join("src_repo");
+    let out_cfg = dir.join("out_cfg");
+    let out_cli = dir.join("out_cli");
+
+    let long_a = format!("a_{}", "x".repeat(58));
+    let long_b = format!("b_{}", "x".repeat(58));
+    fs::create_dir_all(src.join("apps/web")).unwrap();
+    fs::create_dir_all(src.join("packages/gen")).unwrap();
+    fs::create_dir_all(src.join("packages/shared")).unwrap();
+    fs::create_dir_all(src.join(format!("packages/{long_a}"))).unwrap();
+    fs::create_dir_all(src.join(format!("packages/{long_b}"))).unwrap();
+    fs::write(
+        src.join("package.json"),
+        r#"{"name":"root","workspaces":["apps/*","packages/*"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("apps/web/package.json"),
+        r#"{"name":"@acme/web","dependencies":{"react":"18.3.0","@acme/gen":"workspace:*"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("packages/gen/package.json"),
+        r#"{"name":"@acme/gen"}"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("packages/shared/package.json"),
+        r#"{"name":"@acme/shared"}"#,
+    )
+    .unwrap();
+    // Two distinct members sharing the same 64-char package name to exercise
+    // both 64-char collision suffix capping and duplicate package_name warning.
+    let long_pkg = format!("0{}", "z".repeat(60));
+    fs::write(
+        src.join(format!("packages/{long_a}/package.json")),
+        format!(r#"{{"name":"{long_pkg}"}}"#),
+    )
+    .unwrap();
+    fs::write(
+        src.join(format!("packages/{long_b}/package.json")),
+        format!(r#"{{"name":"{long_pkg}"}}"#),
+    )
+    .unwrap();
+    fs::write(
+        src.join("rustport.toml"),
+        r#"
+config_version = 2
+framework = "dioxus"
+
+[workspace]
+mode = "multi"
+
+[workspace.members."apps/web"]
+framework = "yew"
+
+[workspace.members."packages/shared"]
+crate_name = "my-shared"
+"#,
+    )
+    .unwrap();
+
+    let cfg = rustport::config::load_config(&src, false).unwrap();
+
+    let make_opts = |out: PathBuf| PortOptions {
+        source: src.clone(),
+        output: out,
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: cfg.exclude.clone(),
+        warnings: cfg.warnings.clone(),
+        limits: SafetyLimits::default(),
+    };
+
+    // 1. Without explicit CLI --framework, member override ("yew") wins over root ("dioxus"),
+    //    reserved keyword member `gen` becomes `gen_pkg` consistently in dir & Cargo.toml,
+    //    explicit `crate_name = "my-shared"` preserves its hyphen, and colliding long slugs
+    //    stay <= 64 chars with a duplicate package name warning.
+    let fw_dioxus = rustport::frameworks::find("dioxus").unwrap();
+    let rep_cfg = rustport::porter::run_port_with_config(
+        &make_opts(out_cfg.clone()),
+        fw_dioxus,
+        &[],
+        &cfg,
+        None,
+        false,
+    )
+    .unwrap();
+
+    let root_toml = fs::read_to_string(out_cfg.join("Cargo.toml")).unwrap();
+    assert!(root_toml.contains("\"crates/gen_pkg\""), "{root_toml}");
+    assert!(out_cfg.join("crates/gen_pkg/Cargo.toml").exists());
+    assert!(root_toml.contains("\"crates/my-shared\""), "{root_toml}");
+    assert!(out_cfg.join("crates/my-shared/Cargo.toml").exists());
+
+    let web_toml = fs::read_to_string(out_cfg.join("crates/web/Cargo.toml")).unwrap();
+    assert!(
+        web_toml.contains("gen_pkg = { path = \"../gen_pkg\" }"),
+        "{web_toml}"
+    );
+    let web_entry = rep_cfg
+        .workspace_crates
+        .iter()
+        .find(|c| c.rel_path == "apps/web")
+        .unwrap();
+    assert_eq!(web_entry.framework.as_deref(), Some("yew"));
+    for wc in &rep_cfg.workspace_crates {
+        assert!(
+            wc.crate_name.len() <= 64,
+            "crate name '{}' exceeds 64 chars",
+            wc.crate_name
+        );
+    }
+    assert!(
+        rep_cfg
+            .warnings
+            .iter()
+            .any(|w| w.contains("duplicate workspace package name")),
+        "expected duplicate package name warning, got {:?}",
+        rep_cfg.warnings
+    );
+
+    // 2. With explicit CLI --framework leptos, CLI overrides member override ("yew").
+    let fw_leptos = rustport::frameworks::find("leptos").unwrap();
+    let rep_cli = rustport::porter::run_port_with_config(
+        &make_opts(out_cli.clone()),
+        fw_leptos,
+        &[],
+        &cfg,
+        Some(true),
+        true,
+    )
+    .unwrap();
+    let web_cli = rep_cli
+        .workspace_crates
+        .iter()
+        .find(|c| c.rel_path == "apps/web")
+        .unwrap();
+    assert_eq!(web_cli.framework.as_deref(), Some("leptos"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

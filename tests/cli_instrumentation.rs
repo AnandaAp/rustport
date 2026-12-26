@@ -2013,3 +2013,140 @@ fn v033_alpha01_hybrid_external_plugin_refresh_e2e() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v033_alpha03_workspace_cli_flags_stderr_hint_and_mcp_e2e() {
+    let base = temp_root("v033_ws_cli");
+    let src = base.join("mono");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(
+        src.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'apps/*'\n  - 'packages/*'\n",
+    )
+    .unwrap();
+    fs::write(src.join("turbo.json"), r#"{"pipeline":{}}"#).unwrap();
+    fs::create_dir_all(src.join("apps/web")).unwrap();
+    fs::write(
+        src.join("apps/web/package.json"),
+        r#"{"name":"@mono/web","dependencies":{"react":"19.0.0","@mono/shared":"workspace:*"}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(src.join("apps/api")).unwrap();
+    fs::write(
+        src.join("apps/api/package.json"),
+        r#"{"name":"@mono/api","dependencies":{"express":"4.19.0","@mono/shared":"workspace:*"}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(src.join("packages/shared")).unwrap();
+    fs::write(
+        src.join("packages/shared/package.json"),
+        r#"{"name":"@mono/shared"}"#,
+    )
+    .unwrap();
+
+    // 1. scan --json exposes additive workspace metadata under schema_version 1
+    let scan_out = run(&["scan", "--source", src.to_str().unwrap(), "--json"]);
+    assert_eq!(scan_out.status.code(), Some(0));
+    let scan_json = parse_stdout_json(&scan_out);
+    assert_eq!(scan_json.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+    assert!(scan_json.get("workspace").is_some(), "{scan_json:?}");
+
+    // 2. Default port stays single-crate and prints stderr hint
+    let out_single = base.join("out_single");
+    let single = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out_single.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--dry-run",
+        "--json",
+    ]);
+    assert_eq!(single.status.code(), Some(0));
+    let single_stderr = String::from_utf8_lossy(&single.stderr);
+    assert!(
+        single_stderr.contains("--workspace"),
+        "expected stderr workspace hint in default single-crate mode, got: {single_stderr}"
+    );
+    let single_json = parse_stdout_json(&single);
+    assert!(single_json.get("workspace_crates").is_none());
+
+    // 3. --no-workspace suppresses the stderr hint
+    let no_ws = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out_single.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--no-workspace",
+        "--dry-run",
+        "--json",
+    ]);
+    assert_eq!(no_ws.status.code(), Some(0));
+    let no_ws_stderr = String::from_utf8_lossy(&no_ws.stderr);
+    assert!(
+        !no_ws_stderr.contains("--workspace"),
+        "--no-workspace should suppress hint: {no_ws_stderr}"
+    );
+
+    // 4. --workspace + --no-workspace mutually exclusive -> exit 2
+    let conflict = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out_single.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--workspace",
+        "--no-workspace",
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+
+    // 5. Traversal key in rustport.toml v2 rejected with exit 2
+    let bad_src = base.join("bad_cfg");
+    fs::create_dir_all(&bad_src).unwrap();
+    fs::write(
+        bad_src.join("rustport.toml"),
+        "config_version = 2\n[workspace.members.\"../escape\"]\nframework = \"axum\"\n",
+    )
+    .unwrap();
+    let bad_res = run(&[
+        "port",
+        "--source",
+        bad_src.to_str().unwrap(),
+        "--output",
+        out_single.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--dry-run",
+    ]);
+    assert_eq!(bad_res.status.code(), Some(2));
+
+    // 6. MCP port tool supports workspace: true
+    let out_mcp = base.join("out_mcp");
+    let req = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"port\",\"arguments\":{{\"source\":{},\"output\":{},\"framework\":\"dioxus\",\"dry_run\":true,\"workspace\":true}}}}}}\n",
+        rustport::json::escape(src.to_str().unwrap()),
+        rustport::json::escape(out_mcp.to_str().unwrap()),
+    );
+    let mut child = Command::new(bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(req.as_bytes()).unwrap();
+    let mcp_out = child.wait_with_output().unwrap();
+    assert_eq!(mcp_out.status.code(), Some(0));
+    let mcp_stdout = String::from_utf8_lossy(&mcp_out.stdout);
+    assert!(mcp_stdout.contains("workspace_crates"), "{mcp_stdout}");
+    assert!(mcp_stdout.contains("crates/web"), "{mcp_stdout}");
+
+    let _ = fs::remove_dir_all(&base);
+}

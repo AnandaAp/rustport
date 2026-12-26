@@ -185,6 +185,37 @@ pub(super) fn build_porting_plan(
             }
         }
     }
+    if !report.workspace_crates.is_empty() {
+        md.push_str("\n## Workspace Crates\n");
+        md.push_str("Multi-crate Cargo workspace scaffolded from detected monorepo members (member crate layouts and internal sibling dependency wiring only; per-member source file lowering is not run in multi-crate scaffold mode):\n\n");
+        md.push_str("| Source Member | Crate Name | Crate Path | Role | Framework | Sibling Dependencies |\n");
+        md.push_str("| --- | --- | --- | --- | --- | --- |\n");
+        for wc in &report.workspace_crates {
+            let fw_cell = wc
+                .framework
+                .as_deref()
+                .map(|f| format!("`{}`", escape_md_cell(f)))
+                .unwrap_or_else(|| "`lib`".to_string());
+            let deps_cell = if wc.sibling_deps.is_empty() {
+                "_(none)_".to_string()
+            } else {
+                wc.sibling_deps
+                    .iter()
+                    .map(|d| format!("`{}`", escape_md_cell(d)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            md.push_str(&format!(
+                "| `{}` | `{}` | `{}` | {} | {} | {} |\n",
+                escape_md_cell(&wc.rel_path),
+                escape_md_cell(&wc.crate_name),
+                escape_md_cell(&wc.crate_dir),
+                escape_md_cell(&wc.role),
+                fw_cell,
+                deps_cell
+            ));
+        }
+    }
     for w in &report.warnings {
         md.push_str(&format!("\n> Warning: {w}\n"));
     }

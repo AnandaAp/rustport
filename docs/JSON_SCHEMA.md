@@ -254,6 +254,31 @@ Example (`setup --refresh --update-local-plugins --dry-run --json` with a market
 }
 ```
 
+## Monorepo workspace fields (`v0.3.3`, additive under `schema_version: 1`)
+
+- **`scan --json`**: When a root `package.json` `"workspaces"` field or `pnpm-workspace.yaml` is discovered, an additive `"workspace"` object is emitted (omitted on single-project repositories so existing key sets remain unchanged):
+  ```json
+  "workspace": {
+    "kind": "pnpm",
+    "orchestrator": "turbo",
+    "truncated": false,
+    "members": [
+      {
+        "rel_path": "apps/web",
+        "package_name": "@acme/web",
+        "role": "WebFrontend",
+        "detected_stacks": ["React (Web)"],
+        "internal_deps": ["@acme/shared"]
+      }
+    ]
+  }
+  ```
+  - `kind`: `"npm"` or `"pnpm"`.
+  - `orchestrator`: `"turbo"`, `"nx"`, or `null` (read-only marker only).
+  - `truncated`: `true` when more than `64` (`MAX_WORKSPACE_MEMBERS`) members matched and discovery truncated deterministically in lexicographical order.
+  - `role`: `"WebFrontend"`, `"BackendApi"`, `"DesktopShell"`, or `"SharedLib"`.
+- **`port --json` & MCP `port` (`workspace: Option<bool>`)**: Default `rustport port` remains single-crate (printing a concise `stderr` hint when `>= 2` workspace members are detected and `--no-workspace` is not set). When `--workspace` or `[workspace] mode = "multi"` in `rustport.toml` v2 is active, multi-crate mode scaffolds each member crate layout (`Cargo.toml`, starter entry file, and internal sibling dependency wiring under `crates/<slug>/`) without per-member source file lowering, and emits an additive `"workspace_crates"` array listing each scaffolded crate, its resolved framework (or `null` for `SharedLib`), and its wired internal `sibling_deps`.
+
 ## MCP structuredContent
 
 `rustport mcp` tool results include `structuredContent` whenever the tool

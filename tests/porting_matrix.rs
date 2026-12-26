@@ -701,3 +701,76 @@ fn web_tailwind_v3_and_v4_preserve_classes_and_write_config_hooks() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn monorepo_workspace_scaffolding_collision_slugs_and_edition_2024() {
+    let base = temp_root("v033_ws_matrix");
+    let src = base.join("mono");
+    let out = base.join("out_ws");
+    fs::create_dir_all(&src).unwrap();
+
+    fs::write(
+        src.join("package.json"),
+        r#"{"name":"mono-root","workspaces":["apps/*","packages/*"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("rustport.toml"),
+        "config_version = 2\nedition = \"2024\"\n",
+    )
+    .unwrap();
+
+    // Colliding basenames (`apps/api` vs `packages/api`) and colliding scoped packages (`@scope/ui` vs `@other/ui`)
+    for (rel, pkg) in [
+        ("apps/api", r#"{"name":"api","dependencies":{"express":"4.19.0","@scope/ui":"workspace:*"}}"#),
+        ("packages/api", r#"{"name":"api"}"#),
+        ("packages/ui-a", r#"{"name":"@scope/ui","dependencies":{"react":"19.0.0"}}"#),
+        ("packages/ui-b", r#"{"name":"@other/ui","dependencies":{"vue":"3.5.0"}}"#),
+    ] {
+        fs::create_dir_all(src.join(rel)).unwrap();
+        fs::write(src.join(rel).join("package.json"), pkg).unwrap();
+    }
+
+    let res = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--workspace",
+        "--json",
+    ]);
+    assert_eq!(
+        res.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    let root_cargo = fs::read_to_string(out.join("Cargo.toml")).unwrap();
+    assert!(root_cargo.contains("[workspace]"), "{root_cargo}");
+    assert!(root_cargo.contains("crates/apps_api"), "{root_cargo}");
+    assert!(root_cargo.contains("crates/packages_api"), "{root_cargo}");
+    assert!(root_cargo.contains("crates/scope_ui"), "{root_cargo}");
+    assert!(root_cargo.contains("crates/other_ui"), "{root_cargo}");
+
+    let apps_api_cargo = fs::read_to_string(out.join("crates/apps_api/Cargo.toml")).unwrap();
+    assert!(apps_api_cargo.contains("edition = \"2024\""), "{apps_api_cargo}");
+    assert!(apps_api_cargo.contains("axum = "), "{apps_api_cargo}");
+    assert!(
+        apps_api_cargo.contains("scope_ui = { path = \"../scope_ui\" }"),
+        "expected sibling path dep in apps_api Cargo.toml:\n{apps_api_cargo}"
+    );
+
+    let packages_api_cargo = fs::read_to_string(out.join("crates/packages_api/Cargo.toml")).unwrap();
+    assert!(packages_api_cargo.contains("edition = \"2024\""), "{packages_api_cargo}");
+    assert!(out.join("crates/packages_api/src/lib.rs").is_file());
+
+    let plan = fs::read_to_string(out.join("PORTING_PLAN.md")).unwrap();
+    assert!(plan.contains("## Workspace Crates"), "{plan}");
+    assert!(plan.contains("apps_api") && plan.contains("packages_api"), "{plan}");
+
+    let _ = fs::remove_dir_all(&base);
+}
