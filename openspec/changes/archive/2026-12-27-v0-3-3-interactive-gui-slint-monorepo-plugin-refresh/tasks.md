@@ -35,7 +35,7 @@
 
 - [x] 4.1 Run parallel `@egm` Goldfish security & drift audit across all `v0.3.3` changes (Slint interpolation escaping, local plugin refresh gates, monorepo path/crate sanitization, `rustport.toml` v2 parser fuzzing).
 - [x] 4.2 Run full verification gate (`cargo test --locked`, `cargo clippy --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked`, `python _tools/sync_check.py`) with 0 warnings/failures and verify `Cargo.lock` = 1 package, 0 `unsafe`, `Command` isolated to `src/update.rs`.
-- [ ] 4.3 Perform mandatory RC documentation audit across all docs/manifests, update `docs/TEST_EVIDENCE.md` and `docs/SECURITY_AUDIT.md`, archive `openspec/changes/v0-3-3-interactive-gui-slint-monorepo-plugin-refresh/` and sync canonical `openspec/specs/`.
+- [x] 4.3 Perform mandatory RC documentation audit across all docs/manifests, update `docs/TEST_EVIDENCE.md` and `docs/SECURITY_AUDIT.md`, archive `openspec/changes/v0-3-3-interactive-gui-slint-monorepo-plugin-refresh/` and sync canonical `openspec/specs/`.
 
 ## Workflow Follow-Up
 

@@ -1,6 +1,6 @@
 # rustport Roadmap (`v0.2.x` -> `v0.4.x`)
 
-Current baseline: **`v0.3.3` (pre-RC `beta02`)** (interactive Native GUI state/`onClick` lowering for `egui`/`iced`, Slint `1.9` emitter + pure-`std` `verify` audit, monorepo workspace discovery + explicit `--workspace` multi-crate Cargo scaffolding + `rustport.toml` v2, and hybrid external plugin refresh `--update-local-plugins`, with full `@egm` Goldfish hardening and `342` passing tests; zero external dependencies, `std`-only CLI + MCP server).
+Current baseline: **`v0.3.3-rc.1`** (interactive Native GUI state/`onClick` lowering for `egui`/`iced`, Slint `1.9` emitter + pure-`std` `verify` audit, monorepo workspace discovery + explicit `--workspace` multi-crate Cargo scaffolding + `rustport.toml` v2, and hybrid external plugin refresh `--update-local-plugins`, with full `@egm` Goldfish hardening and `342` passing tests; zero external dependencies, `std`-only CLI + MCP server).
 
 This roadmap defines the planned release sequence for `rustport` so human contributors and AI coding agents share the same scope, priorities, and invariants.
 

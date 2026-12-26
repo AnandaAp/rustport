@@ -4,7 +4,7 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.3-rc.1] - 2026-12-27
 
 ### Added
 - **Hybrid External Plugin Refresh (`src/setup.rs`, `src/update.rs`, `src/main.rs`, `src/completions.rs`)**: Added read-only SemVer inspection of external Antigravity plugin bundles (`external_outdated` + additive `outdated_external_count` in `setup --refresh --json`) and opt-in `--update-local-plugins` (paired with `--refresh`) plus an interactive TTY `[y/N]` post-upgrade prompt during `rustport update` (gated by a structured `--dry-run --json` probe and `--no-prompt`) to atomically refresh eligible unmanaged local plugin bundles while keeping `mcp_config.json` strictly read-only.
