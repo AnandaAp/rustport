@@ -338,6 +338,6 @@ Cumulative verification across all three `v0.3.1` Unified UI & Tailwind Lowering
   - `tests/real_world_cases.rs`: **17 passed** (adds `v031_e2e_native_gui_egui_and_iced_emit_converted_modules_and_manifest_losses`, `v031_beta02_medium_scale_ops_workbench_e2e`, `v031_beta03_medium_scale_release_studio_e2e`, and migrates non-HTML target skip coverage to `slint`)
 - **Lint & MSRV (`1.70`):** `cargo clippy --all-targets -- -D warnings` -> **0 warnings, 0 errors**.
 - **Rustdoc:** `cargo doc --no-deps` -> **0 warnings**.
-- **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (`version=0.3.1-rc.3, 12 manifests, 33 modules, 8 frameworks`).
+- **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (`version=0.3.1, 12 manifests, 33 modules, 8 frameworks`).
 - **OpenSpec validation:** `openspec validate v0-3-1-unified-ui-tailwind-lowering --json` -> `valid: true`, **0 issues**.
 - **Security & hygiene invariants (`src_rs_files=33`):** **0** `unsafe` blocks in `src/`, **1** package only in `Cargo.lock` (`rustport`, zero external crates), and `std::process::Command` strictly isolated to `src/update.rs`.

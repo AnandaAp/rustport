@@ -475,7 +475,7 @@ native GUI layout/widget hints in `src/porter/gui_hints.rs`):
    seeded-LCG mutation fuzz coverage (`mutated_gui_hints_never_panics_seeded_lcg`,
    bringing the crate to 10 fuzz suites).
 
-## `v0.3.1` Security Audit & Hardening (PR #1–#3 & `beta02`–`rc03`)
+## `v0.3.1` Security Audit & Hardening (PR #1–#3 & `beta02`–`rc03 & v0.3.1 release`)
 
 Hardening controls introduced for the unified UI & Tailwind lowering pipeline:
 

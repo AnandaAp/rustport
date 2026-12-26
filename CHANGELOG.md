@@ -4,37 +4,22 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.1-rc.3] - 2026-12-26
-
-### Security & Fixes
-- **Crate-wide BiDi & control-char hardening (`src/safety.rs`, `src/gui_ir.rs`)**: Hardened `safety::escape_rust_str` to strip Unicode BiDi/zero-width overrides and escape `0x7F` (`c.is_control()`) across all 25 codegen call sites, and aligned `<input value="...">` initialization in `src/gui_ir.rs` with `safety::escape_rust_string_literal`.
-- **Rust delimiter scanner escape & artifact path normalization (`src/verify.rs`)**: Fixed `'\''` escaped single-quote char literal desync and multi-byte UTF-8 string escape stepping in `has_balanced_rust_delimiters`, and normalized `./` / `\` separators before matching `GATED_ARTIFACTS` in `PORTING_MANIFEST.json`.
-
-## [0.3.1-rc.2] - 2026-12-26
-
-### Fixed
-- **Tailwind v4 `@source` UTF-8 escape safety (`src/templates.rs`)**: Fixed byte-step escape skipping inside `@import`/`@charset` quoted strings (`ensure_tailwind_v4_source_directive`) to advance by full UTF-8 character width (`ch.len_utf8()`), preventing char-boundary panics on escaped multi-byte characters.
-- **`iced 0.13` struct name collision guard & native GUI hardening (`src/gui_emit.rs`)**: Added `iced_struct_ident` to prefix colliding component names (`Message`, `Task`, `Element`, `Color`, `Border`, `Padding`, `Background`) with `Component`, switched leaf string literals in both `egui` and `iced` emitters to `safety::escape_rust_string_literal` (stripping BiDi/zero-width control chars), filtered statically hidden children in `iced` grids to match `egui`, clamped `egui::Grid::num_columns` with `.max(1)`, and guarded all emitted floats via `finite_f32`.
-- **Deduplicated `written_files` on Tailwind v4 `@source` injection (`src/porter/mod.rs`)**: Prevented `write_guarded` from recording duplicate paths in `report.written_files` when a newly copied Tailwind v4 stylesheet is updated in-place with `@source`.
-- **Exact `lowering_loss_count` in `verify` (`src/verify.rs`)**: Preferred full per-category sums from `lowering_loss_totals` (with `is_finite()` + `saturating_add`) over the 100-entry capped `lowering_losses` array, preventing silent undercounting on large projects.
-
-### Testing
-- Expanded `cargo test --locked` to **280 passing tests** (**220** library unit tests, **1** binary unit test, and **59** integration & E2E tests) with regression coverage for multi-byte CSS `@import` escapes, `iced` struct collision & BiDi stripping, grid parity, and `lowering_loss_totals` verification.
-
-## [0.3.1-rc.1] - 2026-12-26
+## [0.3.1] - 2026-12-26
 
 ### Added
 - **Pure-`std` Tailwind CSS v3/v4 compiler & config hooks (`src/tailwind.rs`, `src/templates.rs`, `src/porter/mod.rs`)**: Detects Tailwind CSS v3 and v4 markers, extracts bounded custom tokens from CSS `@theme` and static `tailwind.config.*` files, preserves raw utility classes on web targets (`dioxus`/`leptos`/`yew`) with config-only `tailwind.config.js` / `@source` / `Dioxus.toml` / `Trunk.toml` / `[package.metadata.leptos]` hooks, and tracks deduplicated `LoweringLoss` diagnostics (`lowering_losses`, `lowering_loss_totals`) in `PORTING_MANIFEST.json`.
 - **Closed Two-Tier Native GUI IR & `egui`/`iced` emitters (`src/gui_ir.rs`, `src/gui_emit.rs`, `src/templates.rs`)**: Lowers HTML, JSX/TSX, and Vue/Svelte/Astro SFCs (with Tailwind palette, alpha, spacing, layout, dark/interactive variants, responsive breakpoints, allowlisted inline `style=""`, and `<style>`/`<script>` summaries) into `src/converted/*.rs` modules for `egui` (`eframe = "0.31"`) and `iced` (`iced = "0.13"`), keeping `src/ui_hints.rs` diagnostic-only and pinning `target_crate_version` in `PORTING_MANIFEST.json`.
 - **Bounded React hooks & Leptos 0.7 signal ergonomics (`src/jsx_convert.rs`, `src/html_convert.rs`, `src/sfc_convert.rs`)**: Lowers `useEffect` (`[]`, omitted, `[a, b]`, top-level cleanup), `useMemo`, `useCallback`, and `useContext` into tagged `TODO(rustport): hook` stubs tracked via additive `hook_todo_count` in `status`/`verify`; adds `rust_literal_array` (`vec![...]`) for homogeneous JS array initializers in Vue `ref` / React `useState` and automatic `.get()` signal reads in Leptos `<Show>` / `<For>`.
 - **MCP 32 KiB cumulative output cap (`src/mcp.rs`)**: Enforces deterministic `32 KiB` output truncation with UTF-8 boundary safety and additive `truncated_files_count` in `structuredContent`.
-- **Medium-scale real-world examples & E2E suites (`examples/ported-ops-workbench-app/`, `examples/ported-release-studio-app/`, `tests/real_world_cases.rs`, `tests/porting_matrix.rs`, `tests/cli_instrumentation.rs`, `tests/fixture_corpus.rs`)**: Added two full-feature multi-target examples (React 19 + TS + Tailwind v4 Ops Workbench -> Dioxus/egui/iced; Vue 3 + Nuxt + Tailwind v3 + Express + Electron Release Studio -> Leptos/Axum 0.8/Tauri v2) and expanded the test suite to **276 passing tests**.
+- **Medium-scale real-world examples & E2E suites (`examples/ported-ops-workbench-app/`, `examples/ported-release-studio-app/`, `tests/real_world_cases.rs`, `tests/porting_matrix.rs`, `tests/cli_instrumentation.rs`, `tests/fixture_corpus.rs`)**: Added two full-feature multi-target examples (React 19 + TS + Tailwind v4 Ops Workbench -> Dioxus/egui/iced; Vue 3 + Nuxt + Tailwind v3 + Express + Electron Release Studio -> Leptos/Axum 0.8/Tauri v2) and expanded `cargo test --locked` to **280 passing tests** (**220** library unit tests, **1** binary unit test, and **59** integration & E2E tests).
 
-### Security
-- **Parser, `srcset`, JSX sentinel, and `verify` hardening (`src/safety.rs`, `src/html_convert.rs`, `src/gui_ir.rs`, `src/verify.rs`)**: Added shared `OpaqueSpan` caps, HTML-spec `srcset` tokenizer with scheme/protocol-relative rejection and candidate cap, JSX internal sentinel stripping (`parse_bool_attr`, `find_literal_attr`, `extract_sentinel_ident`, `extract_static_class_tokens`), and artifact-gated `verify` coverage preserving `v0.3.0` compatibility.
+### Security & Fixes
+- **Parser, `srcset`, JSX sentinel, and `verify` hardening (`src/safety.rs`, `src/html_convert.rs`, `src/gui_ir.rs`, `src/verify.rs`)**: Added shared `OpaqueSpan` caps, HTML-spec `srcset` tokenizer with scheme/protocol-relative rejection and candidate cap, JSX internal sentinel stripping (`parse_bool_attr`, `find_literal_attr`, `extract_sentinel_ident`, `extract_static_class_tokens`), artifact-gated `verify` coverage preserving `v0.3.0` compatibility, and exact `lowering_loss_totals`-backed `verify` counts.
+- **Crate-wide BiDi & control-char hardening (`src/safety.rs`, `src/gui_ir.rs`, `src/gui_emit.rs`)**: Hardened `safety::escape_rust_str` to strip Unicode BiDi/zero-width overrides and escape `0x7F` (`c.is_control()`) across all 25 codegen call sites; switched `gui_ir` input initializers and `egui`/`iced` leaf string literals to `safety::escape_rust_string_literal`.
+- **Native GUI & Tailwind v4 RC hardening (`src/gui_emit.rs`, `src/templates.rs`, `src/porter/mod.rs`, `src/verify.rs`)**: Added `iced_struct_ident` collision guard (`Message`, `Task`, `Element`, `Color`, `Border`, `Padding`, `Background`), filtered statically hidden children in `iced` grids to match `egui`, clamped `egui::Grid::num_columns` with `.max(1)`, guarded emitted floats via `finite_f32`, fixed UTF-8 `ch.len_utf8()` escape stepping in `ensure_tailwind_v4_source_directive` and `has_balanced_rust_delimiters` (including `'''` char-literal desync), deduplicated `written_files` on Tailwind v4 `@source` injection, and normalized `./` / `\` separators for `GATED_ARTIFACTS`.
 
 ### Documentation
-- **Full `v0.3.1-rc.1` RC documentation parity**: Synced `README.md`, `AGENTS.md`, `CONTEXT.md` (33 modules with live line counts), `llms.txt`, `SECURITY.md`, `skills/rustport/SKILL.md`, `docs/ROADMAP.md`, `docs/TEST_EVIDENCE.md`, `docs/JSON_SCHEMA.md`, `docs/SECURITY_AUDIT.md`, and all 6 versioned plugin manifests (`0.3.1-rc.1`) plus 6 unversioned manifests validated via `_tools/sync_check.py`.
+- **Full `v0.3.1` documentation parity**: Synced `README.md`, `AGENTS.md`, `CONTEXT.md` (33 modules with live line counts), `llms.txt`, `SECURITY.md`, `skills/rustport/SKILL.md`, `docs/ROADMAP.md`, `docs/TEST_EVIDENCE.md`, `docs/JSON_SCHEMA.md`, `docs/SECURITY_AUDIT.md`, and all 6 versioned plugin manifests (`0.3.1`) plus 6 unversioned manifests validated via `_tools/sync_check.py`.
 
 ## [0.3.0] - 2026-12-25
 
