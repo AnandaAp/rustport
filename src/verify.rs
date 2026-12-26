@@ -345,11 +345,9 @@ fn is_safe_rel_path(p: &str) -> bool {
 }
 
 fn is_safe_module_path(p: &str) -> bool {
-    p.starts_with("src/converted/")
-        && p.ends_with(".rs")
-        && p.len() <= 256
-        && is_safe_rel_path(p)
-        && p.matches('/').count() == 2
+    let valid_prefix_ext = (p.starts_with("src/converted/") && p.ends_with(".rs"))
+        || (p.starts_with("ui/converted/") && p.ends_with(".slint"));
+    valid_prefix_ext && p.len() <= 256 && is_safe_rel_path(p) && p.matches('/').count() == 2
 }
 
 fn extract_string_list(
@@ -750,6 +748,59 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
         }
     }
 
+    // 4b. Detect orphaned `.slint` files in `ui/converted/`
+    if let Err(msg) = check_no_symlink_components(&canon, "ui/converted") {
+        symlink_violations.insert(msg);
+    } else {
+        let slint_converted_dir = canon.join("ui").join("converted");
+        match fs::symlink_metadata(&slint_converted_dir) {
+            Ok(meta) => {
+                if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+                    symlink_violations
+                        .insert("ui/converted is a symlink or non-directory".to_string());
+                } else {
+                    let mut entries: Vec<String> = Vec::new();
+                    let rd = fs::read_dir(&slint_converted_dir).map_err(|e| {
+                        SafetyError::runtime(format!("cannot read ui/converted: {e}"))
+                    })?;
+                    for (idx, entry_res) in rd.enumerate() {
+                        if idx >= MAX_CONVERTED_DIR_ENTRIES {
+                            scan_truncated = true;
+                            break;
+                        }
+                        let entry = entry_res.map_err(|e| {
+                            SafetyError::runtime(format!("failed reading ui/converted entry: {e}"))
+                        })?;
+                        let fname = entry.file_name().to_string_lossy().into_owned();
+                        let rel = format!("ui/converted/{fname}");
+                        let emeta = fs::symlink_metadata(entry.path()).map_err(|e| {
+                            SafetyError::runtime(format!("cannot inspect '{rel}': {e}"))
+                        })?;
+                        if is_reparse_or_symlink(&emeta) {
+                            symlink_violations.insert(format!("{rel} is a symlink or reparse point"));
+                            continue;
+                        }
+                        if emeta.is_file() && fname.ends_with(".slint") {
+                            entries.push(rel);
+                        }
+                    }
+                    entries.sort();
+                    for rel in entries {
+                        if !expected_modules.contains(&rel) {
+                            orphaned_modules.push(rel);
+                        }
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(SafetyError::runtime(format!(
+                    "cannot inspect ui/converted: {e}"
+                )));
+            }
+        }
+    }
+
     // 5. Scan `src/` (bounded depth, lazy directory iteration, aggregate byte cap)
     //    for remaining `{{rustport: ...}}` placeholders.
     let mut rs_files: Vec<String> = Vec::new();
@@ -861,6 +912,60 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
         }
     }
 
+    // 6. Pure-std `ui/**/*.slint` syntax, symlink/reparse-point, and case-sensitive extension audit.
+    let mut slint_files: Vec<String> = Vec::new();
+    if let Err(msg) = check_no_symlink_components(&canon, "ui") {
+        symlink_violations.insert(msg);
+    } else {
+        let ui_dir = canon.join("ui");
+        if let Ok(meta) = fs::symlink_metadata(&ui_dir) {
+            if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+                symlink_violations.insert("ui is a symlink or non-directory".to_string());
+            } else {
+                collect_slint_files(
+                    &canon,
+                    &ui_dir,
+                    "ui",
+                    0,
+                    &mut entries_seen,
+                    &mut slint_files,
+                    &mut manifest_drift,
+                    &mut symlink_violations,
+                    &mut scan_truncated,
+                )?;
+            }
+        }
+    }
+    slint_files.sort();
+    for rel in &slint_files {
+        if let Err(msg) = check_no_symlink_components(&canon, rel) {
+            symlink_violations.insert(msg);
+            continue;
+        }
+        let full = canon.join(rel);
+        let Ok(meta) = fs::symlink_metadata(&full) else { continue; };
+        if is_reparse_or_symlink(&meta) || !meta.is_file() { continue; }
+        if meta.len() > MAX_SOURCE_FILE_BYTES { scan_truncated = true; continue; }
+        if total_source_bytes.saturating_add(meta.len()) > MAX_TOTAL_SOURCE_BYTES {
+            scan_truncated = true;
+            break;
+        }
+        let Ok(mut file) = safety::open_file_nofollow(&full) else { continue; };
+        let Ok(fmeta) = file.metadata() else { continue; };
+        if !fmeta.is_file() || fmeta.len() > MAX_SOURCE_FILE_BYTES { scan_truncated = true; continue; }
+        let mut bytes = Vec::new();
+        if file.by_ref().take(MAX_SOURCE_FILE_BYTES + 1).read_to_end(&mut bytes).is_err() {
+            continue;
+        }
+        if bytes.len() as u64 > MAX_SOURCE_FILE_BYTES { scan_truncated = true; continue; }
+        total_source_bytes = total_source_bytes.saturating_add(bytes.len() as u64);
+        if total_source_bytes > MAX_TOTAL_SOURCE_BYTES { scan_truncated = true; break; }
+        let content = String::from_utf8_lossy(&bytes);
+        if let Err(reason) = audit_slint_source(&content) {
+            manifest_drift.push(format!("{rel}: {reason}"));
+        }
+    }
+
     Ok(finalize_report(
         display_dir,
         framework,
@@ -945,6 +1050,150 @@ fn collect_rs_files(
             symlink_violations,
             scan_truncated,
         )?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_slint_files(
+    canon: &Path,
+    dir: &Path,
+    rel_prefix: &str,
+    depth: usize,
+    entries_seen: &mut usize,
+    out: &mut Vec<String>,
+    manifest_drift: &mut Vec<String>,
+    symlink_violations: &mut BTreeSet<String>,
+    scan_truncated: &mut bool,
+) -> Result<(), SafetyError> {
+    if out.len() >= MAX_SCAN_RS_FILES || *entries_seen >= MAX_SCAN_DIR_ENTRIES {
+        *scan_truncated = true;
+        return Ok(());
+    }
+    let rd = fs::read_dir(dir).map_err(|e| {
+        SafetyError::runtime(format!("cannot read directory '{rel_prefix}': {e}"))
+    })?;
+    let mut subdirs: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for entry_res in rd {
+        if out.len() >= MAX_SCAN_RS_FILES || *entries_seen >= MAX_SCAN_DIR_ENTRIES {
+            *scan_truncated = true;
+            break;
+        }
+        *entries_seen += 1;
+        let entry = entry_res.map_err(|e| {
+            SafetyError::runtime(format!("failed iterating '{rel_prefix}': {e}"))
+        })?;
+        let fname = entry.file_name().to_string_lossy().into_owned();
+        let rel = format!("{rel_prefix}/{fname}");
+        let path = canon.join(&rel);
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue; };
+        if is_reparse_or_symlink(&meta) {
+            symlink_violations.insert(format!("{rel} is a symlink or reparse point"));
+            continue;
+        }
+        if meta.is_dir() {
+            if depth < MAX_SCAN_DEPTH {
+                subdirs.push((rel, path));
+            } else {
+                *scan_truncated = true;
+            }
+        } else if meta.is_file() {
+            if fname.ends_with(".slint") {
+                out.push(rel);
+            } else if fname.to_ascii_lowercase().ends_with(".slint") {
+                manifest_drift.push(format!(
+                    "{rel}: non-lowercase .slint extension rejected (use lowercase .slint)"
+                ));
+            }
+        }
+    }
+    subdirs.sort_by(|a, b| a.0.cmp(&b.0));
+    for (sub_rel, sub_path) in subdirs {
+        if out.len() >= MAX_SCAN_RS_FILES || *entries_seen >= MAX_SCAN_DIR_ENTRIES {
+            *scan_truncated = true;
+            break;
+        }
+        collect_slint_files(
+            canon, &sub_path, &sub_rel, depth + 1, entries_seen,
+            out, manifest_drift, symlink_violations, scan_truncated,
+        )?;
+    }
+    Ok(())
+}
+
+/// Pure-std Slint source audit: balanced `{}` outside strings/comments and zero
+/// unescaped `\{` interpolation sequences inside string literals.
+fn audit_slint_source(src: &str) -> Result<(), &'static str> {
+    let bytes = src.as_bytes();
+    let mut i = 0usize;
+    let mut brace_depth: i32 = 0;
+    let mut block_comment_depth: usize = 0;
+    while i < bytes.len() {
+        if block_comment_depth > 0 {
+            if bytes[i..].starts_with(b"/*") {
+                block_comment_depth += 1;
+                i += 2;
+            } else if bytes[i..].starts_with(b"*/") {
+                block_comment_depth -= 1;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i..].starts_with(b"//") {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' { i += 1; }
+            continue;
+        }
+        if bytes[i..].starts_with(b"/*") {
+            block_comment_depth = 1;
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            i += 1;
+            let mut closed = false;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    if i + 1 >= bytes.len() {
+                        return Err("unterminated escape sequence in Slint string literal");
+                    }
+                    if bytes[i + 1] == b'{' {
+                        return Err("unescaped Slint string interpolation `\\{` detected");
+                    }
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err("unterminated Slint string literal");
+            }
+            continue;
+        }
+        match bytes[i] {
+            b'{' => brace_depth += 1,
+            b'}' => {
+                brace_depth -= 1;
+                if brace_depth < 0 {
+                    return Err("unbalanced closing `}` in Slint file");
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if block_comment_depth > 0 {
+        return Err("unterminated block comment in Slint file");
+    }
+    if brace_depth != 0 {
+        return Err("unbalanced `{}` braces in Slint file");
     }
     Ok(())
 }

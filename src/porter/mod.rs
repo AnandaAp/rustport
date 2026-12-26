@@ -455,6 +455,7 @@ pub fn run_port_with_only(
     };
 
     let native_gui_target = crate::gui_emit::NativeGuiTarget::from_framework_id(fw.id);
+    let is_slint = native_gui_target == Some(crate::gui_emit::NativeGuiTarget::Slint);
     let mut lowering_losses = crate::tailwind::LoweringLossCollector::new();
     let custom_tokens = if native_gui_target.is_some() {
         let mut config_candidates: Vec<String> = Vec::new();
@@ -495,19 +496,15 @@ pub fn run_port_with_only(
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "page".to_string());
                 let candidate = peek_mod_name(&safety::sanitize_ident(&stem), &used_mods);
-                if let Some(was_converted) = state.done_kind(rel_html, &candidate) {
-                    let target = out_root
-                        .join("src/converted")
-                        .join(format!("{candidate}.rs"));
+                if let Some(was_converted) = state.done_kind(rel_html, &candidate, is_slint) {
+                    let mod_rel = converted_module_rel(&candidate, is_slint);
+                    let target = out_root.join(&mod_rel);
                     let present = fs::symlink_metadata(&target)
                         .map(|m| m.is_file() && !m.file_type().is_symlink())
                         .unwrap_or(false);
                     if present {
                         used_mods.push(candidate.clone());
-                        module_sources.push((
-                            format!("src/converted/{candidate}.rs"),
-                            rel_html.clone(),
-                        ));
+                        module_sources.push((mod_rel, rel_html.clone()));
                         if was_converted {
                             module_infos.push(ModuleInfo {
                                 mod_name: candidate.clone(),
@@ -658,12 +655,13 @@ pub fn run_port_with_only(
         }
     }
 
-    // --files-only stops after writing standalone .rs files (no Cargo.toml, assets, manifest, or plan).
+    // --files-only stops after writing standalone module files (no Cargo.toml, assets, manifest, or plan).
     if opts.files_only {
         write_planned_modules(
             &out_root,
             planned_modules,
             true,
+            is_slint,
             &styles,
             &[],
             &opts.limits,
@@ -714,7 +712,7 @@ pub fn run_port_with_only(
         };
         for module in &planned_modules {
             for (_, asset) in &module.asset_refs {
-                note_ref(asset, format!("src/converted/{}.rs", module.mod_name));
+                note_ref(asset, converted_module_rel(&module.mod_name, is_slint));
             }
         }
         let mut tailwind_css_files: Vec<String> = Vec::new();
@@ -832,6 +830,7 @@ pub fn run_port_with_only(
         &out_root,
         planned_modules,
         false,
+        is_slint,
         &styles,
         &asset_rewrites,
         &opts.limits,
@@ -841,16 +840,17 @@ pub fn run_port_with_only(
         &mut module_sources,
         &mut module_infos,
     )?;
+    let conv_prefix = if is_slint { "ui/converted/" } else { "src/converted/" };
     for asset in &mut report.assets {
         asset.referenced_by.retain(|referrer| {
-            !referrer.starts_with("src/converted/")
+            !referrer.starts_with(conv_prefix)
                 || converted_mods
                     .iter()
-                    .any(|m| referrer == &format!("src/converted/{m}.rs"))
+                    .any(|m| referrer == &converted_module_rel(m, is_slint))
         });
     }
     let all_mods: Vec<&String> = converted_mods.iter().chain(preexisting_mods.iter()).collect();
-    if !all_mods.is_empty() {
+    if !is_slint && !all_mods.is_empty() {
         let mut mod_rs = String::from("// Auto-generated converted HTML/JSX/SFC modules.\n");
         for m in &all_mods {
             mod_rs.push_str(&format!("pub mod {m};\n"));
@@ -867,7 +867,7 @@ pub fn run_port_with_only(
         style.used_by = module_infos
             .iter()
             .filter(|info| info.has_class && style_applies(&style.source, &info.rel_source))
-            .map(|info| format!("src/converted/{}.rs", info.mod_name))
+            .map(|info| converted_module_rel(&info.mod_name, is_slint))
             .collect();
     }
 
@@ -960,7 +960,7 @@ pub fn run_port_with_only(
     };
 
     let mut main_mod_list = Vec::new();
-    if !all_mods.is_empty() {
+    if !is_slint && !all_mods.is_empty() {
         main_mod_list.push("converted".to_string());
     }
     if router_stub.is_some() {
@@ -1043,6 +1043,23 @@ pub fn run_port_with_only(
                     .to_string(),
             );
         }
+    }
+    if is_slint {
+        write_guarded(
+            &out_root,
+            Path::new("build.rs"),
+            crate::templates::slint_build_rs().as_bytes(),
+            &opts.limits,
+            &mut report,
+        )?;
+        let slint_mods: Vec<String> = all_mods.iter().map(|m| (*m).clone()).collect();
+        write_guarded(
+            &out_root,
+            Path::new("ui/app.slint"),
+            crate::templates::slint_app_file(&scan.project_name, &slint_mods).as_bytes(),
+            &opts.limits,
+            &mut report,
+        )?;
     }
     if let Some(html) = crate::templates::index_html(fw.id, &scan.project_name, &wired_styles) {
         write_guarded(
@@ -1185,11 +1202,20 @@ pub fn run_port_with_only(
     Ok(report)
 }
 
+fn converted_module_rel(mod_name: &str, is_slint: bool) -> String {
+    if is_slint {
+        format!("ui/converted/{mod_name}.slint")
+    } else {
+        format!("src/converted/{mod_name}.rs")
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_planned_modules(
     out_root: &Path,
     planned: Vec<PlannedModule>,
     files_only: bool,
+    is_slint: bool,
     styles: &[StyleMapping],
     asset_rewrites: &[(String, String)],
     limits: &SafetyLimits,
@@ -1201,7 +1227,13 @@ fn write_planned_modules(
 ) -> Result<(), SafetyError> {
     for module in planned {
         let rel_target = if files_only {
-            PathBuf::from(format!("{}.rs", module.mod_name))
+            if is_slint {
+                PathBuf::from(format!("{}.slint", module.mod_name))
+            } else {
+                PathBuf::from(format!("{}.rs", module.mod_name))
+            }
+        } else if is_slint {
+            PathBuf::from("ui/converted").join(format!("{}.slint", module.mod_name))
         } else {
             PathBuf::from("src/converted").join(format!("{}.rs", module.mod_name))
         };
@@ -1235,7 +1267,7 @@ fn write_planned_modules(
             }
             report.newly_converted += 1;
             module_sources.push((
-                format!("src/converted/{}.rs", module.mod_name),
+                converted_module_rel(&module.mod_name, is_slint),
                 module.rel_source.clone(),
             ));
             module_infos.push(ModuleInfo {
@@ -1246,7 +1278,7 @@ fn write_planned_modules(
             converted_mods.push(module.mod_name);
         } else {
             module_sources.push((
-                format!("src/converted/{}.rs", module.mod_name),
+                converted_module_rel(&module.mod_name, is_slint),
                 module.rel_source,
             ));
             preexisting_mods.push(module.mod_name);

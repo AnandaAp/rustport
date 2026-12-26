@@ -70,6 +70,7 @@ impl FrameworkInfo {
         match self.id {
             "egui" => Some("0.31"),
             "iced" => Some("0.13"),
+            "slint" => Some("1.9"),
             _ => None,
         }
     }

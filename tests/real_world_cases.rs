@@ -493,13 +493,13 @@ fn real_world_monorepo_cross_os_portability_and_non_html_targets() {
         }
     }
 
-    // 2. Non-HTML target (slint): JSX files accounted in skipped_with_reason, never dropped
-    let fw_slint = frameworks::find("slint").expect("slint");
-    let out_slint = base.join("out-slint");
-    let report_slint = run_port(
+    // 2. Non-HTML target (axum): JSX files accounted in skipped_with_reason, never dropped
+    let fw_axum = frameworks::find("axum").expect("axum");
+    let out_axum = base.join("out-axum");
+    let report_axum = run_port(
         &PortOptions {
             source: root.clone(),
-            output: out_slint.clone(),
+            output: out_axum.clone(),
             copy_assets: false,
             files_only: false,
             resume: false,
@@ -507,12 +507,12 @@ fn real_world_monorepo_cross_os_portability_and_non_html_targets() {
             warnings: Vec::new(),
             limits: SafetyLimits::default(),
         },
-        fw_slint,
+        fw_axum,
     )
-    .expect("monorepo slint port");
+    .expect("monorepo axum port");
 
-    assert_eq!(report_slint.converted_jsx_count, 0);
-    let no_html_skips = report_slint
+    assert_eq!(report_axum.converted_jsx_count, 0);
+    let no_html_skips = report_axum
         .skipped_with_reason
         .iter()
         .filter(|(_, reason)| reason == "framework_no_html_target")
@@ -520,18 +520,18 @@ fn real_world_monorepo_cross_os_portability_and_non_html_targets() {
     assert_eq!(
         no_html_skips, 2,
         "expected 2 skipped JSX files with framework_no_html_target: {:?}",
-        report_slint.skipped_with_reason
+        report_axum.skipped_with_reason
     );
     assert!(
-        report_slint
+        report_axum
             .skipped_with_reason
             .iter()
             .any(|(f, r)| f.ends_with("debug.log") && r == "excluded_by_config"),
         "expected debug.log excluded_by_config: {:?}",
-        report_slint.skipped_with_reason
+        report_axum.skipped_with_reason
     );
-    assert!(out_slint.join("Cargo.toml").is_file());
-    assert!(out_slint.join("PORTING_STATE.json").is_file());
+    assert!(out_axum.join("Cargo.toml").is_file());
+    assert!(out_axum.join("PORTING_STATE.json").is_file());
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -2542,4 +2542,129 @@ fn v031_beta03_medium_scale_release_studio_e2e() {
             assert_eq!(sc.get("passed"), Some(&rustport::json::Value::Bool(true)));
         }
     }
+}
+
+
+#[test]
+fn v033_alpha02_slint_emitter_interpolation_resume_and_verify_e2e() {
+    let base = temp_dir("v033_alpha02_slint");
+    let src = base.join("src_app");
+    let out = base.join("out_slint");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(
+        src.join("package.json"),
+        r#"{"name":"slint-demo","dependencies":{"react":"^19.0.0"}}"#,
+    ).unwrap();
+    fs::write(
+        src.join("src/Panel.tsx"),
+        r#"
+export function Panel() {
+    const [count, setCount] = useState(1);
+    const [active, setActive] = useState(false);
+    return (
+        <div className="flex flex-col gap-2 p-4">
+            <p>Adversarial \{secret} and \\{nested_secret}</p>
+            <button onClick={() => setCount(7)}>Set Seven</button>
+            <button onClick={() => setActive(!active)}>Toggle</button>
+            <button disabled>Disabled</button>
+        </div>
+    );
+}
+"#,
+    ).unwrap();
+
+    let fw = frameworks::find("slint").expect("slint");
+    let rep = run_port(
+        &PortOptions {
+            source: src.clone(),
+            output: out.clone(),
+            copy_assets: false,
+            files_only: false,
+            resume: false,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        fw,
+    ).expect("slint port");
+    assert_eq!(rep.converted_jsx_count, 1);
+
+    let panel_slint = fs::read_to_string(out.join("ui/converted/panel.slint")).unwrap();
+    assert!(panel_slint.contains("in-out property <int> count: 1;"), "{panel_slint}");
+    assert!(panel_slint.contains("in-out property <bool> active: false;"), "{panel_slint}");
+    assert!(panel_slint.contains("clicked => { root.count = 7; }"), "{panel_slint}");
+    assert!(panel_slint.contains("clicked => { root.active = !root.active; }"), "{panel_slint}");
+    assert!(panel_slint.contains("enabled: false;"), "{panel_slint}");
+    assert!(!panel_slint.contains("\\{secret}"), "{panel_slint}");
+    assert!(!panel_slint.contains("\\{nested_secret}"), "{panel_slint}");
+
+    let app_slint = fs::read_to_string(out.join("ui/app.slint")).unwrap();
+    assert!(app_slint.contains("import { Panel } from \"./converted/panel.slint\";"), "{app_slint}");
+
+    let v_ok = rustport::verify::verify_port_output(&out, 50).unwrap();
+    assert!(v_ok.passed, "expected clean Slint verify pass: {:?}", v_ok);
+
+    // --resume preserves user-edited ui/app.slint unless --force is passed
+    let custom_app = "// custom user edit\nexport component AppWindow inherits Window { }\n";
+    fs::write(out.join("ui/app.slint"), custom_app).unwrap();
+    run_port(
+        &PortOptions {
+            source: src.clone(),
+            output: out.clone(),
+            copy_assets: false,
+            files_only: false,
+            resume: true,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        fw,
+    ).expect("slint resume");
+    assert_eq!(fs::read_to_string(out.join("ui/app.slint")).unwrap(), custom_app);
+
+    let force_limits = SafetyLimits { allow_overwrite: true, ..Default::default() };
+    run_port(
+        &PortOptions {
+            source: src.clone(),
+            output: out.clone(),
+            copy_assets: false,
+            files_only: false,
+            resume: true,
+            exclude: vec![],
+            warnings: vec![],
+            limits: force_limits,
+        },
+        fw,
+    ).expect("slint force");
+    assert!(
+        fs::read_to_string(out.join("ui/app.slint")).unwrap().contains("import { Panel }"),
+        "expected --force to regenerate ui/app.slint"
+    );
+
+    // Verify catches unescaped `\{` interpolation in ui/
+    fs::write(
+        out.join("ui/bad_interp.slint"),
+        "export component Bad inherits Rectangle { Text { text: \"\\{boom}\"; } }\n",
+    ).unwrap();
+    let v_interp = rustport::verify::verify_port_output(&out, 50).unwrap();
+    assert!(!v_interp.passed);
+    assert!(
+        v_interp.manifest_drift.iter().any(|d| d.contains("bad_interp.slint") && d.contains("interpolation")),
+        "expected interpolation drift: {:?}", v_interp.manifest_drift
+    );
+    fs::remove_file(out.join("ui/bad_interp.slint")).unwrap();
+
+    // Verify catches uppercase `.SLINT` extension
+    fs::write(
+        out.join("ui/BadCase.SLINT"),
+        "export component BadCase inherits Rectangle { }\n",
+    ).unwrap();
+    let v_case = rustport::verify::verify_port_output(&out, 50).unwrap();
+    assert!(!v_case.passed);
+    assert!(
+        v_case.manifest_drift.iter().any(|d| d.contains("BadCase.SLINT") && d.contains("non-lowercase")),
+        "expected case-sensitive extension drift: {:?}", v_case.manifest_drift
+    );
+
+    let _ = fs::remove_dir_all(&base);
 }

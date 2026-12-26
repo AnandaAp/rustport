@@ -23,8 +23,17 @@ impl ResumeState {
     /// module was pre-existing, None if it was not done. Matches by exact
     /// source via `module_sources` when present; falls back to module name
     /// for state files written before that field existed.
-    pub(super) fn done_kind(&self, source_rel: &str, candidate_mod: &str) -> Option<bool> {
-        let module_rel = format!("src/converted/{candidate_mod}.rs");
+    pub(super) fn done_kind(
+        &self,
+        source_rel: &str,
+        candidate_mod: &str,
+        is_slint: bool,
+    ) -> Option<bool> {
+        let module_rel = if is_slint {
+            format!("ui/converted/{candidate_mod}.slint")
+        } else {
+            format!("src/converted/{candidate_mod}.rs")
+        };
         if let Some((module, _)) = self
             .module_sources
             .iter()
@@ -228,18 +237,19 @@ pub(super) fn parse_resume_state(text: &str, framework_id: &str) -> Result<Resum
     })
 }
 
-/// Module paths in state must be exactly `src/converted/<ident>.rs`.
+/// Module paths in state must be exactly `src/converted/<ident>.rs` or `ui/converted/<ident>.slint`.
 fn is_safe_module_path(path: &str) -> bool {
-    let Some(rest) = path.strip_prefix("src/converted/") else {
-        return false;
-    };
-    let Some(stem) = rest.strip_suffix(".rs") else {
+    let stem = if let Some(rest) = path.strip_prefix("src/converted/") {
+        let Some(stem) = rest.strip_suffix(".rs") else { return false; };
+        stem
+    } else if let Some(rest) = path.strip_prefix("ui/converted/") {
+        let Some(stem) = rest.strip_suffix(".slint") else { return false; };
+        stem
+    } else {
         return false;
     };
     !stem.is_empty()
-        && stem
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !crate::paths::is_windows_reserved(stem)
 }
 
@@ -272,14 +282,16 @@ pub(super) fn build_porting_state(
     report: &PortReport,
 ) -> String {
     // Only modules written (or planned in dry-run) by this run are claimed converted.
-    let modules: Vec<String> = converted_mods
-        .iter()
-        .map(|m| format!("src/converted/{m}.rs"))
-        .collect();
-    let preexisting: Vec<String> = preexisting_mods
-        .iter()
-        .map(|m| format!("src/converted/{m}.rs"))
-        .collect();
+    let is_slint = fw.id == "slint";
+    let fmt_mod = |m: &String| {
+        if is_slint {
+            format!("ui/converted/{m}.slint")
+        } else {
+            format!("src/converted/{m}.rs")
+        }
+    };
+    let modules: Vec<String> = converted_mods.iter().map(fmt_mod).collect();
+    let preexisting: Vec<String> = preexisting_mods.iter().map(fmt_mod).collect();
     let mut pending: Vec<String> = scan
         .code_files
         .iter()
