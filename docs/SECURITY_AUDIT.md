@@ -475,7 +475,7 @@ native GUI layout/widget hints in `src/porter/gui_hints.rs`):
    seeded-LCG mutation fuzz coverage (`mutated_gui_hints_never_panics_seeded_lcg`,
    bringing the crate to 10 fuzz suites).
 
-## `v0.3.1` Security Audit & Hardening (PR #1–#2)
+## `v0.3.1` Security Audit & Hardening (PR #1–#3 & `beta02`–`rc01`)
 
 Hardening controls introduced for the unified UI & Tailwind lowering pipeline:
 
@@ -505,3 +505,5 @@ Hardening controls introduced for the unified UI & Tailwind lowering pipeline:
    for v4). Native GUI `LoweringLossCollector` caps emitted per-file comments at
    `12` unique tokens (`+K more`) and manifest samples at `64` unique entries to
    prevent unbounded output amplification.
+4. **Native GUI IR, JSX sentinel stripping, bounded hooks & MCP `32 KiB` cap (`src/gui_ir.rs`, `src/gui_emit.rs`, `src/jsx_convert.rs`, `src/mcp.rs`, `src/verify.rs`):**
+   Bounds Two-Tier GUI IR traversal at `MAX_GUI_IR_DEPTH`, allowlists inline `style=""` properties, strips internal JSX sentinels (`\u{2}`/`\u{3}`) across `parse_bool_attr`, `find_literal_attr`, `extract_sentinel_ident`, and `extract_static_class_tokens` (recording `style:dynamic` / `dynamic_class` lowering losses rather than leaking sentinels into generated Rust), deduplicates cross-namespace `iced` `Message` variants while guarding `Self`, bounds `hook_todo_count` scans in `status`/`verify` to a 16 MiB cumulative read cap, enforces deterministic UTF-8-safe `32 KiB` MCP output truncation (`output_truncated`, `truncated_files_count`), and keeps `verify` artifact-gated for backward compatibility with `v0.3.0` repositories.

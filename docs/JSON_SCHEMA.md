@@ -59,7 +59,7 @@ relative to the source root with `/` separators unless noted.
 | `already_done` | number | Modules converted in a previous run, left untouched. |
 | `retried` | number | Previously skipped files processed again. |
 | `newly_converted` | number | Modules converted (or planned) by this run. |
-| `written_files` | string[] | Files written, or planned in dry-run (relative to output; includes `src/ui_hints.rs` for `egui`/`iced`/`slint` when hints are extracted, `src/routes.rs` for routed web/Axum targets, and `src/commands.rs` for Tauri). |
+| `written_files` | string[] | Files written, or planned in dry-run (relative to output; includes `src/converted/*.rs` for `dioxus`/`leptos`/`yew`/`egui`/`iced`, `src/ui_hints.rs` for `egui`/`iced`/`slint` when hints are extracted, `src/routes.rs` for routed web/Axum targets, and `src/commands.rs` for Tauri). |
 | `skipped_files` | string[] | Files not written because they already exist (no `--force`). |
 | `skipped_with_reason` | object[] | `{path, reason}` for every scanned file not converted/copied; nothing is dropped silently. |
 | `excluded_files` | string[] | Same as scan (also present in `skipped_with_reason` as `excluded_by_config`, `filtered_by_only`). |
