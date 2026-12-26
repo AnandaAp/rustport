@@ -1,4 +1,4 @@
-# rustport Roadmap (`v0.2.x` -> `v0.3.x`)
+# rustport Roadmap (`v0.2.x` -> `v0.4.x`)
 
 Current baseline: **`v0.3.1`** (unified Two-Tier Native GUI lowering for `egui`/`iced`, pure-`std` Tailwind v3/v4 compiler & config hooks, bounded React hooks + `hook_todo_count`, MCP 32 KiB output cap, Leptos 0.7 signal `.get()`/`vec![...]` lowering, two medium-scale real-world examples, full `@egm` Goldfish hardening, and `280` passing tests; zero external dependencies, `std`-only CLI + MCP server).
 
@@ -27,7 +27,8 @@ Feature work in `0.2.x` spans **`0.2.0` through `0.2.3`**, followed by **`0.2.4`
 | **`v0.2.4`** | Stabilization & Edge Cases | Real-world parser/converter bugfixes, regression & fuzz tests, cross-OS verification, `TEST_EVIDENCE.md` refresh |
 | **`v0.2.5`** | Agent Onboarding, Setup & `0.2.x` Freeze | First-run TTY onboarding, project-first `rustport setup` (`--copy`/`--symlink` canonical store, 7 harnesses), full schema/doc/manifest sync, `0.3.0` stability notes |
 | **`v0.3.0`** | Native GUI Hints, Verify & Auto-Update | Native GUI (`egui`/`iced`/`slint`) hints (`src/ui_hints.rs`), `verify` CLI/MCP drift loop, `setup --refresh`, safe interactive `update` |
-| **`v0.3.1`-`v0.3.4`** | Unified UI Lowering, Monorepos & Reports | Unified UI & Tailwind lowering (`egui`/`iced` native GUI modules, web Tailwind v3/v4 wiring, bounded React hooks, MCP 32 KiB cap), Native GUI interactive state/`onClick` lowering + `slint` + monorepo workspaces (`v0.3.2`), custom mapping rules (`v0.3.3`), static HTML reports (`v0.3.4`) |
+| **`v0.3.1`-`v0.3.4`** | Unified UI Lowering, Monorepos & Reports | Unified UI & Tailwind lowering (`egui`/`iced` native GUI modules, web Tailwind v3/v4 wiring, bounded React hooks, MCP 32 KiB cap), native GUI interactive state/`onClick` lowering + `slint` + monorepo workspaces (`v0.3.2`), custom mapping rules (`v0.3.3`), static HTML reports (`v0.3.4`) |
+| **`v0.4.x`** | Rust 2024 Edition & MSRV `1.85+` | Migrate `rustport` and default generated scaffolds from Rust `edition = "2021"` (MSRV `1.70`) to `edition = "2024"` (MSRV `1.85+`), plus scheduled `v0.3.x` deprecation cleanup |
 
 ## `v0.2.x` Detailed Milestones
 
@@ -101,11 +102,18 @@ Focus: zero-npm agent onboarding ergonomics and a clean handoff to `0.3.x`.
   * **Native GUI state & simple `onClick` lowering (`src/gui_ir.rs`, `src/gui_emit.rs`):** Map simple React `useState` / Vue `ref` declarations into typed fields on generated `egui` `*State` and `iced` structs, and lower deterministic literal/toggle `onClick` setters (e.g., `() => setView("dashboard")` -> `self.view = "dashboard".to_string()`, `() => setDarkMode(!darkMode)` -> `self.dark_mode = !self.dark_mode`) directly into runnable Rust updates, while preserving complex business/API/Context handlers (e.g., `handleRollback`) as explicit `// TODO(rustport):` markers.
   * **Cleaner Native GUI widget & asset emission (`src/gui_emit.rs`):** Omit redundant `if response.clicked() { // TODO(rustport): onclick: button clicked }` blocks on `disabled` buttons without custom click handlers, and emit `egui_extras` / `TextureHandle` texture-loader hints for `<img>` elements instead of bare text-only placeholders.
   * **Slint native GUI emitter:** Extend the Two-Tier GUI IR emitter to generate `.slint` / Rust bindings alongside `egui` and `iced`.
-  * **Monorepo & multi-crate workspaces:** Detect `pnpm-workspace`, Turborepo, Nx, and Yarn workspaces and scaffold multi-crate Cargo workspaces (`crates/web`, `crates/api`, `crates/shared`), plus `rustport.toml` v2 workspace config.
+  * **Monorepo & multi-crate workspaces:** Detect `pnpm-workspace`, Turborepo, Nx, and Yarn workspaces and scaffold multi-crate Cargo workspaces (`crates/web`, `crates/api`, `crates/shared`), plus `rustport.toml` v2 workspace config (including optional target `edition = "2021" | "2024"` for generated scaffolds while keeping `2021` as the compatible default).
 * **`v0.3.3` — Custom Mapping Rules:**
   * User-defined component, attribute, and import mappings in `rustport.toml` for internal design systems without forking `rustport`.
 * **`v0.3.4` — Rich Static Migration Reports:**
   * Single-file, zero-JS HTML migration report generated from `PORTING_MANIFEST.json` for team review.
+
+## `v0.4.x` Direction — Rust 2024 Edition & Modernization
+
+* **`v0.4.0` — Rust `edition = "2024"` & MSRV `1.85+` Migration:**
+  * **Crate edition & MSRV bump (`Cargo.toml`):** Migrate `rustport` itself from `edition = "2021"` (MSRV `1.70`) to `edition = "2024"` (MSRV `1.85+`), adopting Rust 2024 ergonomics while preserving zero external dependencies (`std`-only) and zero `unsafe`.
+  * **Default scaffold edition (`src/templates.rs`):** Switch default generated `Cargo.toml` scaffolds for all 8 frameworks to `edition = "2024"` (keeping `edition = "2021"` selectable via `rustport.toml` for older toolchains).
+  * **Deprecation cleanup:** Remove flags or config keys formally deprecated during `v0.3.x` after their full minor-release grace period.
 
 ## Deprecation & Compatibility Policy (`v0.3.x`)
 
