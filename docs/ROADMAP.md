@@ -29,7 +29,7 @@ Feature work in `0.2.x` spans **`0.2.0` through `0.2.3`**, followed by **`0.2.4`
 | **`v0.3.0`** | Native GUI Hints, Verify & Auto-Update | Native GUI (`egui`/`iced`/`slint`) hints (`src/ui_hints.rs`), `verify` CLI/MCP drift loop, `setup --refresh`, safe interactive `update` |
 | **`v0.3.1`** | Unified UI & Tailwind Lowering | Unified Two-Tier Native GUI (`egui`/`iced`), pure-`std` Tailwind v3/v4 compiler & web config hooks, bounded React hooks, MCP 32 KiB cap |
 | **`v0.3.2`** | Setup Detection Hotfix & Hermes Agent | Multi-path Antigravity skill/plugin bundle & read-only native MCP detection across all harnesses (`setup` + `setup --refresh`), plus **Hermes Agent** (`hermes`, `mcp.hermes.yaml`) |
-| **`v0.3.3`-`v0.3.5`** | Interactive GUI, Slint, Monorepos & Reports | Native GUI interactive state/`onClick` lowering + `slint` + monorepo workspaces + `rustport.toml` v2 (`v0.3.3`), custom mapping rules (`v0.3.4`), static HTML reports (`v0.3.5`) |
+| **`v0.3.3`-`v0.3.5`** | Interactive GUI, Slint, Monorepos & Reports | Native GUI interactive state/`onClick` lowering + `slint` + monorepo workspaces + `rustport.toml` v2 + local plugin refresh (`v0.3.3`), custom mapping rules (`v0.3.4`), static HTML reports (`v0.3.5`) |
 | **`v0.4.x`** | Rust 2024 Edition & MSRV `1.85+` | Migrate `rustport` and default generated scaffolds from Rust `edition = "2021"` (MSRV `1.70`) to `edition = "2024"` (MSRV `1.85+`), plus `v0.3.x` deprecation cleanup |
 
 ## `v0.2.x` Detailed Milestones
@@ -109,6 +109,7 @@ Focus: zero-npm agent onboarding ergonomics and a clean handoff to `0.3.x`.
   * **Cleaner Native GUI widget & asset emission (`src/gui_emit.rs`):** Omit redundant `if response.clicked() { // TODO(rustport): onclick: button clicked }` blocks on `disabled` buttons without custom click handlers, and emit `egui_extras` / `TextureHandle` texture-loader comment hints for `<img>` elements instead of bare text-only placeholders.
   * **Slint native GUI emitter:** Extend the Two-Tier GUI IR emitter to generate `.slint` / Rust bindings alongside `egui` and `iced`.
   * **Monorepo & multi-crate workspaces:** Detect `pnpm-workspace`, Turborepo, Nx, and Yarn workspaces and scaffold multi-crate Cargo workspaces (`crates/web`, `crates/api`, `crates/shared`), plus `rustport.toml` v2 workspace config (including optional target `edition = "2021" | "2024"` for generated scaffolds while keeping `2021` as the compatible default).
+  * **External plugin version check & opt-in local bundle refresh (`src/setup.rs`, `src/update.rs`):** Hybrid A+B refresh for harness plugin bundles (`~/.gemini/config/plugins/rustport/plugin.json`): parse `"version"` read-only during `setup --refresh` so outdated bundles report `external_outdated` instead of false `up_to_date`, and add an opt-in `--update-local-plugins` flag (plus an interactive `[y/N]` prompt during `rustport update`) to atomically refresh local unmanaged plugin bundles (hard-blocked if marketplace-managed in `config.json` `installedFrom` or `remote_plugin_sync_state.json`, inside a `.git` checkout, or behind symlinks/reparse points; `mcp_config.json` stays strictly read-only).
 * **`v0.3.4` — Custom Mapping Rules:**
   * User-defined component, attribute, and import mappings in `rustport.toml` for internal design systems without forking `rustport`.
 * **`v0.3.5` — Rich Static Migration Reports:**
