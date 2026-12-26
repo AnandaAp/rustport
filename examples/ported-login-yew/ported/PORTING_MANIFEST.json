@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "source_root": "examples/ported-login-yew/source",
+  "framework": {"id": "yew", "name": "Yew", "category": "Web (WASM)", "targets": ["web-wasm", "ssr"], "description": "Mature pure Rust WASM web framework with React/Elm-inspired component patterns and the html! macro.", "pros": ["Extensive community documentation and real-world examples", "Stable, straightforward component architecture", "Supports automatic HTML/JSX/SFC -> html! conversion in rustport"], "cons": ["Feature cadence is slower than Dioxus and Leptos", "Virtual DOM overhead is heavier than fine-grained signals", "Does not target native desktop directly"], "best_for": "Pure Rust web SPAs prioritizing stability and community references.", "maturity": "Mature", "auto_html_convert": true},
+  "target_crate_version": null,
+  "tailwind_version": "v3",
+  "detected_stacks": ["Astro (Web)", "Vue (Web)"],
+  "html_files": [],
+  "jsx_files": [],
+  "sfc_files": ["src/components/LoginCard.vue", "src/pages/login.astro"],
+  "css_files": ["src/styles/auth.css"],
+  "asset_files": ["public/lock.svg"],
+  "code_files_pending_port": ["src/components/LoginCard.vue", "src/pages/login.astro", "tailwind.config.js"],
+  "excluded_files": [],
+  "lowering_loss_totals": {"cosmetic_breakpoint": 0, "css_effect": 0, "inline_style": 0, "unmapped_token": 0},
+  "lowering_losses": [],
+  "warnings": []
+}

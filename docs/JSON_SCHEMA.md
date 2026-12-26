@@ -209,13 +209,13 @@ Non-destructive standalone MCP config snippet and optional `SKILL.md` installer 
 | `mcp` | boolean | Whether standalone MCP snippets were selected. |
 | `plugin` | boolean | Whether optional `SKILL.md` plugin files were selected. |
 | `install_mode` | string | `"copy"` (default dedicated copy) or `"symlink"` (canonical `.agents/skills/rustport` + relative symlinks). Always present in JSON; applies when `plugin` is `true` (omitted in human output when `plugin` is `false`). |
-| `items` | object[] | `{agent, label, kind, detected, snippet_path, target_hint, action, snippet}` per selected target/component (`kind` is `"mcp"` or `"plugin"`, `action` is `"would_write"`, `"written"`, `"would_symlink"`, `"symlinked"`, `"copied_fallback"`, or `"skip_exists"`). In `"symlink"` mode without `generic`, a synthetic `agent: "canonical"` item is emitted for `.agents/skills/rustport/SKILL.md`; `snippet_path` is the symlink directory path for `"would_symlink"`/`"symlinked"` and the `SKILL.md` file path for copy or `"copied_fallback"`. |
+| `items` | object[] | `{agent, label, kind, detected, snippet_path, target_hint, action, snippet}` per selected target/component (`kind` is `"mcp"` or `"plugin"`, `action` is `"would_write"`, `"written"`, `"would_symlink"`, `"symlinked"`, `"copied_fallback"`, `"skip_exists"`, `"already_configured"` for read-only native MCP detection, or `"already_installed"` for read-only plugin bundle / alternate skill path detection). In `"symlink"` mode without an active target owning `.agents/skills/rustport`, a synthetic `agent: "canonical"` item is emitted for `.agents/skills/rustport/SKILL.md`; `snippet_path` is the symlink directory path for `"would_symlink"`/`"symlinked"` and the `SKILL.md` (or detected native config/plugin) file path otherwise. |
 
-Passing `-l`/`--list` with `--json` returns `{schema_version, tool, command, scope, agents}` where each entry holds `{agent, label, detected, mcp_snippet, skill_dir, target_hint}`.
+Passing `-l`/`--list` with `--json` returns `{schema_version, tool, command, scope, agents}` where each entry holds `{agent, label, detected, plugin_installed, mcp_installed, mcp_snippet, skill_dir, target_hint}` across all 8 harnesses (`claude`, `gemini`, `codex`, `cursor`, `antigravity`, `opencode`, `hermes`, `generic`).
 
 ## `setup --refresh --json`
 
-Scans only already-installed `SKILL.md` files (canonical `.agents/skills/rustport/SKILL.md` and/or per-agent copies) and existing standalone MCP snippets across project/global scopes, updating only outdated files without creating new harness directories.
+Scans already-installed `SKILL.md` files (canonical `.agents/skills/rustport/SKILL.md`, primary and alternate/legacy per-agent skill paths) and existing standalone MCP snippets across project/global scopes, updating only outdated files without creating new harness directories. Also validates managed canonical symlinks (`symlink_ok`) and performs strictly read-only detection of harness-managed plugin bundles (`external_plugin`) and native MCP configs (`native_mcp_ok`) without modifying user files.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -228,8 +228,8 @@ Scans only already-installed `SKILL.md` files (canonical `.agents/skills/rustpor
 | `mcp` | boolean | Whether standalone MCP snippets were included in the refresh scan. |
 | `plugin` | boolean | Whether installed `SKILL.md` plugin files were included in the refresh scan. |
 | `updated_count` | number | Count of outdated files updated (or planned in `--dry-run`). |
-| `up_to_date_count` | number | Count of installed files already matching the binary's embedded templates. |
-| `items` | object[] | `{scope, agent, label, kind, path, action}` per discovered installation (`kind` is `"mcp"` or `"plugin"`, `action` is `"updated"`, `"would_update"`, or `"up_to_date"`). |
+| `up_to_date_count` | number | Count of items already current or satisfied without modification (`up_to_date`, `symlink_ok`, `external_plugin`, or `native_mcp_ok`). |
+| `items` | object[] | `{scope, agent, label, kind, path, action}` per discovered installation across primary/alternate skill directories, standalone snippets, and read-only harness plugin bundles or native MCP configs (`kind` is `"mcp"` or `"plugin"`, `action` is `"updated"`, `"would_update"`, `"up_to_date"`, `"symlink_ok"`, `"external_plugin"`, or `"native_mcp_ok"`). |
 
 ## MCP structuredContent
 

@@ -1,0 +1,8 @@
+{
+  "name": "acme-desktop-auth-electron",
+  "version": "1.0.0",
+  "main": "main/auth-ipc.ts",
+  "dependencies": {
+    "electron": "33.2.0"
+  }
+}

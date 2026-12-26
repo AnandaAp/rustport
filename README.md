@@ -80,7 +80,50 @@ pub fn TaskCard() -> Element {
 }
 ```
 
-> **Explore all 8 framework examples (with before/after previews):** see [examples/README.md](./examples/README.md) (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum 0.8`).
+#### Visual before / after previews (Login Portal suite — all 8 frameworks)
+
+| Web UI: React 19 + Next.js -> Dioxus (`dioxus`) | Web UI: SvelteKit Runes -> Leptos (`leptos`) |
+|---|---|
+| ![Login Portal React to Dioxus preview](./examples/ported-login-dioxus/preview.png) | ![Login Portal SvelteKit to Leptos preview](./examples/ported-login-leptos/preview.png) |
+
+| Native GUI: HTML + Tailwind v4 -> egui (`egui`) | Backend API: Express + FastAPI + Go -> Axum (`axum`) |
+|---|---|
+| ![Login Console HTML to egui preview](./examples/ported-login-egui/preview.png) | ![Auth API Express FastAPI Go to Axum preview](./examples/ported-login-axum/preview.png) |
+
+<details>
+<summary>More Login Portal & starter before / after previews (Yew, iced, Slint, Tauri v2 + starter apps)</summary>
+
+| Web UI: Vue 3 SFC + Astro -> Yew (`yew`) | Native GUI: React TSX -> iced (`iced`) |
+|---|---|
+| ![Login Portal Vue Astro to Yew preview](./examples/ported-login-yew/preview.png) | ![Vault Login React TSX to iced preview](./examples/ported-login-iced/preview.png) |
+
+| Native GUI: Qt QML + HTML -> Slint (`slint`) | Desktop IPC: Electron -> Tauri v2 (`tauri`) |
+|---|---|
+| ![Kiosk Login Qt QML to Slint preview](./examples/ported-login-slint/preview.png) | ![Desktop Auth Electron to Tauri v2 preview](./examples/ported-login-tauri/preview.png) |
+
+| Starter: React -> Dioxus (`dioxus`) | Starter: SvelteKit -> Leptos (`leptos`) |
+|---|---|
+| ![React to Dioxus starter preview](./examples/ported-react-app/preview.png) | ![SvelteKit Tailwind to Leptos starter preview](./examples/ported-sveltekit-tailwind-app/preview.png) |
+
+| Starter: Electron -> Tauri v2 (`tauri`) | Starter: Express -> Axum 0.8 (`axum`) |
+|---|---|
+| ![Electron to Tauri v2 starter preview](./examples/ported-tauri-ipc-app/preview.svg) | ![Express to Axum 0.8 starter preview](./examples/ported-axum-api-app/preview.svg) |
+
+</details>
+
+#### Porting Benchmarks (18 Examples · 22 Runs · 100% `verify` PASS)
+
+![rustport Porting Pipeline Benchmarks](./docs/benchmarks-chart.png)
+
+Release binary (`cargo build --release --locked`, median of 5 timed runs after 1 warmup): `port` completes in **1.15 ms – 4.94 ms**, and the full 3-invocation `scan -> port -> verify` pipeline completes in **2.91 ms – 7.22 ms** across all 18 examples (22 target runs, **22 / 22 `verify` PASS**).
+
+| Example Tier | Target Coverage | `port` Median Range | Full `scan -> port -> verify` | Verify Pass Rate |
+| --- | --- | ---: | ---: | --- |
+| **Login Portal Suite** (8 examples) | All 8 frameworks (`dioxus`, `leptos`, `yew`, `egui`, `iced`, `slint`, `tauri`, `axum`) | 1.24 – 2.81 ms | 3.04 – 4.85 ms | 8 / 8 (100%) |
+| **Starter Examples** (8 examples) | All 8 frameworks | 1.15 – 1.94 ms | 2.91 – 3.98 ms | 8 / 8 (100%) |
+| **Medium-Scale Apps** (2 apps, 6 runs) | `dioxus`, `egui`, `iced`, `leptos`, `axum`, `tauri` | 1.41 – 4.94 ms | 3.36 – 7.22 ms | 6 / 6 (100%) |
+
+> **Explore all 18 examples & full 22-run benchmark tables:** see [examples/README.md](./examples/README.md) and [docs/BENCHMARKS.md](./docs/BENCHMARKS.md).
 
 ---
 
@@ -160,10 +203,10 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 - **Android:** `aarch64` (`.tar.gz`)
 
 ```bash
-# Example (Linux x86_64, latest stable release v0.3.1)
-curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.3.1/rustport-v0.3.1-linux-x86_64.tar.gz \
+# Example (Linux x86_64, latest stable release v0.3.2)
+curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.3.2/rustport-v0.3.2-linux-x86_64.tar.gz \
   | tar -xz
-sudo mv rustport-v0.3.1-linux-x86_64/rustport /usr/local/bin/
+sudo mv rustport-v0.3.2-linux-x86_64/rustport /usr/local/bin/
 rustport --help
 ```
 
@@ -285,12 +328,13 @@ rustport setup --refresh   # update only already-installed SKILL.md & MCP snippe
 rustport setup --list      # show supported harnesses & detected status (default: project scope; add -g for global)
 rustport setup -a claude -a cursor --mcp --dry-run
 rustport setup -a antigravity --plugin -g --yes
+rustport setup -a hermes -g --yes
 rustport setup -a claude -a cursor --plugin --symlink --dry-run
 rustport setup --all --yes --json
 rustport completions bash  # also: zsh, fish, powershell
 ```
 
-Because `cargo install` does not execute interactive post-install hooks, running bare `rustport` (no subcommand) on the first interactive TTY launches the `rustport setup` wizard directly (default **project-level** scope, global via `-g` / `--global`; optional & independent `--mcp` / `--plugin` and `--skip-mcp` / `--skip-plugin`, plus `--copy` (default dedicated copy) or `--symlink` (canonical `.agents/skills/rustport` store with relative symlinks and Windows fallback); non-destructive — never edits existing user agent configs). Running a human subcommand on the first interactive TTY prompts once (`[y/N]`) on `stderr`, persisted via `onboarding_seen` in the global config dir. Non-TTY streams, `mcp`, `--json`, `--no-prompt`, `CI=true`, and `RUSTPORT_NO_ONBOARD=1` suppress auto-launch and prompts automatically.
+Because `cargo install` does not execute interactive post-install hooks, running bare `rustport` (no subcommand) on the first interactive TTY launches the `rustport setup` wizard directly (default **project-level** scope, global via `-g` / `--global`; optional & independent `--mcp` / `--plugin` and `--skip-mcp` / `--skip-plugin`, plus `--copy` (default dedicated copy) or `--symlink` (canonical `.agents/skills/rustport` store with relative symlinks and Windows fallback); non-destructive — supports **8 harnesses** including **Hermes Agent**, and performs strictly read-only detection of existing harness plugin bundles and native MCP configs without ever editing user agent configs). Running a human subcommand on the first interactive TTY prompts once (`[y/N]`) on `stderr`, persisted via `onboarding_seen` in the global config dir. Non-TTY streams, `mcp`, `--json`, `--no-prompt`, `CI=true`, and `RUSTPORT_NO_ONBOARD=1` suppress auto-launch and prompts automatically.
 
 ### 6. MCP server mode (for coding agents)
 
@@ -342,7 +386,7 @@ Client configuration example (Claude Code / Muse / other MCP clients):
 
 ## Testing & Evidence
 
-`cargo test --locked` runs **280 tests** (**220** library unit tests, **1** binary unit test, and **59** integration & E2E tests across [tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), [tests/fixture_corpus.rs](./tests/fixture_corpus.rs), and [tests/real_world_cases.rs](./tests/real_world_cases.rs)) covering the 12 scaffold matrix fixtures, an **8-project** real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site, Express -> Axum 0.8, and Electron -> Tauri v2), **10** seeded-LCG mutation fuzz suites (HTML, JSX, SFC, backend routes, Tauri IPC, native GUI hints, glob/exclude ReDoS, `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization), semantic JSX/SFC conversion, Two-Tier native GUI lowering (`egui`/`iced`), pure-`std` Tailwind v3/v4 compiler, bounded React hooks (`hook_todo_count`), MCP 32 KiB output cap, native GUI layout & widget hints (`slint`), two medium-scale real-world examples, `rustport verify` CLI & MCP drift/placeholder checks, stable JSON `schema_version: 1` key-set snapshots (including `verify --json`, `setup --json`, `setup --list --json`, and `setup --refresh --json`), `rustport setup` (`--refresh`, `--copy` vs `--symlink` canonical `.agents/skills/rustport` store, Windows `1314` copy fallback, NTFS reparse-point & symlink guards, interactive onboarding & `CI`/`RUSTPORT_NO_ONBOARD` env guards), `rustport update` interactive live check / safe auto-upgrade & terminal escape sanitization, `rustport status`, selective `--only`/`--file`, MCP server tools & prompts, CSS/Tailwind/asset pipelines, `--files-only`, `--resume`, `doctor`, and `completions`.
+`cargo test --locked` runs **301 tests** (**239** library unit tests, **1** binary unit test, and **61** integration & E2E tests across [tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), [tests/fixture_corpus.rs](./tests/fixture_corpus.rs), and [tests/real_world_cases.rs](./tests/real_world_cases.rs)) covering the 12 scaffold matrix fixtures, an **8-project** real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site, Express -> Axum 0.8, and Electron -> Tauri v2), **10** seeded-LCG mutation fuzz suites (HTML, JSX, SFC, backend routes, Tauri IPC, native GUI hints, glob/exclude ReDoS, `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization), semantic JSX/SFC conversion, Two-Tier native GUI lowering (`egui`/`iced`), pure-`std` Tailwind v3/v4 compiler, bounded React hooks (`hook_todo_count`), MCP 32 KiB output cap, native GUI layout & widget hints (`slint`), two medium-scale real-world examples, `rustport verify` CLI & MCP drift/placeholder checks, stable JSON `schema_version: 1` key-set snapshots (including `verify --json`, `setup --json`, `setup --list --json`, and `setup --refresh --json`), `rustport setup` (`--refresh`, `--copy` vs `--symlink` canonical `.agents/skills/rustport` store, Windows `1314` copy fallback, NTFS reparse-point & symlink guards, interactive onboarding & `CI`/`RUSTPORT_NO_ONBOARD` env guards), `rustport update` interactive live check / safe auto-upgrade & terminal escape sanitization, `rustport status`, selective `--only`/`--file`, MCP server tools & prompts, CSS/Tailwind/asset pipelines, `--files-only`, `--resume`, `doctor`, and `completions`.
 
 | Stack / Language | Recommended Target | Scaffold Test |
 |---|---|---|
@@ -377,8 +421,8 @@ cargo test --test porting_matrix    # language/stack matrix only
 - [skills/rustport/SKILL.md](./skills/rustport/SKILL.md) → Reusable agent skill for porting projects with the `rustport` CLI.
 - [CHANGELOG.md](./CHANGELOG.md) → Release history (Keep a Changelog format).
 - [SECURITY.md](./SECURITY.md) → Vulnerability reporting policy.
-- [docs/SECURITY_AUDIT.md](./docs/SECURITY_AUDIT.md) → `v0.1.2`-`v0.3.1` security audit scope, findings, hardening, and residual risks.
-- [docs/ROADMAP.md](./docs/ROADMAP.md) → `v0.2.x` -> `v0.3.x` milestone plan and standing invariants.
+- [docs/SECURITY_AUDIT.md](./docs/SECURITY_AUDIT.md) → `v0.1.2`-`v0.3.2` security audit scope, findings, hardening, and residual risks.
+- [docs/ROADMAP.md](./docs/ROADMAP.md) → `v0.2.x` -> `v0.4.x` milestone plan and standing invariants.
 - [examples/README.md](./examples/README.md) → Committed `source/` + `ported/` examples and previews for all 8 target frameworks (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum 0.8`).
 - [examples/ported-react-app](./examples/ported-react-app/README.md) → Hand-written React source plus committed generated Dioxus scaffold.
 - [examples/ported-sveltekit-tailwind-app](./examples/ported-sveltekit-tailwind-app/README.md) → Hand-written SvelteKit (Svelte 5 runes + Tailwind v4 + file-based routing) source plus committed generated Leptos scaffold.
@@ -395,6 +439,7 @@ This repository ships thin manifests/pointers that all route to [AGENTS.md](./AG
 | **Muse** | `.muse-plugin/plugin.json`, [MUSE.md](./MUSE.md) |
 | **Codex** | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` |
 | **OpenCode** | `opencode.json` |
+| **Hermes Agent** | `rustport setup -a hermes -g` (`~/.hermes/skills/rustport`, `mcp.hermes.yaml`, read-only `~/.hermes/config.yaml` detection) |
 | **Grok** | `.grok-plugin/marketplace.json` |
 | **Kimi** | `.kimi-plugin/plugin.json` |
 | **Cursor / Windsurf / Copilot** | `.cursor/rules/rustport.mdc`, [.windsurf/rules/rustport.md](./.windsurf/rules/rustport.md), [.github/copilot-instructions.md](./.github/copilot-instructions.md) |

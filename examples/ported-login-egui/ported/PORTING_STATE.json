@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "framework": "egui",
+  "truncated": false,
+  "converted_modules": ["src/converted/index.rs", "src/converted/mfa_dialog.rs"],
+  "preexisting_modules": [],
+  "module_sources": [{"module": "src/converted/index.rs", "source": "index.html"}, {"module": "src/converted/mfa_dialog.rs", "source": "src/mfa-dialog.html"}],
+  "styles": [],
+  "assets": [],
+  "warnings": [],
+  "pending": [{"path": "package.json", "status": "unclassified"}, {"path": "src/auth.css", "status": "skipped", "reason": "copy_assets_not_requested"}]
+}

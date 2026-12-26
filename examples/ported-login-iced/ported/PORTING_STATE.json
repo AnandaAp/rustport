@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "framework": "iced",
+  "truncated": false,
+  "converted_modules": ["src/converted/session_banner.rs", "src/converted/vault_login.rs"],
+  "preexisting_modules": [],
+  "module_sources": [{"module": "src/converted/session_banner.rs", "source": "src/SessionBanner.tsx"}, {"module": "src/converted/vault_login.rs", "source": "src/VaultLogin.tsx"}],
+  "styles": [],
+  "assets": [],
+  "warnings": [],
+  "pending": [{"path": "src/SessionBanner.tsx", "status": "pending"}, {"path": "src/VaultLogin.tsx", "status": "pending"}, {"path": "package.json", "status": "unclassified"}, {"path": "src/vault.css", "status": "skipped", "reason": "copy_assets_not_requested"}]
+}

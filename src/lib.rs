@@ -90,10 +90,14 @@
 //!   `scan`, `port`, `status`, `update`, `setup`, and `doctor`.
 //! - **First-run onboarding (`setup`)**: bare `rustport` auto-launches the
 //!   interactive setup wizard on first TTY run, and human subcommands prompt
-//!   once (`[y/N]` on `stderr`); defaults to **project-level** scope (global
-//!   via `-g`/`--global`) with optional `--mcp` snippets and `--plugin`
-//!   (`SKILL.md`) files in `--copy` (default) or `--symlink` canonical-store mode (never modifies existing user agent configs); suppressed
-//!   on non-TTY, `mcp`, `--json`, `--no-prompt`, `CI=true`, or
+//!   once (`[y/N]` on `stderr`); supports **8 harnesses** (`claude`, `gemini`,
+//!   `codex`, `cursor`, `antigravity`, `opencode`, `hermes`, `generic`),
+//!   defaults to **project-level** scope (global via `-g`/`--global`) with
+//!   optional `--mcp` snippets and `--plugin` (`SKILL.md`) files in `--copy`
+//!   (default) or `--symlink` canonical-store mode, and performs strictly
+//!   read-only detection of existing harness-managed plugin bundles and native
+//!   MCP configs (never modifies existing user agent configs); suppressed on
+//!   non-TTY, `mcp`, `--json`, `--no-prompt`, `CI=true`, or
 //!   `RUSTPORT_NO_ONBOARD=1`.
 //!
 //! ## Supported Target Frameworks
@@ -103,9 +107,9 @@
 //! | `dioxus` | **Dioxus** | Cross-platform | Web WASM, Desktop, Mobile, SSR | Yes (`rsx!`) |
 //! | `leptos` | **Leptos** | Web Fullstack | Web WASM, SSR, Hydration | Yes (`view!`) |
 //! | `yew` | **Yew** | Web SPA | Web WASM, SSR | Yes (`html!`) |
-//! | `egui` | **egui (eframe)** | Immediate Mode GUI | Desktop, Web WASM | Manual |
-//! | `iced` | **iced** | Elm-like GUI | Desktop, Web WASM | Manual |
-//! | `slint` | **Slint** | Declarative GUI | Desktop, Embedded, Web WASM | Manual |
+//! | `egui` | **egui (eframe 0.31)** | Immediate Mode GUI | Desktop, Web WASM | Yes (Two-Tier GUI IR + Tailwind) |
+//! | `iced` | **iced (0.13)** | Elm-like GUI | Desktop, Web WASM | Yes (Two-Tier GUI IR + Tailwind) |
+//! | `slint` | **Slint** | Declarative GUI | Desktop, Embedded, Web WASM | Manual (`src/ui_hints.rs`) |
 //! | `tauri` | **Tauri v2** | Hybrid Desktop | Desktop, Mobile (Rust + Web UI) | Keeps Web UI |
 //! | `axum` | **Axum** | Backend / API | Server, API, SSR | Keeps Web UI |
 //!

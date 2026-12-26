@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "framework": "yew",
+  "truncated": false,
+  "converted_modules": ["src/converted/login_card.rs", "src/converted/login.rs"],
+  "preexisting_modules": [],
+  "module_sources": [{"module": "src/converted/login_card.rs", "source": "src/components/LoginCard.vue"}, {"module": "src/converted/login.rs", "source": "src/pages/login.astro"}],
+  "styles": [{"source": "src/styles/auth.css", "copied_to": "assets/src/styles/auth.css", "used_by": []}],
+  "assets": [{"source": "public/lock.svg", "copied_to": "assets/public/lock.svg", "referenced_by": ["src/converted/login_card.rs"]}, {"source": "src/styles/auth.css", "copied_to": "assets/src/styles/auth.css", "referenced_by": []}],
+  "warnings": [],
+  "pending": [{"path": "src/components/LoginCard.vue", "status": "pending"}, {"path": "src/pages/login.astro", "status": "pending"}, {"path": "tailwind.config.js", "status": "pending"}, {"path": "package.json", "status": "unclassified"}]
+}

@@ -53,6 +53,14 @@ pub const CODEX_SNIPPET_TOML: &str = concat!(
     "args = [\"mcp\"]\n"
 );
 
+pub const HERMES_SNIPPET_YAML: &str = concat!(
+    "mcp_servers:\n",
+    "  rustport:\n",
+    "    command: rustport\n",
+    "    args: [\"mcp\"]\n",
+    "    enabled: true\n"
+);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupScope {
     Project,
@@ -113,6 +121,7 @@ pub enum AgentTarget {
     Cursor,
     Antigravity,
     OpenCode,
+    Hermes,
     Generic,
 }
 
@@ -124,6 +133,7 @@ impl AgentTarget {
         AgentTarget::Cursor,
         AgentTarget::Antigravity,
         AgentTarget::OpenCode,
+        AgentTarget::Hermes,
         AgentTarget::Generic,
     ];
 
@@ -135,6 +145,7 @@ impl AgentTarget {
             AgentTarget::Cursor => "cursor",
             AgentTarget::Antigravity => "antigravity",
             AgentTarget::OpenCode => "opencode",
+            AgentTarget::Hermes => "hermes",
             AgentTarget::Generic => "generic",
         }
     }
@@ -147,6 +158,7 @@ impl AgentTarget {
             AgentTarget::Cursor => "Cursor",
             AgentTarget::Antigravity => "Antigravity",
             AgentTarget::OpenCode => "OpenCode",
+            AgentTarget::Hermes => "Hermes Agent",
             AgentTarget::Generic => "Generic MCP client",
         }
     }
@@ -159,6 +171,7 @@ impl AgentTarget {
             AgentTarget::Cursor => "mcp.cursor.json",
             AgentTarget::Antigravity => "mcp.antigravity.json",
             AgentTarget::OpenCode => "mcp.opencode.json",
+            AgentTarget::Hermes => "mcp.hermes.yaml",
             AgentTarget::Generic => "mcp.json",
         }
     }
@@ -169,8 +182,11 @@ impl AgentTarget {
             AgentTarget::Gemini => "~/.gemini/settings.json (or gemini-extension.json)",
             AgentTarget::Codex => "~/.codex/config.toml (or project .codex/config.toml)",
             AgentTarget::Cursor => "~/.cursor/mcp.json (or project .cursor/mcp.json)",
-            AgentTarget::Antigravity => "~/.gemini/antigravity/mcp_config.json (or project .agent/mcp.json)",
+            AgentTarget::Antigravity => {
+                "~/.gemini/config/mcp_config.json (or ~/.gemini/antigravity/mcp_config.json, project .agents/mcp_config.json)"
+            }
             AgentTarget::OpenCode => "~/.config/opencode/opencode.json (or project .opencode/opencode.json)",
+            AgentTarget::Hermes => "~/.hermes/config.yaml (or project .hermes/config.yaml)",
             AgentTarget::Generic => "Your MCP client configuration file",
         }
     }
@@ -181,11 +197,79 @@ impl AgentTarget {
             (AgentTarget::Gemini, _) => ".gemini/skills/rustport",
             (AgentTarget::Codex, _) => ".codex/skills/rustport",
             (AgentTarget::Cursor, _) => ".cursor/skills/rustport",
-            (AgentTarget::Antigravity, SetupScope::Project) => ".agent/skills/rustport",
-            (AgentTarget::Antigravity, SetupScope::Global) => ".gemini/antigravity/global_skills/rustport",
+            (AgentTarget::Antigravity, SetupScope::Project) => ".agents/skills/rustport",
+            (AgentTarget::Antigravity, SetupScope::Global) => ".gemini/config/skills/rustport",
             (AgentTarget::OpenCode, SetupScope::Project) => ".opencode/skills/rustport",
             (AgentTarget::OpenCode, SetupScope::Global) => ".config/opencode/skills/rustport",
+            (AgentTarget::Hermes, _) => ".hermes/skills/rustport",
             (AgentTarget::Generic, _) => ".agents/skills/rustport",
+        }
+    }
+
+    /// Alternate or legacy per-harness skill directories scanned during
+    /// `--refresh` and existing-installation detection.
+    pub fn extra_skill_rel_dirs(self, scope: SetupScope) -> &'static [&'static str] {
+        match (self, scope) {
+            (AgentTarget::Antigravity, SetupScope::Project) => &[".agent/skills/rustport"],
+            (AgentTarget::Antigravity, SetupScope::Global) => &[
+                ".gemini/antigravity/skills/rustport",
+                ".gemini/antigravity/global_skills/rustport",
+                ".gemini/antigravity-cli/skills/rustport",
+            ],
+            _ => &[],
+        }
+    }
+
+    /// Read-only harness-managed plugin bundle markers checked to detect
+    /// externally installed `rustport` plugins without modifying them.
+    pub fn plugin_bundle_markers(self, scope: SetupScope) -> &'static [&'static str] {
+        match (self, scope) {
+            (AgentTarget::Antigravity, SetupScope::Global) => &[
+                ".gemini/config/plugins/rustport/plugin.json",
+                ".gemini/config/plugins/rustport/skills/rustport/SKILL.md",
+            ],
+            (AgentTarget::Antigravity, SetupScope::Project) => {
+                &[".agents/plugins/rustport/plugin.json"]
+            }
+            (AgentTarget::Claude, SetupScope::Global) => {
+                &[".claude/plugins/installed_plugins.json", ".claude/plugins/rustport/plugin.json"]
+            }
+            (AgentTarget::Claude, SetupScope::Project) => &[".claude/plugins/rustport/plugin.json"],
+            (AgentTarget::Codex, SetupScope::Global) => &[".codex/plugins/rustport/plugin.json"],
+            (AgentTarget::OpenCode, SetupScope::Global) => {
+                &[".config/opencode/plugins/rustport/plugin.json"]
+            }
+            (AgentTarget::Hermes, _) => &[".hermes/plugins/rustport/plugin.json"],
+            _ => &[],
+        }
+    }
+
+    /// Read-only native MCP configuration files checked to detect whether
+    /// `rustport` is already configured directly in the harness settings.
+    pub fn native_mcp_config_rel_paths(self, scope: SetupScope) -> &'static [&'static str] {
+        match (self, scope) {
+            (AgentTarget::Claude, SetupScope::Global) => &[".claude/settings.json", ".claude.json"],
+            (AgentTarget::Claude, SetupScope::Project) => &[".mcp.json", ".claude/settings.json"],
+            (AgentTarget::Gemini, SetupScope::Global) => &[".gemini/settings.json"],
+            (AgentTarget::Gemini, SetupScope::Project) => {
+                &[".gemini/settings.json", "gemini-extension.json"]
+            }
+            (AgentTarget::Codex, _) => &[".codex/config.toml"],
+            (AgentTarget::Cursor, _) => &[".cursor/mcp.json"],
+            (AgentTarget::Antigravity, SetupScope::Global) => &[
+                ".gemini/config/mcp_config.json",
+                ".gemini/antigravity/mcp_config.json",
+                ".gemini/config/plugins/rustport/mcp_config.json",
+            ],
+            (AgentTarget::Antigravity, SetupScope::Project) => {
+                &[".agents/mcp_config.json", ".agent/mcp.json"]
+            }
+            (AgentTarget::OpenCode, SetupScope::Global) => &[".config/opencode/opencode.json"],
+            (AgentTarget::OpenCode, SetupScope::Project) => {
+                &[".opencode/opencode.json", "opencode.json"]
+            }
+            (AgentTarget::Hermes, _) => &[".hermes/config.yaml"],
+            (AgentTarget::Generic, _) => &[],
         }
     }
 
@@ -195,10 +279,15 @@ impl AgentTarget {
             (AgentTarget::Gemini, _) => &[".gemini", "gemini-extension.json"],
             (AgentTarget::Codex, _) => &[".codex"],
             (AgentTarget::Cursor, _) => &[".cursor"],
-            (AgentTarget::Antigravity, SetupScope::Project) => &[".agent"],
-            (AgentTarget::Antigravity, SetupScope::Global) => &[".gemini/antigravity"],
+            (AgentTarget::Antigravity, SetupScope::Project) => &[".agents", ".agent"],
+            (AgentTarget::Antigravity, SetupScope::Global) => &[
+                ".gemini/config",
+                ".gemini/antigravity",
+                ".gemini/antigravity-cli",
+            ],
             (AgentTarget::OpenCode, SetupScope::Project) => &[".opencode"],
             (AgentTarget::OpenCode, SetupScope::Global) => &[".config/opencode"],
+            (AgentTarget::Hermes, _) => &[".hermes"],
             (AgentTarget::Generic, _) => &[".agents"],
         }
     }
@@ -206,6 +295,7 @@ impl AgentTarget {
     pub fn snippet(self) -> &'static str {
         match self {
             AgentTarget::Codex => CODEX_SNIPPET_TOML,
+            AgentTarget::Hermes => HERMES_SNIPPET_YAML,
             AgentTarget::Claude
             | AgentTarget::Gemini
             | AgentTarget::Cursor
@@ -237,10 +327,11 @@ impl AgentTarget {
                 "cursor" => push_unique(&mut out, AgentTarget::Cursor),
                 "antigravity" => push_unique(&mut out, AgentTarget::Antigravity),
                 "opencode" => push_unique(&mut out, AgentTarget::OpenCode),
+                "hermes" | "hermes-agent" => push_unique(&mut out, AgentTarget::Hermes),
                 "generic" => push_unique(&mut out, AgentTarget::Generic),
                 _ => {
                     return Err(SafetyError::new(format!(
-                        "unknown --agent value '{}' (expected claude, gemini, codex, cursor, antigravity, opencode, generic, or all)",
+                        "unknown --agent value '{}' (expected claude, gemini, codex, cursor, antigravity, opencode, hermes, generic, or all)",
                         sanitize_terminal_echo(trimmed)
                     )));
                 }
@@ -248,7 +339,7 @@ impl AgentTarget {
         }
         if out.is_empty() {
             return Err(SafetyError::new(
-                "missing --agent value (expected claude, gemini, codex, cursor, antigravity, opencode, generic, or all)",
+                "missing --agent value (expected claude, gemini, codex, cursor, antigravity, opencode, hermes, generic, or all)",
             ));
         }
         Ok(out)
@@ -465,9 +556,12 @@ pub fn detect_installed_agents(scope: SetupScope, base_dir: &Path) -> Vec<AgentT
     for target in AgentTarget::ALL {
         let detected = target.detect_markers(scope).iter().any(|marker| {
             let candidate = base_dir.join(marker);
-            let expects_file = marker.ends_with(".json");
+            let expects_file = marker.ends_with(".json")
+                || marker.ends_with(".toml")
+                || marker.ends_with(".yaml")
+                || marker.ends_with(".yml");
             match fs::symlink_metadata(&candidate) {
-                Ok(meta) if !meta.file_type().is_symlink() => {
+                Ok(meta) if !meta.file_type().is_symlink() && !is_windows_reparse_point(&meta) => {
                     if expects_file {
                         meta.is_file()
                     } else {
@@ -484,9 +578,586 @@ pub fn detect_installed_agents(scope: SetupScope, base_dir: &Path) -> Vec<AgentT
     found
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ExistingInstallStatus {
+    pub plugin_installed: bool,
+    pub mcp_installed: bool,
+}
+
+fn is_rustport_command_value(raw: &str) -> bool {
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\'').trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let basename = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed);
+    basename.eq_ignore_ascii_case("rustport") || basename.eq_ignore_ascii_case("rustport.exe")
+}
+
+fn strip_unquoted_hash_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '"' if !in_single => in_double = !in_double,
+            '\'' if !in_double => in_single = !in_single,
+            '#' if !in_single && !in_double => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn json_object_is_disabled(entries: &[(String, json::Value)]) -> bool {
+    entries.iter().any(|(k, v)| {
+        (k.eq_ignore_ascii_case("disabled") && v.as_bool() == Some(true))
+            || (k.eq_ignore_ascii_case("enabled") && v.as_bool() == Some(false))
+    })
+}
+
+fn strip_jsonc_comments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            let ch = text[i..].chars().next().unwrap();
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+        if b == b'"' {
+            in_string = true;
+            out.push('"');
+            i += 1;
+        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            out.push(' ');
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+        } else {
+            let ch = text[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn json_value_mentions_rustport(val: &json::Value, depth: usize) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    match val {
+        json::Value::Object(entries) => {
+            let self_disabled = json_object_is_disabled(entries);
+            for (k, v) in entries {
+                let kl = k.to_ascii_lowercase();
+                if matches!(
+                    kl.as_str(),
+                    "disabledmcpservers" | "disabled_mcp_servers" | "denylist" | "blocked"
+                ) {
+                    continue;
+                }
+                if kl == "rustport" || kl.starts_with("rustport@") {
+                    match v {
+                        json::Value::Bool(false) | json::Value::Null => continue,
+                        json::Value::Object(inner) if json_object_is_disabled(inner) => continue,
+                        _ => return true,
+                    }
+                }
+                if !self_disabled && kl == "name" {
+                    if let Some(s) = v.as_str() {
+                        let sl = s.to_ascii_lowercase();
+                        if sl == "rustport" || sl.starts_with("rustport@") {
+                            return true;
+                        }
+                    }
+                }
+                if !self_disabled && kl == "command" {
+                    if let Some(s) = v.as_str() {
+                        if is_rustport_command_value(s) {
+                            return true;
+                        }
+                    }
+                }
+                if json_value_mentions_rustport(v, depth + 1) {
+                    return true;
+                }
+            }
+            false
+        }
+        json::Value::Array(items) => items
+            .iter()
+            .any(|item| json_value_mentions_rustport(item, depth + 1)),
+        _ => false,
+    }
+}
+
+fn toml_mentions_rustport(text: &str) -> bool {
+    let mut section_is_rustport = false;
+    let mut section_has_cmd = false;
+    let mut section_disabled = false;
+    let mut active_match = false;
+
+    let flush = |is_rp: bool, has_cmd: bool, disabled: bool, acc: &mut bool| {
+        if (is_rp || has_cmd) && !disabled {
+            *acc = true;
+        }
+    };
+
+    for raw_line in text.lines() {
+        let line = strip_unquoted_hash_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            flush(
+                section_is_rustport,
+                section_has_cmd,
+                section_disabled,
+                &mut active_match,
+            );
+            let header = line.trim_matches(['[', ']']).trim();
+            let normalized: String = header
+                .chars()
+                .filter(|c| !c.is_whitespace() && *c != '"' && *c != '\'')
+                .collect::<String>()
+                .to_ascii_lowercase();
+            section_is_rustport = normalized == "mcp_servers.rustport"
+                || normalized.ends_with(".mcp_servers.rustport");
+            section_has_cmd = false;
+            section_disabled = false;
+            continue;
+        }
+        if let Some((k_raw, v_raw)) = line.split_once('=') {
+            let k = k_raw.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
+            let v = v_raw.trim();
+            if (k == "enabled" && v.eq_ignore_ascii_case("false"))
+                || (k == "disabled" && v.eq_ignore_ascii_case("true"))
+            {
+                section_disabled = true;
+            } else if k == "command" && is_rustport_command_value(v) {
+                section_has_cmd = true;
+            }
+        }
+    }
+
+    flush(
+        section_is_rustport,
+        section_has_cmd,
+        section_disabled,
+        &mut active_match,
+    );
+    active_match
+}
+
+fn yaml_mentions_rustport(text: &str) -> bool {
+    let mut ignored_indent: Option<usize> = None;
+    let mut block_indent: Option<usize> = None;
+    let mut block_is_container = false;
+    let mut block_is_rustport = false;
+    let mut block_has_cmd = false;
+    let mut block_disabled = false;
+    let mut active_match = false;
+
+    let flush = |is_rp: bool, has_cmd: bool, disabled: bool, acc: &mut bool| {
+        if (is_rp || has_cmd) && !disabled {
+            *acc = true;
+        }
+    };
+
+    for raw_line in text.lines() {
+        let stripped = strip_unquoted_hash_comment(raw_line);
+        let trimmed = stripped.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = raw_line.len() - raw_line.trim_start_matches([' ', '\t']).len();
+        if let Some(ig) = ignored_indent {
+            if indent > ig {
+                continue;
+            }
+            ignored_indent = None;
+        }
+        if let Some(base) = block_indent {
+            if indent <= base {
+                flush(
+                    block_is_rustport,
+                    block_has_cmd,
+                    block_disabled,
+                    &mut active_match,
+                );
+                block_indent = None;
+                block_is_container = false;
+                block_is_rustport = false;
+                block_has_cmd = false;
+                block_disabled = false;
+            }
+        }
+        let is_seq_item = trimmed == "-" || trimmed.starts_with("- ");
+        if is_seq_item && (block_indent.is_none() || block_is_container) {
+            flush(
+                block_is_rustport,
+                block_has_cmd,
+                block_disabled,
+                &mut active_match,
+            );
+            block_indent = Some(indent);
+            block_is_container = false;
+            block_is_rustport = false;
+            block_has_cmd = false;
+            block_disabled = false;
+            if trimmed == "-" {
+                continue;
+            }
+        }
+        let clean_entry = trimmed.strip_prefix("- ").unwrap_or(trimmed).trim();
+        if let Some((k_raw, v_raw)) = clean_entry.split_once(':') {
+            let k = k_raw.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
+            let v = v_raw.trim();
+            if matches!(
+                k.as_str(),
+                "disabledmcpservers" | "disabled_mcp_servers" | "denylist" | "blocked"
+            ) {
+                flush(
+                    block_is_rustport,
+                    block_has_cmd,
+                    block_disabled,
+                    &mut active_match,
+                );
+                block_indent = None;
+                block_is_container = false;
+                block_is_rustport = false;
+                block_has_cmd = false;
+                block_disabled = false;
+                ignored_indent = Some(indent);
+                continue;
+            }
+            if k == "rustport" {
+                flush(
+                    block_is_rustport,
+                    block_has_cmd,
+                    block_disabled,
+                    &mut active_match,
+                );
+                if v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("null") || v == "~" {
+                    block_indent = None;
+                    block_is_container = false;
+                    block_is_rustport = false;
+                    block_has_cmd = false;
+                    block_disabled = false;
+                    continue;
+                }
+                block_indent = Some(indent);
+                block_is_container = false;
+                block_is_rustport = true;
+                block_has_cmd = false;
+                block_disabled = false;
+            } else if k == "name" {
+                let vn = v.trim_matches(['"', '\'']).to_ascii_lowercase();
+                if vn == "rustport" || vn.starts_with("rustport@") {
+                    block_is_rustport = true;
+                }
+            } else if v.is_empty() && (block_indent.is_none() || block_is_container) {
+                // Step into a top-level container (e.g. `mcp_servers:`) or its direct child server block
+                // without letting nested sub-maps (`env:`, `args:`) overwrite the server entry's indent.
+                let is_outer_container = matches!(
+                    k.as_str(),
+                    "mcp_servers" | "mcpservers" | "servers" | "mcp"
+                );
+                block_indent = Some(indent);
+                block_is_container = is_outer_container;
+                block_is_rustport = false;
+                block_has_cmd = false;
+                block_disabled = false;
+            } else if (k == "enabled" && v.eq_ignore_ascii_case("false"))
+                || (k == "disabled" && v.eq_ignore_ascii_case("true"))
+            {
+                block_disabled = true;
+            } else if k == "command" && is_rustport_command_value(v) {
+                block_has_cmd = true;
+            }
+        }
+    }
+
+    flush(
+        block_is_rustport,
+        block_has_cmd,
+        block_disabled,
+        &mut active_match,
+    );
+    active_match
+}
+
+fn config_mentions_rustport(path: &Path, text: &str) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "json" | "jsonc" => {
+            if let Ok(parsed) = json::parse(text) {
+                json_value_mentions_rustport(&parsed, 0)
+            } else {
+                let stripped = strip_jsonc_comments(text);
+                if let Ok(parsed) = json::parse(&stripped) {
+                    json_value_mentions_rustport(&parsed, 0)
+                } else {
+                    false
+                }
+            }
+        }
+        "toml" => toml_mentions_rustport(text),
+        "yaml" | "yml" => yaml_mentions_rustport(text),
+        "md" => {
+            let mut end = text.len().min(4096);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            let head = &text[..end];
+            head.to_ascii_lowercase().contains("rustport")
+        }
+        _ => false,
+    }
+}
+
+/// Verify that every intermediate parent directory of `rel_path` beneath
+/// `scope_root` is a real directory (not a symlink or Windows reparse point).
+fn relative_ancestors_no_symlink(scope_root: &Path, rel_path: &str) -> bool {
+    let mut cur = scope_root.to_path_buf();
+    let parent = match Path::new(rel_path).parent() {
+        Some(p) => p,
+        None => return true,
+    };
+    for comp in parent.components() {
+        match comp {
+            Component::Normal(seg) => {
+                cur.push(seg);
+                match fs::symlink_metadata(&cur) {
+                    Ok(meta)
+                        if meta.is_dir()
+                            && !meta.file_type().is_symlink()
+                            && !is_windows_reparse_point(&meta) => {}
+                    _ => return false,
+                }
+            }
+            Component::CurDir => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Strictly read-only, bounded, symlink-safe (including all relative parent
+/// directories under `scope_root`) check for whether a native harness config
+/// or plugin manifest references `rustport`.
+fn file_mentions_rustport_readonly(scope_root: &Path, rel_path: &str) -> bool {
+    if !relative_ancestors_no_symlink(scope_root, rel_path) {
+        return false;
+    }
+    let path = scope_root.join(rel_path);
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(_) => return false,
+    };
+    if meta.file_type().is_symlink()
+        || meta.is_dir()
+        || is_windows_reparse_point(&meta)
+        || !meta.is_file()
+        || meta.len() > MAX_REFRESH_FILE_BYTES
+    {
+        return false;
+    }
+    let mut file = match safety::open_file_nofollow(&path) {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    let fmeta = match file.metadata() {
+        Ok(m) => m,
+        Err(_) => return false,
+    };
+    if fmeta.file_type().is_symlink()
+        || fmeta.is_dir()
+        || is_windows_reparse_point(&fmeta)
+        || !fmeta.is_file()
+        || fmeta.len() > MAX_REFRESH_FILE_BYTES
+    {
+        return false;
+    }
+    let mut bytes = Vec::new();
+    if std::io::Read::read_to_end(
+        &mut std::io::Read::take(&mut file, MAX_REFRESH_FILE_BYTES + 1),
+        &mut bytes,
+    )
+    .is_err()
+        || bytes.len() as u64 > MAX_REFRESH_FILE_BYTES
+    {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    config_mentions_rustport(&path, &text)
+}
+
+fn find_existing_native_mcp(
+    target: AgentTarget,
+    scope: SetupScope,
+    scope_root: &Path,
+) -> Option<PathBuf> {
+    for rel in target.native_mcp_config_rel_paths(scope) {
+        if file_mentions_rustport_readonly(scope_root, rel) {
+            return Some(scope_root.join(rel));
+        }
+    }
+    None
+}
+
+fn find_existing_external_plugin(
+    target: AgentTarget,
+    scope: SetupScope,
+    scope_root: &Path,
+) -> Option<PathBuf> {
+    for rel in target.plugin_bundle_markers(scope) {
+        if file_mentions_rustport_readonly(scope_root, rel) {
+            return Some(scope_root.join(rel));
+        }
+    }
+    None
+}
+
+/// Inspect whether `scope_root/<rel_dir>/SKILL.md` is a valid, symlink-safe
+/// installation (either a real directory containing a regular `SKILL.md`, or a
+/// canonical symlink pointing to `CANONICAL_SKILL_REL_DIR` whose `SKILL.md` is
+/// a regular file).
+fn inspect_skill_dir_present(scope_root: &Path, rel_dir: &str) -> Option<PathBuf> {
+    if !relative_ancestors_no_symlink(scope_root, rel_dir) {
+        return None;
+    }
+    let dir = scope_root.join(rel_dir);
+    let dir_meta = fs::symlink_metadata(&dir).ok()?;
+    if dir_meta.file_type().is_symlink() {
+        let existing = fs::read_link(&dir).ok()?;
+        let normalized = existing.to_string_lossy().replace('\\', "/");
+        let normalized_trimmed = normalized.trim_end_matches('/');
+        let expected_rel = canonical_relative_target(rel_dir);
+        let matches_canonical = if cfg!(windows) {
+            normalized_trimmed.eq_ignore_ascii_case(&expected_rel)
+        } else {
+            normalized_trimmed == expected_rel
+        };
+        if !matches_canonical {
+            return None;
+        }
+        let canonical_skill = scope_root.join(CANONICAL_SKILL_REL_DIR).join("SKILL.md");
+        if !relative_ancestors_no_symlink(scope_root, &format!("{CANONICAL_SKILL_REL_DIR}/SKILL.md")) {
+            return None;
+        }
+        let file_meta = fs::symlink_metadata(&canonical_skill).ok()?;
+        if file_meta.is_file()
+            && !file_meta.file_type().is_symlink()
+            && !is_windows_reparse_point(&file_meta)
+        {
+            return Some(dir.join("SKILL.md"));
+        }
+        return None;
+    }
+    if !dir_meta.is_dir() || is_windows_reparse_point(&dir_meta) {
+        return None;
+    }
+    let skill_file = dir.join("SKILL.md");
+    let file_meta = fs::symlink_metadata(&skill_file).ok()?;
+    if file_meta.is_file()
+        && !file_meta.file_type().is_symlink()
+        && !is_windows_reparse_point(&file_meta)
+    {
+        Some(skill_file)
+    } else {
+        None
+    }
+}
+
+fn find_existing_extra_skill_file(
+    target: AgentTarget,
+    scope: SetupScope,
+    scope_root: &Path,
+) -> Option<PathBuf> {
+    for extra in target.extra_skill_rel_dirs(scope) {
+        if let Some(found) = inspect_skill_dir_present(scope_root, extra) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_existing_skill_file(
+    target: AgentTarget,
+    scope: SetupScope,
+    scope_root: &Path,
+) -> Option<PathBuf> {
+    if let Some(found) = inspect_skill_dir_present(scope_root, target.skill_rel_dir(scope)) {
+        return Some(found);
+    }
+    find_existing_extra_skill_file(target, scope, scope_root)
+}
+
+/// Inspect existing `rustport` plugin/skill and MCP installations for `target`
+/// under `scope_root` (and optional standalone `snippet_dir`) without modifying
+/// any files.
+pub fn detect_existing_rustport(
+    target: AgentTarget,
+    scope: SetupScope,
+    scope_root: &Path,
+    snippet_dir: Option<&Path>,
+) -> ExistingInstallStatus {
+    let plugin_installed = find_existing_skill_file(target, scope, scope_root).is_some()
+        || find_existing_external_plugin(target, scope, scope_root).is_some();
+    let snippet_exists = snippet_dir
+        .map(|dir| {
+            let p = dir.join(target.snippet_file_name());
+            matches!(fs::symlink_metadata(&p), Ok(m) if m.is_file() && !m.file_type().is_symlink() && !is_windows_reparse_point(&m))
+        })
+        .unwrap_or(false);
+    let mcp_installed =
+        snippet_exists || find_existing_native_mcp(target, scope, scope_root).is_some();
+    ExistingInstallStatus {
+        plugin_installed,
+        mcp_installed,
+    }
+}
+
 /// Render supported harnesses and detection status for `rustport setup --list`.
 pub fn format_agent_list(scope: SetupScope, base_dir: &Path, as_json: bool) -> String {
     let detected = detect_installed_agents(scope, base_dir);
+    let snippet_dir = match scope {
+        SetupScope::Project => Some(base_dir.join(PROJECT_CONFIG_DIR_NAME)),
+        SetupScope::Global => resolve_config_dir(),
+    };
     if as_json {
         let mut items = String::from("[");
         for (idx, target) in AgentTarget::ALL.iter().enumerate() {
@@ -494,11 +1165,15 @@ pub fn format_agent_list(scope: SetupScope, base_dir: &Path, as_json: bool) -> S
                 items.push(',');
             }
             let is_det = detected.contains(target);
+            let existing =
+                detect_existing_rustport(*target, scope, base_dir, snippet_dir.as_deref());
             items.push_str(&format!(
-                "\n    {{\"agent\": {}, \"label\": {}, \"detected\": {}, \"mcp_snippet\": {}, \"skill_dir\": {}, \"target_hint\": {}}}",
+                "\n    {{\"agent\": {}, \"label\": {}, \"detected\": {}, \"plugin_installed\": {}, \"mcp_installed\": {}, \"mcp_snippet\": {}, \"skill_dir\": {}, \"target_hint\": {}}}",
                 json::escape(target.as_str()),
                 json::escape(target.label()),
                 is_det,
+                existing.plugin_installed,
+                existing.mcp_installed,
                 json::escape(target.snippet_file_name()),
                 json::escape(target.skill_rel_dir(scope)),
                 json::escape(target.target_hint()),
@@ -525,13 +1200,23 @@ pub fn format_agent_list(scope: SetupScope, base_dir: &Path, as_json: bool) -> S
 
     let mut out = format!("Supported agent harnesses (scope: {}):\n", scope.as_str());
     for target in AgentTarget::ALL {
-        let mark = if detected.contains(target) {
-            "[detected]"
-        } else {
-            "[available]"
+        let existing = detect_existing_rustport(*target, scope, base_dir, snippet_dir.as_deref());
+        let mark = match (
+            detected.contains(target),
+            existing.plugin_installed,
+            existing.mcp_installed,
+        ) {
+            (true, true, true) => "[detected, plugin+mcp]",
+            (true, true, false) => "[detected, plugin]",
+            (true, false, true) => "[detected, mcp]",
+            (true, false, false) => "[detected]",
+            (false, true, true) => "[installed: plugin+mcp]",
+            (false, true, false) => "[installed: plugin]",
+            (false, false, true) => "[installed: mcp]",
+            (false, false, false) => "[available]",
         };
         out.push_str(&format!(
-            "  {:<12} {:<11} {}  (skill: {})\n",
+            "  {:<12} {:<26} {}  (skill: {})\n",
             target.as_str(),
             mark,
             target.label(),
@@ -541,6 +1226,7 @@ pub fn format_agent_list(scope: SetupScope, base_dir: &Path, as_json: bool) -> S
     out.push_str("\nExamples:\n");
     out.push_str("  rustport setup -a claude -a cursor --mcp\n");
     out.push_str("  rustport setup -a antigravity --plugin -g\n");
+    out.push_str("  rustport setup -a hermes -g\n");
     out.push_str("  rustport setup --all --yes\n");
     out
 }
@@ -1121,43 +1807,102 @@ pub fn run_setup_with_mode(
     let canonical_dir = scope_root.join(CANONICAL_SKILL_REL_DIR);
     let canonical_skill_dest = canonical_dir.join("SKILL.md");
 
-    // Pre-validate all target directories/destinations before creating or writing
-    // any files so a safety block on a later target never leaves partial artifacts.
-    if components.mcp {
+    // Pre-compute read-only existing-install skips BEFORE pre-validation or
+    // creating any directories so an all-skipped run never touches disk and
+    // never fails on unrelated destination paths.
+    let mcp_native: Vec<Option<PathBuf>> = targets
+        .iter()
+        .map(|target| {
+            if !components.mcp || force {
+                return None;
+            }
+            let dest = config_dir.join(target.snippet_file_name());
+            if fs::symlink_metadata(&dest).is_ok() {
+                return None;
+            }
+            find_existing_native_mcp(*target, scope, &scope_root)
+        })
+        .collect();
+
+    let plugin_existing: Vec<Option<PathBuf>> = targets
+        .iter()
+        .map(|target| {
+            if !components.plugin || force {
+                return None;
+            }
+            let rel_dir = target.skill_rel_dir(scope);
+            let primary_skill = scope_root.join(rel_dir).join("SKILL.md");
+            if fs::symlink_metadata(&primary_skill).is_ok() {
+                return None;
+            }
+            find_existing_extra_skill_file(*target, scope, &scope_root)
+                .or_else(|| find_existing_external_plugin(*target, scope, &scope_root))
+        })
+        .collect();
+
+    let any_mcp_write = components.mcp && mcp_native.iter().any(Option::is_none);
+    let any_plugin_write = components.plugin && plugin_existing.iter().any(Option::is_none);
+
+    // Pre-validate all target directories/destinations that will actually be
+    // written or symlinked before creating any files so a safety block on a
+    // later target never leaves partial artifacts.
+    if any_mcp_write {
         validate_config_dir_no_symlink(&config_dir)?;
-        for target in targets {
+        for (idx, target) in targets.iter().enumerate() {
+            if mcp_native[idx].is_some() {
+                continue;
+            }
             let fname = target.snippet_file_name();
             let dest = config_dir.join(fname);
             let _ = write_or_plan_file(&dest, target.snippet(), true, force, fname)?;
         }
     }
-    if components.plugin {
+    if any_plugin_write {
         match install_mode {
             SkillInstallMode::Copy => {
-                for target in targets {
+                for (idx, target) in targets.iter().enumerate() {
+                    if plugin_existing[idx].is_some() {
+                        continue;
+                    }
                     let skill_dir = scope_root.join(target.skill_rel_dir(scope));
                     validate_config_dir_no_symlink(&skill_dir)?;
                     let skill_dest = skill_dir.join("SKILL.md");
-                    let _ = write_or_plan_file(&skill_dest, SKILL_MD_CONTENT, true, force, "SKILL.md")?;
+                    let _ =
+                        write_or_plan_file(&skill_dest, SKILL_MD_CONTENT, true, force, "SKILL.md")?;
                 }
             }
             SkillInstallMode::Symlink => {
                 validate_config_dir_no_symlink(&canonical_dir)?;
-                let _ = write_or_plan_file(&canonical_skill_dest, SKILL_MD_CONTENT, true, force, "SKILL.md")?;
-                for target in targets {
+                let _ = write_or_plan_file(
+                    &canonical_skill_dest,
+                    SKILL_MD_CONTENT,
+                    true,
+                    force,
+                    "SKILL.md",
+                )?;
+                for (idx, target) in targets.iter().enumerate() {
+                    if plugin_existing[idx].is_some() {
+                        continue;
+                    }
                     let rel_dir = target.skill_rel_dir(scope);
                     if rel_dir == CANONICAL_SKILL_REL_DIR {
                         continue;
                     }
                     let link_dir = scope_root.join(rel_dir);
                     let rel_target = canonical_relative_target(rel_dir);
-                    let _ = plan_or_create_skill_symlink(&link_dir, &rel_target, true, force, target.as_str())?;
+                    let _ = plan_or_create_skill_symlink(
+                        &link_dir,
+                        &rel_target,
+                        true,
+                        force,
+                        target.as_str(),
+                    )?;
                 }
             }
         }
     }
 
-    let root = if components.mcp && !dry_run {
+    let root = if any_mcp_write && !dry_run {
         ensure_config_dir_no_symlink(&config_dir)?
     } else {
         config_dir.clone()
@@ -1167,9 +1912,11 @@ pub fn run_setup_with_mode(
         targets.len() * (usize::from(components.mcp) + usize::from(components.plugin)) + 1,
     );
 
-    let has_generic = targets.contains(&AgentTarget::Generic);
+    let has_canonical_target = targets.iter().enumerate().any(|(idx, t)| {
+        plugin_existing[idx].is_none() && t.skill_rel_dir(scope) == CANONICAL_SKILL_REL_DIR
+    });
     let mut canonical_action: Option<&'static str> = None;
-    if components.plugin && install_mode == SkillInstallMode::Symlink {
+    if any_plugin_write && install_mode == SkillInstallMode::Symlink {
         let safe_canonical = if dry_run {
             canonical_dir.clone()
         } else {
@@ -1178,7 +1925,7 @@ pub fn run_setup_with_mode(
         let dest = safe_canonical.join("SKILL.md");
         let action = write_or_plan_file(&dest, SKILL_MD_CONTENT, dry_run, force, "SKILL.md")?;
         canonical_action = Some(action);
-        if !has_generic {
+        if !has_canonical_target {
             items.push(SetupPlanItem {
                 agent: "canonical",
                 label: "Canonical skill store",
@@ -1192,37 +1939,78 @@ pub fn run_setup_with_mode(
         }
     }
 
-    for target in targets {
+    let mut copied_rel_dirs: Vec<(&'static str, &'static str)> = Vec::new();
+    for (idx, target) in targets.iter().enumerate() {
         let is_detected = detected.contains(target);
         if components.mcp {
-            let fname = target.snippet_file_name();
-            let dest = root.join(fname);
-            let action = write_or_plan_file(&dest, target.snippet(), dry_run, force, fname)?;
-            items.push(SetupPlanItem {
-                agent: target.as_str(),
-                label: target.label(),
-                kind: "mcp",
-                detected: is_detected,
-                snippet_path: dest.to_string_lossy().replace('\\', "/"),
-                target_hint: target.target_hint(),
-                action,
-                snippet: target.snippet(),
-            });
+            if let Some(ref native_path) = mcp_native[idx] {
+                items.push(SetupPlanItem {
+                    agent: target.as_str(),
+                    label: target.label(),
+                    kind: "mcp",
+                    detected: true,
+                    snippet_path: native_path.to_string_lossy().replace('\\', "/"),
+                    target_hint: target.target_hint(),
+                    action: "already_configured",
+                    snippet: target.snippet(),
+                });
+            } else {
+                let fname = target.snippet_file_name();
+                let dest = root.join(fname);
+                let action = write_or_plan_file(&dest, target.snippet(), dry_run, force, fname)?;
+                items.push(SetupPlanItem {
+                    agent: target.as_str(),
+                    label: target.label(),
+                    kind: "mcp",
+                    detected: is_detected,
+                    snippet_path: dest.to_string_lossy().replace('\\', "/"),
+                    target_hint: target.target_hint(),
+                    action,
+                    snippet: target.snippet(),
+                });
+            }
         }
         if components.plugin {
             let rel_dir = target.skill_rel_dir(scope);
+            if let Some(ref ext_path) = plugin_existing[idx] {
+                items.push(SetupPlanItem {
+                    agent: target.as_str(),
+                    label: target.label(),
+                    kind: "plugin",
+                    detected: true,
+                    snippet_path: ext_path.to_string_lossy().replace('\\', "/"),
+                    target_hint: rel_dir,
+                    action: "already_installed",
+                    snippet: "SKILL.md",
+                });
+                continue;
+            }
             match install_mode {
                 SkillInstallMode::Copy => {
                     let skill_dir = scope_root.join(rel_dir);
-                    let safe_dir = if dry_run {
-                        validate_config_dir_no_symlink(&skill_dir)?;
-                        skill_dir.clone()
+                    let dest = skill_dir.join("SKILL.md");
+                    let action = if let Some((_, prior_action)) =
+                        copied_rel_dirs.iter().find(|(d, _)| *d == rel_dir)
+                    {
+                        *prior_action
                     } else {
-                        ensure_config_dir_no_symlink(&skill_dir)?
+                        let safe_dir = if dry_run {
+                            validate_config_dir_no_symlink(&skill_dir)?;
+                            skill_dir.clone()
+                        } else {
+                            ensure_config_dir_no_symlink(&skill_dir)?
+                        };
+                        let safe_dest = safe_dir.join("SKILL.md");
+                        let a = write_or_plan_file(
+                            &safe_dest,
+                            SKILL_MD_CONTENT,
+                            dry_run,
+                            force,
+                            "SKILL.md",
+                        )?;
+                        copied_rel_dirs.push((rel_dir, a));
+                        a
                     };
-                    let dest = safe_dir.join("SKILL.md");
-                    let action =
-                        write_or_plan_file(&dest, SKILL_MD_CONTENT, dry_run, force, "SKILL.md")?;
                     items.push(SetupPlanItem {
                         agent: target.as_str(),
                         label: target.label(),
@@ -1521,6 +2309,13 @@ enum RefreshCandidate {
         label: &'static str,
         path: PathBuf,
     },
+    External {
+        agent: &'static str,
+        label: &'static str,
+        kind: &'static str,
+        path: PathBuf,
+        action: &'static str,
+    },
 }
 
 fn inspect_existing_skill_file(
@@ -1614,71 +2409,95 @@ pub fn run_setup_refresh_in_scope(
                 }
             }
 
+            let mut scanned_rel_dirs: Vec<&'static str> = vec![CANONICAL_SKILL_REL_DIR];
             for target in AgentTarget::ALL {
-                let rel_dir = target.skill_rel_dir(scope);
-                if rel_dir == CANONICAL_SKILL_REL_DIR {
-                    continue;
-                }
-                let skill_dir = root.join(rel_dir);
-                match fs::symlink_metadata(&skill_dir) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                    Err(e) => {
-                        return Err(SafetyError::runtime(format!(
-                            "failed to inspect skill directory for '{}': {e}",
-                            target.as_str()
-                        )));
+                let mut rel_dirs: Vec<&'static str> = Vec::with_capacity(
+                    1 + target.extra_skill_rel_dirs(scope).len(),
+                );
+                rel_dirs.push(target.skill_rel_dir(scope));
+                rel_dirs.extend_from_slice(target.extra_skill_rel_dirs(scope));
+
+                for rel_dir in rel_dirs {
+                    if scanned_rel_dirs.contains(&rel_dir) {
+                        continue;
                     }
-                    Ok(meta) => {
-                        if meta.file_type().is_symlink() {
-                            let parent = skill_dir.parent().ok_or_else(|| {
-                                SafetyError::new("safety block: skill symlink has no parent directory")
-                            })?;
-                            validate_config_dir_no_symlink(parent)?;
-                            let existing = fs::read_link(&skill_dir).map_err(|e| {
-                                SafetyError::runtime(format!(
-                                    "failed to read skill symlink '{}': {e}",
-                                    target.as_str()
-                                ))
-                            })?;
-                            let normalized = existing.to_string_lossy().replace('\\', "/");
-                            let normalized_trimmed = normalized.trim_end_matches('/');
-                            let expected_rel = canonical_relative_target(rel_dir);
-                            let matches_canonical = if cfg!(windows) {
-                                normalized_trimmed.eq_ignore_ascii_case(&expected_rel)
-                            } else {
-                                normalized_trimmed == expected_rel
-                            };
-                            if !matches_canonical {
+                    scanned_rel_dirs.push(rel_dir);
+                    let skill_dir = root.join(rel_dir);
+                    match fs::symlink_metadata(&skill_dir) {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                        Err(e) => {
+                            return Err(SafetyError::runtime(format!(
+                                "failed to inspect skill directory for '{}': {e}",
+                                target.as_str()
+                            )));
+                        }
+                        Ok(meta) => {
+                            if meta.file_type().is_symlink() {
+                                let parent = skill_dir.parent().ok_or_else(|| {
+                                    SafetyError::new(
+                                        "safety block: skill symlink has no parent directory",
+                                    )
+                                })?;
+                                validate_config_dir_no_symlink(parent)?;
+                                let existing = fs::read_link(&skill_dir).map_err(|e| {
+                                    SafetyError::runtime(format!(
+                                        "failed to read skill symlink '{}': {e}",
+                                        target.as_str()
+                                    ))
+                                })?;
+                                let normalized = existing.to_string_lossy().replace('\\', "/");
+                                let normalized_trimmed = normalized.trim_end_matches('/');
+                                let expected_rel = canonical_relative_target(rel_dir);
+                                let matches_canonical = if cfg!(windows) {
+                                    normalized_trimmed.eq_ignore_ascii_case(&expected_rel)
+                                } else {
+                                    normalized_trimmed == expected_rel
+                                };
+                                if !matches_canonical {
+                                    return Err(SafetyError::new(format!(
+                                        "safety block: existing symlink for '{}' does not point to canonical rustport skill store",
+                                        target.as_str()
+                                    )));
+                                }
+                                candidates.push(RefreshCandidate::SymlinkOk {
+                                    agent: target.as_str(),
+                                    label: target.label(),
+                                    path: skill_dir,
+                                });
+                                continue;
+                            }
+                            if is_windows_reparse_point(&meta) {
                                 return Err(SafetyError::new(format!(
-                                    "safety block: existing symlink for '{}' does not point to canonical rustport skill store",
+                                    "safety block: existing reparse point/junction for '{}' is not a canonical rustport symlink",
                                     target.as_str()
                                 )));
                             }
-                            candidates.push(RefreshCandidate::SymlinkOk {
-                                agent: target.as_str(),
-                                label: target.label(),
-                                path: skill_dir,
-                            });
-                            continue;
-                        }
-                        if is_windows_reparse_point(&meta) {
-                            return Err(SafetyError::new(format!(
-                                "safety block: existing reparse point/junction for '{}' is not a canonical rustport symlink",
-                                target.as_str()
-                            )));
-                        }
-                        if !meta.is_dir() {
-                            return Err(SafetyError::new(format!(
-                                "safety block: skill path for '{}' is not a directory",
-                                target.as_str()
-                            )));
-                        }
-                        if let Some(cand) =
-                            inspect_existing_skill_file(&skill_dir, target.as_str(), target.label())?
-                        {
-                            candidates.push(cand);
+                            if !meta.is_dir() {
+                                return Err(SafetyError::new(format!(
+                                    "safety block: skill path for '{}' is not a directory",
+                                    target.as_str()
+                                )));
+                            }
+                            if let Some(cand) = inspect_existing_skill_file(
+                                &skill_dir,
+                                target.as_str(),
+                                target.label(),
+                            )? {
+                                candidates.push(cand);
+                            }
                         }
                     }
+                }
+
+                // Read-only detection of harness-managed plugin bundles (never modified).
+                if let Some(ext_path) = find_existing_external_plugin(*target, scope, root) {
+                    candidates.push(RefreshCandidate::External {
+                        agent: target.as_str(),
+                        label: target.label(),
+                        kind: "plugin",
+                        path: ext_path,
+                        action: "external_plugin",
+                    });
                 }
             }
         }
@@ -1728,6 +2547,20 @@ pub fn run_setup_refresh_in_scope(
                 }
             }
         }
+        // Read-only detection of native harness MCP configs mentioning `rustport`.
+        if let Some(ref root) = scope_root {
+            for target in AgentTarget::ALL {
+                if let Some(native_path) = find_existing_native_mcp(*target, scope, root) {
+                    candidates.push(RefreshCandidate::External {
+                        agent: target.as_str(),
+                        label: target.label(),
+                        kind: "mcp",
+                        path: native_path,
+                        action: "native_mcp_ok",
+                    });
+                }
+            }
+        }
     }
 
     // Pass 2: apply updates atomically (or report dry-run).
@@ -1742,6 +2575,22 @@ pub fn run_setup_refresh_in_scope(
                     kind: "plugin",
                     path: path.to_string_lossy().replace('\\', "/"),
                     action: "symlink_ok",
+                });
+            }
+            RefreshCandidate::External {
+                agent,
+                label,
+                kind,
+                path,
+                action,
+            } => {
+                items.push(SetupRefreshItem {
+                    scope: scope.as_str(),
+                    agent,
+                    label,
+                    kind,
+                    path: path.to_string_lossy().replace('\\', "/"),
+                    action,
                 });
             }
             RefreshCandidate::File {
@@ -1829,7 +2678,12 @@ pub fn run_setup_refresh(
         .count();
     let up_to_date_count = all_items
         .iter()
-        .filter(|i| matches!(i.action, "up_to_date" | "symlink_ok"))
+        .filter(|i| {
+            matches!(
+                i.action,
+                "up_to_date" | "symlink_ok" | "external_plugin" | "native_mcp_ok"
+            )
+        })
         .count();
 
     Ok(SetupRefreshReport {
@@ -1986,7 +2840,7 @@ mod tests {
         assert!(plugin_only.items.iter().all(|i| i.kind == "plugin" && i.action == "written"));
         assert!(!cfg_dir.exists());
         assert!(tmp.join(".claude/skills/rustport/SKILL.md").is_file());
-        assert!(tmp.join(".agent/skills/rustport/SKILL.md").is_file());
+        assert!(tmp.join(".agents/skills/rustport/SKILL.md").is_file());
 
         // MCP-only writes snippets; re-run skips; --force overwrites.
         let mcp_only = run_setup_with_options(
@@ -2058,7 +2912,7 @@ mod tests {
             AgentTarget::parse("cursor,antigravity").unwrap(),
             vec![AgentTarget::Cursor, AgentTarget::Antigravity]
         );
-        assert_eq!(AgentTarget::parse("all").unwrap().len(), 7);
+        assert_eq!(AgentTarget::parse("all").unwrap().len(), 8);
 
         let err_case = AgentTarget::parse("MyAgent").unwrap_err().to_string();
         assert!(err_case.contains("'MyAgent'"), "{err_case}");
@@ -2493,4 +3347,512 @@ mod tests {
         assert!(!human.contains('\u{202E}'));
         assert!(human.contains("/tmp/evil/SKILL.md"));
     }
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "rustport_setup_{}_{}_{}",
+            label,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn hermes_target_parse_snippet_skill_and_native_yaml_detection() {
+        let parsed = AgentTarget::parse("hermes,hermes-agent").unwrap();
+        assert_eq!(parsed, vec![AgentTarget::Hermes]);
+        assert_eq!(AgentTarget::Hermes.snippet_file_name(), "mcp.hermes.yaml");
+        assert!(AgentTarget::Hermes.snippet().contains("mcp_servers:"));
+        assert!(AgentTarget::Hermes.snippet().contains("rustport:"));
+
+        let tmp = unique_temp_dir("hermes_native");
+        let hermes_dir = tmp.join(".hermes");
+        fs::create_dir_all(&hermes_dir).unwrap();
+        let cfg_yaml = hermes_dir.join("config.yaml");
+        let original_yaml = "mcp_servers:\n  rustport:\n    command: rustport\n    args: [\"mcp\"]\n";
+        fs::write(&cfg_yaml, original_yaml).unwrap();
+
+        let detected = detect_installed_agents(SetupScope::Global, &tmp);
+        assert!(detected.contains(&AgentTarget::Hermes));
+
+        let status = detect_existing_rustport(AgentTarget::Hermes, SetupScope::Global, &tmp, None);
+        assert!(status.mcp_installed);
+        assert!(!status.plugin_installed);
+
+        let list_json = format_agent_list(SetupScope::Global, &tmp, true);
+        assert!(list_json.contains("\"agent\": \"hermes\""));
+        assert!(list_json.contains("\"mcp_installed\": true"));
+
+        let snippet_dir = tmp.join("cfg");
+        let rep = run_setup_with_options(
+            &[AgentTarget::Hermes],
+            SetupScope::Global,
+            SetupComponents::default(),
+            false,
+            false,
+            Some(&snippet_dir),
+            Some(&tmp),
+        )
+        .unwrap();
+        assert!(rep
+            .items
+            .iter()
+            .any(|i| i.agent == "hermes" && i.kind == "mcp" && i.action == "already_configured"));
+        assert!(rep
+            .items
+            .iter()
+            .any(|i| i.agent == "hermes" && i.kind == "plugin" && i.action == "written"));
+        assert!(tmp.join(".hermes/skills/rustport/SKILL.md").is_file());
+        // Native Hermes config must never be modified.
+        assert_eq!(fs::read_to_string(&cfg_yaml).unwrap(), original_yaml);
+
+        let refreshed = run_setup_refresh_in_scope(
+            SetupScope::Global,
+            SetupComponents::default(),
+            false,
+            Some(&snippet_dir),
+            Some(&tmp),
+        )
+        .unwrap();
+        assert!(refreshed
+            .iter()
+            .any(|i| i.agent == "hermes" && i.kind == "mcp" && i.action == "native_mcp_ok"));
+        assert!(refreshed
+            .iter()
+            .any(|i| i.agent == "hermes" && i.kind == "plugin" && i.action == "up_to_date"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn antigravity_modern_plugin_bundle_and_multi_path_refresh() {
+        let tmp = unique_temp_dir("antigravity_modern");
+        let plugin_dir = tmp.join(".gemini/config/plugins/rustport");
+        fs::create_dir_all(&plugin_dir).unwrap();
+        let plugin_json = plugin_dir.join("plugin.json");
+        let mcp_json = plugin_dir.join("mcp_config.json");
+        let orig_plugin = "{\"name\": \"rustport\", \"version\": \"0.3.1\"}\n";
+        let orig_mcp = "{\"mcpServers\": {\"rustport\": {\"command\": \"rustport\", \"args\": [\"mcp\"]}}}\n";
+        fs::write(&plugin_json, orig_plugin).unwrap();
+        fs::write(&mcp_json, orig_mcp).unwrap();
+
+        // Also seed an outdated skill in modern `.gemini/config/skills/rustport`
+        // and legacy `.gemini/antigravity/skills/rustport`.
+        let modern_skill = tmp.join(".gemini/config/skills/rustport");
+        let legacy_skill = tmp.join(".gemini/antigravity/skills/rustport");
+        fs::create_dir_all(&modern_skill).unwrap();
+        fs::create_dir_all(&legacy_skill).unwrap();
+        fs::write(modern_skill.join("SKILL.md"), "outdated modern\n").unwrap();
+        fs::write(legacy_skill.join("SKILL.md"), "outdated legacy\n").unwrap();
+
+        let detected = detect_installed_agents(SetupScope::Global, &tmp);
+        assert!(detected.contains(&AgentTarget::Antigravity));
+
+        let snippet_dir = tmp.join("cfg");
+        // Fresh setup without --force detects existing native MCP & external plugin bundle.
+        let fresh = run_setup_with_options(
+            &[AgentTarget::Antigravity],
+            SetupScope::Global,
+            SetupComponents::default(),
+            false,
+            false,
+            Some(&snippet_dir),
+            Some(&tmp),
+        )
+        .unwrap();
+        assert!(fresh
+            .items
+            .iter()
+            .any(|i| i.agent == "antigravity" && i.kind == "mcp" && i.action == "already_configured"));
+
+        // Refresh updates both outdated SKILL.md copies and reports external plugin + native MCP.
+        let refreshed = run_setup_refresh_in_scope(
+            SetupScope::Global,
+            SetupComponents::default(),
+            false,
+            Some(&snippet_dir),
+            Some(&tmp),
+        )
+        .unwrap();
+        assert!(refreshed
+            .iter()
+            .any(|i| i.agent == "antigravity" && i.kind == "plugin" && i.action == "external_plugin"));
+        assert!(refreshed
+            .iter()
+            .any(|i| i.agent == "antigravity" && i.kind == "mcp" && i.action == "native_mcp_ok"));
+        assert_eq!(
+            fs::read_to_string(modern_skill.join("SKILL.md")).unwrap(),
+            SKILL_MD_CONTENT
+        );
+        assert_eq!(
+            fs::read_to_string(legacy_skill.join("SKILL.md")).unwrap(),
+            SKILL_MD_CONTENT
+        );
+        // External plugin bundle files must remain completely untouched.
+        assert_eq!(fs::read_to_string(&plugin_json).unwrap(), orig_plugin);
+        assert_eq!(fs::read_to_string(&mcp_json).unwrap(), orig_mcp);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn native_mcp_detection_across_claude_codex_cursor_opencode() {
+        let tmp = unique_temp_dir("native_mcp_matrix");
+        fs::create_dir_all(tmp.join(".claude")).unwrap();
+        fs::write(
+            tmp.join(".claude/settings.json"),
+            "{\"mcpServers\": {\"rustport\": {\"command\": \"rustport\"}}}",
+        )
+        .unwrap();
+        fs::create_dir_all(tmp.join(".codex")).unwrap();
+        fs::write(
+            tmp.join(".codex/config.toml"),
+            "[mcp_servers.rustport]\ncommand = \"rustport\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(tmp.join(".cursor")).unwrap();
+        fs::write(
+            tmp.join(".cursor/mcp.json"),
+            "{\"mcpServers\": {\"rustport\": {\"command\": \"rustport\"}}}",
+        )
+        .unwrap();
+        fs::create_dir_all(tmp.join(".config/opencode")).unwrap();
+        fs::write(
+            tmp.join(".config/opencode/opencode.json"),
+            "{\"mcp\": {\"rustport\": {\"command\": [\"rustport\", \"mcp\"]}}}",
+        )
+        .unwrap();
+
+        for target in [
+            AgentTarget::Claude,
+            AgentTarget::Codex,
+            AgentTarget::Cursor,
+            AgentTarget::OpenCode,
+        ] {
+            let st = detect_existing_rustport(target, SetupScope::Global, &tmp, None);
+            assert!(st.mcp_installed, "expected native MCP detected for {}", target.as_str());
+        }
+
+        let refreshed = run_setup_refresh_in_scope(
+            SetupScope::Global,
+            SetupComponents {
+                mcp: true,
+                plugin: false,
+            },
+            true,
+            Some(&tmp.join("cfg")),
+            Some(&tmp),
+        )
+        .unwrap();
+        for agent in ["claude", "codex", "cursor", "opencode"] {
+            assert!(
+                refreshed
+                    .iter()
+                    .any(|i| i.agent == agent && i.kind == "mcp" && i.action == "native_mcp_ok"),
+                "expected native_mcp_ok for {agent}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_mcp_and_external_plugin_ignore_symlinks() {
+        let tmp = unique_temp_dir("native_symlink_guard");
+        let outside = tmp.join("outside.json");
+        fs::write(
+            &outside,
+            "{\"mcpServers\": {\"rustport\": {\"command\": \"rustport\"}}}",
+        )
+        .unwrap();
+        fs::create_dir_all(tmp.join(".cursor")).unwrap();
+        std::os::unix::fs::symlink(&outside, tmp.join(".cursor/mcp.json")).unwrap();
+
+        let st = detect_existing_rustport(AgentTarget::Cursor, SetupScope::Global, &tmp, None);
+        assert!(!st.mcp_installed);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn setup_all_skipped_creates_zero_directories_or_files() {
+        let tmp = unique_temp_dir("setup_all_skipped_zero_touch");
+        let cfg_dir = tmp.join("never_created_cfg");
+        let home = tmp.join("home");
+        fs::create_dir_all(home.join(".gemini/config/plugins/rustport")).unwrap();
+        fs::write(
+            home.join(".gemini/config/plugins/rustport/plugin.json"),
+            r#"{"name": "rustport", "version": "0.3.2"}"#,
+        )
+        .unwrap();
+        fs::write(
+            home.join(".gemini/config/plugins/rustport/mcp_config.json"),
+            r#"{"mcpServers": {"rustport": {"command": "rustport", "args": ["mcp"]}}}"#,
+        )
+        .unwrap();
+
+        for mode in [SkillInstallMode::Copy, SkillInstallMode::Symlink] {
+            let report = run_setup_with_mode(
+                &[AgentTarget::Antigravity],
+                SetupScope::Global,
+                SetupComponents {
+                    mcp: true,
+                    plugin: true,
+                },
+                mode,
+                false,
+                false,
+                Some(&cfg_dir),
+                Some(&home),
+            )
+            .unwrap();
+            assert!(!cfg_dir.exists(), "config_dir must not be created when all MCP targets are already_configured");
+            assert!(
+                !home.join(CANONICAL_SKILL_REL_DIR).exists(),
+                "canonical skill store must not be created when all plugin targets are already_installed"
+            );
+            assert!(
+                !report.items.iter().any(|i| i.agent == "canonical"),
+                "canonical item must not be emitted when no plugin writes occur"
+            );
+            assert!(report
+                .items
+                .iter()
+                .any(|i| i.agent == "antigravity" && i.kind == "mcp" && i.action == "already_configured"));
+            assert!(report
+                .items
+                .iter()
+                .any(|i| i.agent == "antigravity" && i.kind == "plugin" && i.action == "already_installed"));
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn project_antigravity_and_generic_canonical_overlap_is_clean() {
+        let tmp_copy = unique_temp_dir("proj_ag_generic_copy");
+        let cfg_copy = tmp_copy.join(".rustport");
+        let report_copy = run_setup_with_mode(
+            &[AgentTarget::Antigravity, AgentTarget::Generic],
+            SetupScope::Project,
+            SetupComponents {
+                mcp: false,
+                plugin: true,
+            },
+            SkillInstallMode::Copy,
+            false,
+            false,
+            Some(&cfg_copy),
+            Some(&tmp_copy),
+        )
+        .unwrap();
+        assert_eq!(report_copy.items.len(), 2);
+        assert!(report_copy.items.iter().all(|i| i.action == "written"));
+        let _ = fs::remove_dir_all(&tmp_copy);
+
+        let tmp_sym = unique_temp_dir("proj_ag_only_symlink");
+        let cfg_sym = tmp_sym.join(".rustport");
+        let report_sym = run_setup_with_mode(
+            &[AgentTarget::Antigravity],
+            SetupScope::Project,
+            SetupComponents {
+                mcp: false,
+                plugin: true,
+            },
+            SkillInstallMode::Symlink,
+            false,
+            false,
+            Some(&cfg_sym),
+            Some(&tmp_sym),
+        )
+        .unwrap();
+        assert_eq!(report_sym.items.len(), 1);
+        assert_eq!(report_sym.items[0].agent, "antigravity");
+        assert_eq!(report_sym.items[0].action, "written");
+        let _ = fs::remove_dir_all(&tmp_sym);
+    }
+
+    #[test]
+    fn setup_recognizes_extra_skill_rel_dir_as_already_installed() {
+        let tmp = unique_temp_dir("setup_extra_skill_dir");
+        let cfg = tmp.join("cfg");
+        let extra = tmp.join(".gemini/antigravity/skills/rustport");
+        fs::create_dir_all(&extra).unwrap();
+        fs::write(extra.join("SKILL.md"), "# rustport skill\n").unwrap();
+
+        let report = run_setup_with_mode(
+            &[AgentTarget::Antigravity],
+            SetupScope::Global,
+            SetupComponents {
+                mcp: false,
+                plugin: true,
+            },
+            SkillInstallMode::Copy,
+            false,
+            false,
+            Some(&cfg),
+            Some(&tmp),
+        )
+        .unwrap();
+        assert_eq!(report.items.len(), 1);
+        assert_eq!(report.items[0].action, "already_installed");
+        assert!(!tmp.join(".gemini/config/skills/rustport/SKILL.md").exists());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn config_mentions_rustport_handles_disabled_comments_quotes_and_paths() {
+        let json_p = Path::new("mcp_config.json");
+        assert!(config_mentions_rustport(
+            json_p,
+            r#"{"mcpServers": {"rustport": {"command": "rustport", "args": ["mcp"]}}}"#
+        ));
+        assert!(config_mentions_rustport(
+            json_p,
+            r#"{"mcpServers": {"my-port": {"command": "C:\\Users\\a\\.cargo\\bin\\rustport.exe"}}}"#
+        ));
+        assert!(!config_mentions_rustport(
+            json_p,
+            r#"{"mcpServers": {"rustport": {"command": "rustport", "disabled": true}}}"#
+        ));
+        assert!(!config_mentions_rustport(
+            json_p,
+            r#"{"disabledMcpServers": ["rustport"]}"#
+        ));
+
+        let toml_p = Path::new("config.toml");
+        assert!(config_mentions_rustport(
+            toml_p,
+            "[mcp_servers.\"rustport\"]\ncommand=\"/usr/local/bin/rustport\"\n"
+        ));
+        assert!(!config_mentions_rustport(
+            toml_p,
+            "# [mcp_servers.rustport]\n# command = \"rustport\"\n"
+        ));
+        assert!(!config_mentions_rustport(
+            toml_p,
+            "[mcp_servers.rustport]\nenabled = false\ncommand = \"rustport\"\n"
+        ));
+
+        let yaml_p = Path::new("config.yaml");
+        assert!(config_mentions_rustport(
+            yaml_p,
+            "mcp_servers:\n  \"rustport\":\n    command: /usr/local/bin/rustport # mcp\n    enabled: true\n"
+        ));
+        assert!(!config_mentions_rustport(
+            yaml_p,
+            "mcp_servers:\n  rustport:\n    enabled: false\n"
+        ));
+        assert!(!config_mentions_rustport(yaml_p, "rustport: false\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readonly_detection_rejects_symlinked_parent_dir_and_validates_skill_symlinks() {
+        use std::os::unix::fs::symlink;
+        let tmp = unique_temp_dir("symlink_parent_readonly");
+        let outside = tmp.join("outside");
+        let home = tmp.join("home");
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            outside.join("mcp.json"),
+            r#"{"mcpServers": {"rustport": {"command": "rustport"}}}"#,
+        )
+        .unwrap();
+        symlink(&outside, home.join(".cursor")).unwrap();
+        assert!(find_existing_native_mcp(AgentTarget::Cursor, SetupScope::Global, &home).is_none());
+
+        let canonical = home.join(CANONICAL_SKILL_REL_DIR);
+        fs::create_dir_all(&canonical).unwrap();
+        fs::write(canonical.join("SKILL.md"), "# rustport\n").unwrap();
+        fs::create_dir_all(home.join(".claude/skills")).unwrap();
+        symlink(
+            canonical_relative_target(".claude/skills/rustport"),
+            home.join(".claude/skills/rustport"),
+        )
+        .unwrap();
+        assert!(find_existing_skill_file(AgentTarget::Claude, SetupScope::Global, &home).is_some());
+
+        fs::write(outside.join("SKILL.md"), "# evil\n").unwrap();
+        fs::create_dir_all(home.join(".codex/skills")).unwrap();
+        symlink(&outside, home.join(".codex/skills/rustport")).unwrap();
+        assert!(find_existing_skill_file(AgentTarget::Codex, SetupScope::Global, &home).is_none());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn pass2_utf8_boundary_and_disabled_order_edge_cases() {
+        // 1. Multi-byte UTF-8 char straddling byte 4096 in .md must never panic.
+        let mut md = "a".repeat(4095);
+        md.push('—'); // 3-byte UTF-8 em-dash crossing byte 4096
+        md.push_str(" rustport");
+        let _ = config_mentions_rustport(Path::new("SKILL.md"), &md);
+
+        // 2. TOML: `command = "rustport"` BEFORE `enabled = false` must return false.
+        assert!(!config_mentions_rustport(
+            Path::new("config.toml"),
+            "[mcp_servers.rustport]\ncommand = \"rustport\"\nenabled = false\n"
+        ));
+        assert!(!config_mentions_rustport(
+            Path::new("config.toml"),
+            "[mcp_servers.custom]\ncommand = \"rustport\"\ndisabled = true\n"
+        ));
+
+        // 3. YAML: `command: rustport` BEFORE `enabled: false` must return false,
+        //    and a subsequent enabled sibling block must still return true.
+        assert!(!config_mentions_rustport(
+            Path::new("config.yaml"),
+            "mcp_servers:\n  rustport:\n    command: rustport\n    enabled: false\n"
+        ));
+        assert!(config_mentions_rustport(
+            Path::new("config.yaml"),
+            "mcp_servers:\n  rustport:\n    enabled: false\n  custom:\n    command: rustport\n    enabled: true\n"
+        ));
+
+        // 4. JSON: root-level unrelated `enabled: false` must not hide `mcpServers.rustport`,
+        //    and JSONC comments must be stripped cleanly.
+        assert!(config_mentions_rustport(
+            Path::new("settings.json"),
+            r#"{"enabled": false, "mcpServers": {"rustport": {"command": "rustport"}}}"#
+        ));
+        assert!(config_mentions_rustport(
+            Path::new("settings.jsonc"),
+            "// comment\n{\n  /* block */\n  \"mcpServers\": { \"rustport\": { \"command\": \"rustport\" } }\n}"
+        ));
+
+        // 5. YAML: sibling mapping or sequence item with `enabled: false` must NOT bleed
+        //    onto a preceding enabled `rustport` entry, while nested `args:`/`env:` inside
+        //    a disabled entry must NOT prematurely flush it.
+        assert!(config_mentions_rustport(
+            Path::new("config.yaml"),
+            "mcp_servers:\n  custom_a:\n    command: rustport\n  custom_b:\n    enabled: false\n"
+        ));
+        assert!(config_mentions_rustport(
+            Path::new("config.yaml"),
+            "mcp_servers:\n  - name: rustport\n    command: rustport\n  - name: other\n    enabled: false\n"
+        ));
+        assert!(!config_mentions_rustport(
+            Path::new("config.yaml"),
+            "mcp_servers:\n  rustport:\n    command: rustport\n    args:\n      - mcp\n    env:\n      RUST_LOG: info\n    enabled: false\n"
+        ));
+        assert!(config_mentions_rustport(
+            Path::new("config.yaml"),
+            "mcp_servers:\n  custom_a:\n    env:\n      FOO: bar\n    command: rustport\n  custom_b:\n    enabled: false\n"
+        ));
+        assert!(!config_mentions_rustport(
+            Path::new("config.yaml"),
+            "disabled_mcp_servers:\n  rustport:\n    command: rustport\n"
+        ));
+    }
+
 }

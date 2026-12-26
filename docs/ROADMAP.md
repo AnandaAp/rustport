@@ -1,6 +1,6 @@
-# rustport Roadmap (`v0.2.x` -> `v0.3.x`)
+# rustport Roadmap (`v0.2.x` -> `v0.4.x`)
 
-Current baseline: **`v0.3.1`** (unified Two-Tier Native GUI lowering for `egui`/`iced`, pure-`std` Tailwind v3/v4 compiler & config hooks, bounded React hooks + `hook_todo_count`, MCP 32 KiB output cap, Leptos 0.7 signal `.get()`/`vec![...]` lowering, two medium-scale real-world examples, full `@egm` Goldfish hardening, and `280` passing tests; zero external dependencies, `std`-only CLI + MCP server).
+Current baseline: **`v0.3.2`** (setup detection hotfix for modern Antigravity multi-path skills/plugin bundles, read-only native MCP detection across all **8 harnesses** including **Hermes Agent**, built on `v0.3.1`'s unified Two-Tier Native GUI lowering for `egui`/`iced` + pure-`std` Tailwind v3/v4 compiler + bounded React hooks + MCP 32 KiB cap, with full `@egm` Goldfish hardening and `301` passing tests; zero external dependencies, `std`-only CLI + MCP server).
 
 This roadmap defines the planned release sequence for `rustport` so human contributors and AI coding agents share the same scope, priorities, and invariants.
 
@@ -27,7 +27,10 @@ Feature work in `0.2.x` spans **`0.2.0` through `0.2.3`**, followed by **`0.2.4`
 | **`v0.2.4`** | Stabilization & Edge Cases | Real-world parser/converter bugfixes, regression & fuzz tests, cross-OS verification, `TEST_EVIDENCE.md` refresh |
 | **`v0.2.5`** | Agent Onboarding, Setup & `0.2.x` Freeze | First-run TTY onboarding, project-first `rustport setup` (`--copy`/`--symlink` canonical store, 7 harnesses), full schema/doc/manifest sync, `0.3.0` stability notes |
 | **`v0.3.0`** | Native GUI Hints, Verify & Auto-Update | Native GUI (`egui`/`iced`/`slint`) hints (`src/ui_hints.rs`), `verify` CLI/MCP drift loop, `setup --refresh`, safe interactive `update` |
-| **`v0.3.1`-`v0.3.4`** | Unified UI Lowering, Monorepos & Reports | Unified UI & Tailwind lowering (`egui`/`iced` native GUI modules, web Tailwind v3/v4 wiring, bounded React hooks, MCP 32 KiB cap), Native GUI interactive state/`onClick` lowering + `slint` + monorepo workspaces (`v0.3.2`), custom mapping rules (`v0.3.3`), static HTML reports (`v0.3.4`) |
+| **`v0.3.1`** | Unified UI & Tailwind Lowering | Unified Two-Tier Native GUI (`egui`/`iced`), pure-`std` Tailwind v3/v4 compiler & web config hooks, bounded React hooks, MCP 32 KiB cap |
+| **`v0.3.2`** | Setup Detection Hotfix & Hermes Agent | Multi-path Antigravity skill/plugin bundle & read-only native MCP detection across all harnesses (`setup` + `setup --refresh`), plus **Hermes Agent** (`hermes`, `mcp.hermes.yaml`) |
+| **`v0.3.3`-`v0.3.5`** | Interactive GUI, Slint, Monorepos & Reports | Native GUI interactive state/`onClick` lowering + `slint` + monorepo workspaces + `rustport.toml` v2 (`v0.3.3`), custom mapping rules (`v0.3.4`), static HTML reports (`v0.3.5`) |
+| **`v0.4.x`** | Rust 2024 Edition & MSRV `1.85+` | Migrate `rustport` and default generated scaffolds from Rust `edition = "2021"` (MSRV `1.70`) to `edition = "2024"` (MSRV `1.85+`), plus `v0.3.x` deprecation cleanup |
 
 ## `v0.2.x` Detailed Milestones
 
@@ -97,15 +100,26 @@ Focus: zero-npm agent onboarding ergonomics and a clean handoff to `0.3.x`.
   * **Closed Two-Tier Native GUI IR & Emitters (`src/gui_ir.rs`, `src/gui_emit.rs`):** Lower HTML, JSX/TSX, and Vue/Svelte/Astro SFCs (with Tailwind palette, alpha, spacing, layout, interactive/dark variants, and responsive breakpoints) into idiomatic `egui` (`eframe = "0.31"`) and `iced` (`iced = "0.13"`) modules under `src/converted/*.rs` wired into `src/main.rs`, keeping `src/ui_hints.rs` diagnostic-only and recording deduplicated `LoweringLoss` diagnostics in `PORTING_MANIFEST.json`.
   * **Web Tailwind v3/v4 config-only wiring (`src/tailwind.rs`, `src/templates.rs`):** Preserve raw Tailwind utility classes on `dioxus`/`leptos`/`yew` targets while generating config-only `tailwind.config.js`, `@source "./src/**/*.rs";`, `Dioxus.toml`, `Trunk.toml`, and `[package.metadata.leptos]` hooks (zero subprocesses).
   * **Bounded React hooks & MCP 32 KiB cap (`src/jsx_convert.rs`, `src/mcp.rs`):** Lower `useEffect` (`[]`, omitted, `[a, b]`, top-level cleanup) and `useMemo`/`useCallback`/`useContext` into tagged `TODO(rustport): hook` stubs with additive `hook_todo_count` in `status`/`verify`, and enforce a deterministic `32 KiB` cumulative byte cap with `truncated_files_count` in MCP `structuredContent`.
-* **`v0.3.2` — Native GUI Interactive Lowering, Slint Emission, Monorepo Workspaces & `rustport.toml` v2:**
-  * **Native GUI state & simple `onClick` lowering (`src/gui_ir.rs`, `src/gui_emit.rs`):** Map simple React `useState` / Vue `ref` declarations into typed fields on generated `egui` `*State` and `iced` structs, and lower deterministic literal/toggle `onClick` setters (e.g., `() => setView("dashboard")` -> `self.view = "dashboard".to_string()`, `() => setDarkMode(!darkMode)` -> `self.dark_mode = !self.dark_mode`) directly into runnable Rust updates, while preserving complex business/API/Context handlers (e.g., `handleRollback`) as explicit `// TODO(rustport):` markers.
-  * **Cleaner Native GUI widget & asset emission (`src/gui_emit.rs`):** Omit redundant `if response.clicked() { // TODO(rustport): onclick: button clicked }` blocks on `disabled` buttons without custom click handlers, and emit `egui_extras` / `TextureHandle` texture-loader hints for `<img>` elements instead of bare text-only placeholders.
+* **`v0.3.2` — Setup Detection Hotfix & Hermes Agent Support *(Hotfix for `v0.3.1`)*:**
+  * **Modern Antigravity & multi-path skill detection (`src/setup.rs`):** Update primary Antigravity skill paths to `~/.gemini/config/skills/rustport` (global) and `.agents/skills/rustport` (project), scan alternate/legacy skill paths (`.gemini/antigravity/skills/rustport`, `.gemini/antigravity/global_skills/rustport`, `.gemini/antigravity-cli/skills/rustport`, `.agent/skills/rustport`) during `setup --refresh`, and detect harness-managed plugin bundles (e.g., `~/.gemini/config/plugins/rustport/plugin.json`) read-only.
+  * **Read-only native MCP & existing-install detection across all 8 harnesses (`src/setup.rs`):** Safely inspect native MCP configs (`mcp_config.json`, `settings.json`, `.mcp.json`, `config.toml`, `mcp.json`, `opencode.json`, `config.yaml`) without modifying user files so both fresh `rustport setup` / `setup --list` and `setup --refresh` recognize already-configured installations (`already_configured`, `already_installed`, `external_plugin`, `native_mcp_ok`).
+  * **Hermes Agent harness (`src/setup.rs`, `src/completions.rs`):** Add `hermes` / `hermes-agent` (`~/.hermes/skills/rustport`, `mcp.hermes.yaml`, read-only `~/.hermes/config.yaml` detection), bringing supported harnesses from 7 to **8**.
+* **`v0.3.3` — Native GUI Interactive Lowering, Slint Emission, Monorepo Workspaces & `rustport.toml` v2:**
+  * **Native GUI state & simple `onClick` lowering (`src/gui_ir.rs`, `src/gui_emit.rs`):** Map simple React `useState` / Vue `ref` declarations into typed fields on generated `egui` `*State` and `iced` structs, and lower deterministic literal/toggle `onClick` setters (e.g., `() => setView("dashboard")` -> `self.view = "dashboard".to_string()`, `() => setDarkMode(!darkMode)` -> `self.dark_mode = !self.dark_mode`, and matching `Message`/`update` arms for `iced`) directly into runnable Rust updates, while preserving complex business/API/Context handlers (e.g., `handleRollback`) as explicit `// TODO(rustport):` markers.
+  * **Cleaner Native GUI widget & asset emission (`src/gui_emit.rs`):** Omit redundant `if response.clicked() { // TODO(rustport): onclick: button clicked }` blocks on `disabled` buttons without custom click handlers, and emit `egui_extras` / `TextureHandle` texture-loader comment hints for `<img>` elements instead of bare text-only placeholders.
   * **Slint native GUI emitter:** Extend the Two-Tier GUI IR emitter to generate `.slint` / Rust bindings alongside `egui` and `iced`.
-  * **Monorepo & multi-crate workspaces:** Detect `pnpm-workspace`, Turborepo, Nx, and Yarn workspaces and scaffold multi-crate Cargo workspaces (`crates/web`, `crates/api`, `crates/shared`), plus `rustport.toml` v2 workspace config.
-* **`v0.3.3` — Custom Mapping Rules:**
+  * **Monorepo & multi-crate workspaces:** Detect `pnpm-workspace`, Turborepo, Nx, and Yarn workspaces and scaffold multi-crate Cargo workspaces (`crates/web`, `crates/api`, `crates/shared`), plus `rustport.toml` v2 workspace config (including optional target `edition = "2021" | "2024"` for generated scaffolds while keeping `2021` as the compatible default).
+* **`v0.3.4` — Custom Mapping Rules:**
   * User-defined component, attribute, and import mappings in `rustport.toml` for internal design systems without forking `rustport`.
-* **`v0.3.4` — Rich Static Migration Reports:**
+* **`v0.3.5` — Rich Static Migration Reports:**
   * Single-file, zero-JS HTML migration report generated from `PORTING_MANIFEST.json` for team review.
+
+## `v0.4.x` Direction — Rust 2024 Edition & Modernization
+
+* **`v0.4.0` — Rust `edition = "2024"` & MSRV `1.85+` Migration:**
+  * **Crate edition & MSRV bump (`Cargo.toml`):** Migrate `rustport` itself from `edition = "2021"` (MSRV `1.70`) to `edition = "2024"` (MSRV `1.85+`), preserving zero external dependencies (`std`-only) and zero `unsafe`.
+  * **Default scaffold edition (`src/templates.rs`):** Switch default generated `Cargo.toml` scaffolds for all 8 frameworks to `edition = "2024"` (keeping `edition = "2021"` selectable via `rustport.toml`).
+  * **Deprecation cleanup:** Remove flags or config keys formally deprecated during `v0.3.x` after their full minor-release grace period.
 
 ## Deprecation & Compatibility Policy (`v0.3.x`)
 
@@ -116,7 +130,7 @@ Focus: zero-npm agent onboarding ergonomics and a clean handoff to `0.3.x`.
 * **JSON schema contract:** Within `schema_version: 1`, fields are only added — never removed, renamed, or retyped. Any breaking change to CLI JSON, `PORTING_MANIFEST.json`, `PORTING_STATE.json`, or MCP `structuredContent` bumps `schema_version` to `2`.
 * **Compatibility flags & config migration:**
   * `setup --no-prompt` and the `/update` plugin command alias remain supported across `v0.3.x` with zero breaking behavior.
-  * When `rustport.toml` v2 custom mapping rules land in `v0.3.2`, all existing `v1` keys (`framework`, `copy_assets`, `max_files`, `exclude`) stay backward-compatible; any superseded key will trigger a non-fatal warning rather than a hard failure during `v0.3.x`.
+  * When `rustport.toml` v2 custom mapping rules land in `v0.3.3`, all existing `v1` keys (`framework`, `copy_assets`, `max_files`, `exclude`) stay backward-compatible; any superseded key will trigger a non-fatal warning rather than a hard failure during `v0.3.x`.
 
 ## Working With This Roadmap (For AI Agents)
 

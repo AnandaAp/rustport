@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "framework": "dioxus",
+  "truncated": false,
+  "converted_modules": ["src/converted/page.rs", "src/converted/page_2.rs", "src/converted/auth_badge.rs"],
+  "preexisting_modules": [],
+  "module_sources": [{"module": "src/converted/page.rs", "source": "app/login/page.tsx"}, {"module": "src/converted/page_2.rs", "source": "app/register/page.tsx"}, {"module": "src/converted/auth_badge.rs", "source": "src/components/AuthBadge.tsx"}],
+  "styles": [{"source": "src/styles/theme.css", "copied_to": "assets/src/styles/theme.css", "used_by": []}],
+  "assets": [{"source": "public/brand-mark.svg", "copied_to": "assets/public/brand-mark.svg", "referenced_by": ["src/converted/page.rs"]}, {"source": "src/styles/theme.css", "copied_to": "assets/src/styles/theme.css", "referenced_by": []}],
+  "warnings": [],
+  "pending": [{"path": "app/login/page.tsx", "status": "pending"}, {"path": "app/register/page.tsx", "status": "pending"}, {"path": "src/components/AuthBadge.tsx", "status": "pending"}, {"path": "package.json", "status": "unclassified"}]
+}

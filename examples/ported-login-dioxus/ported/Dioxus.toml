@@ -1,0 +1,8 @@
+[application]
+name = "source"
+
+[web.app]
+title = "source"
+
+[web.resource]
+style = ["assets/src/styles/theme.css"]

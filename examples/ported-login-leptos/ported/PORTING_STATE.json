@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "framework": "leptos",
+  "truncated": false,
+  "converted_modules": ["src/converted/page.rs", "src/converted/page_2.rs"],
+  "preexisting_modules": [],
+  "module_sources": [{"module": "src/converted/page.rs", "source": "src/routes/login/+page.svelte"}, {"module": "src/converted/page_2.rs", "source": "src/routes/reset-password/+page.svelte"}],
+  "styles": [{"source": "src/app.css", "copied_to": "assets/src/app.css", "used_by": ["src/converted/page.rs", "src/converted/page_2.rs"]}],
+  "assets": [{"source": "src/app.css", "copied_to": "assets/src/app.css", "referenced_by": []}, {"source": "static/shield.svg", "copied_to": "assets/static/shield.svg", "referenced_by": []}],
+  "warnings": [],
+  "pending": [{"path": "src/routes/login/+page.svelte", "status": "pending"}, {"path": "src/routes/reset-password/+page.svelte", "status": "pending"}, {"path": "package.json", "status": "unclassified"}]
+}
