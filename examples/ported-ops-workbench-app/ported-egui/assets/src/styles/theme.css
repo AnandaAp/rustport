@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand: #2563eb;
+  --color-surface: #0f172a;
+  --color-accent: #10b981;
+  --color-danger: #dc2626;
+  --spacing-card: 1.5rem;
+  --radius-panel: 0.75rem;
+}
+
+body {
+  margin: 0;
+  font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+}

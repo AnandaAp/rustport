@@ -18,7 +18,7 @@ use crate::html_convert::{
 use crate::html_parser::{parse_nodes, Node};
 
 const MAX_PLACEHOLDER_CHARS: usize = 80;
-const MAX_SFC_DEPTH: usize = 64;
+const MAX_SFC_DEPTH: usize = crate::safety::MAX_NESTING_DEPTH;
 
 const INTERNAL_COMMENT_PREFIX: &str = "__RP_SFC_";
 const INTERNAL_ATTR_PREFIX: &str = "data-rp-";
@@ -51,6 +51,17 @@ impl SfcFormat {
             Self::Astro => "astro",
         }
     }
+}
+
+/// Extract lowered semantic [`Node`]s and raw `<script>` bodies from an SFC for native GUI IR ingestion.
+pub(crate) fn extract_sfc_nodes(source: &str, format: SfcFormat) -> (Vec<Node>, Vec<String>) {
+    let clean_source = html_convert::strip_internal_sentinels(source);
+    let (markup, scripts, mut notes) = extract_sfc_parts(&clean_source, format);
+    let rewritten = rewrite_markup(&markup, format);
+    let mut nodes: Vec<Node> = notes.drain(..).map(Node::Comment).collect();
+    let parsed = parse_nodes(&rewritten);
+    nodes.extend(transform_sfc_nodes(parsed, format, 0));
+    (nodes, scripts)
 }
 
 /// Convert one SFC source file into a Rust component for `target`.
@@ -398,6 +409,7 @@ fn emit_signal_prelude(
         Some("Vec::new()".to_string())
     } else {
         html_convert::rust_literal(init_trimmed)
+            .or_else(|| html_convert::rust_literal_array(init_trimmed))
             .or_else(|| html_convert::rust_member_expr(init_trimmed))
     };
     let init_expr = match simple_init {

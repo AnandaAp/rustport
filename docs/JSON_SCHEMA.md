@@ -59,7 +59,7 @@ relative to the source root with `/` separators unless noted.
 | `already_done` | number | Modules converted in a previous run, left untouched. |
 | `retried` | number | Previously skipped files processed again. |
 | `newly_converted` | number | Modules converted (or planned) by this run. |
-| `written_files` | string[] | Files written, or planned in dry-run (relative to output; includes `src/ui_hints.rs` for `egui`/`iced`/`slint` when hints are extracted, `src/routes.rs` for routed web/Axum targets, and `src/commands.rs` for Tauri). |
+| `written_files` | string[] | Files written, or planned in dry-run (relative to output; includes `src/converted/*.rs` for `dioxus`/`leptos`/`yew`/`egui`/`iced`, `src/ui_hints.rs` for `egui`/`iced`/`slint` when hints are extracted, `src/routes.rs` for routed web/Axum targets, and `src/commands.rs` for Tauri). |
 | `skipped_files` | string[] | Files not written because they already exist (no `--force`). |
 | `skipped_with_reason` | object[] | `{path, reason}` for every scanned file not converted/copied; nothing is dropped silently. |
 | `excluded_files` | string[] | Same as scan (also present in `skipped_with_reason` as `excluded_by_config`, `filtered_by_only`). |
@@ -91,11 +91,11 @@ Each entry: `id`, `name`, `category` (strings), `targets` (string[]),
 
 ## PORTING_MANIFEST.json / PORTING_STATE.json
 
-Both carry `schema_version: 1` and `tool: "rustport"`. The manifest lists
+Both carry `schema_version: 1` and `tool: "rustport"`. Note that MSRV `1.70` applies to the `rustport` CLI binary itself; generated desktop scaffolds pin upstream crates (`eframe = "0.31"`, `iced = "0.13"`) that follow their own crate MSRVs. The manifest lists
 `source_root`, the full `framework` object (same shape as one
-`frameworks --json` entry), `detected_stacks`, the scanned
+`frameworks --json` entry), `target_crate_version` (pinned minor version string such as `"0.31"` for `egui`/`eframe` or `"0.13"` for `iced`, or `null` when not pinned), `tailwind_version` (`"v3"`, `"v4"`, or `null` when no Tailwind markers are detected), `detected_stacks`, the scanned
 `html_files`/`jsx_files`/`sfc_files`/`css_files`/`asset_files`,
-`code_files_pending_port`, `excluded_files`, and `warnings`. The state file lists `framework` (id),
+`code_files_pending_port`, `excluded_files`, `warnings`, `lowering_loss_totals` (per-category totals always emitting all four canonical keys `{cosmetic_breakpoint, css_effect, inline_style, unmapped_token}`, populated by native GUI lowering), and `lowering_losses` (bounded array of at most `64` unique `{category, token, occurrences}` sample entries per project; per-file generated comments are separately capped at `12` unique tokens plus `+K more`). The state file lists `framework` (id),
 `truncated`, `converted_modules`, `preexisting_modules`,
 `module_sources` (`{module, source}`), `styles`
 (`{source, copied_to, used_by}`), `assets`
@@ -131,10 +131,13 @@ Safely reads `<output>/PORTING_STATE.json` (read-only, symlink-safe, 16 MiB cap)
   "pending": ["src/api.ts", "src/store.ts"],
   "unclassified": ["package.json"],
   "skipped_with_reason": [{"path": "src/huge.tsx", "reason": "exceeds cumulative --max-bytes limit"}],
+  "hook_todo_count": 0,
   "warnings": [],
   "next_batch": ["src/api.ts", "src/store.ts", "src/huge.tsx"]
 }
 ```
+
+`hook_todo_count` (number) counts `TODO(rustport): hook` and `TODO(rustport): cleanup` lines across deduplicated `converted_modules` and `preexisting_modules` (bounded by a 16 MiB cumulative read cap; a warning is appended to `warnings` if the cap is reached).
 
 ## `verify --json`
 
@@ -155,7 +158,9 @@ Read-only, symlink-safe output auditor (`rustport verify --output <DIR> [--limit
 | `orphaned_modules_count` | number | `.rs` files in `src/converted/` (excluding `mod.rs`) absent from `PORTING_STATE.json`. |
 | `manifest_drift_count` | number | Framework, field, or `module_sources` mismatches between state and manifest. |
 | `symlink_violations_count` | number | Deduplicated symlink/reparse or non-regular-file violations. |
-| `placeholder_total` | number | Total `{{rustport:` occurrences scanned across `src/`. |
+| `placeholder_total` | number | Total `{{rustport:` occurrences scanned across `src/` (plus unresolved `TODO(rustport)` placeholders in present `src/routes.rs`, `src/commands.rs`, and `src/ui_hints.rs`). |
+| `hook_todo_count` | number | Count of emitted `TODO(rustport): hook` and `TODO(rustport): cleanup` stubs across `src/`. |
+| `lowering_loss_count` | number | Total non-mappable or overridden styling tokens recorded in `PORTING_MANIFEST.json`. |
 | `missing_modules` | string[] | Up to `limit` missing module paths. |
 | `missing_assets` | string[] | Up to `limit` missing asset paths. |
 | `orphaned_modules` | string[] | Up to `limit` orphaned module paths. |
@@ -232,7 +237,7 @@ Scans only already-installed `SKILL.md` files (canonical `.agents/skills/rustpor
 text is a JSON object (scan, port, status, verify, update, doctor, frameworks). It is the same
 object as the CLI JSON above, and `schema_version: 1` is guaranteed: an
 object without the marker gains it as the first key. Convert tools return
-Rust source text only, so they have no `structuredContent`. The MCP server also advertises `prompts` (`prompts/list`, `prompts/get`) with built-in dry-run-first workflows (`port-project`, `continue-port`).
+Rust source text only, so they have no `structuredContent`. All MCP tool outputs enforce a cumulative `32 KiB` (`32_768` bytes) cap: when a JSON tool payload exceeds `32 KiB` even after compact serialization, file and diagnostic arrays are deterministically truncated from the tail and additive `output_truncated` (boolean `true`) and `truncated_files_count` (number of dropped array entries across file and diagnostic arrays) fields are added to both text and `structuredContent`. The MCP server also advertises `prompts` (`prompts/list`, `prompts/get`) with built-in dry-run-first workflows (`port-project`, `continue-port`).
 
 ## Exit codes
 

@@ -1,4 +1,4 @@
-//! Real-world production scenario tests spanning React/TSX, Vue 3, SvelteKit,
+﻿//! Real-world production scenario tests spanning React/TSX, Vue 3, SvelteKit,
 //! Astro, hostile untrusted markup, and full-cycle `port` -> `resume` pipelines
 //! across Dioxus, Leptos, and Yew.
 
@@ -168,8 +168,8 @@ export function CheckoutPanel({
         assert!(out.contains("discount_code: Option<String>"), "{name}:\n{out}");
 
         // Hook preludes present (including useMemo and useCallback)
-        assert!(out.contains("TODO port useMemo"), "{name}:\n{out}");
-        assert!(out.contains("TODO port useCallback"), "{name}:\n{out}");
+        assert!(out.contains("TODO(rustport): hook useMemo"), "{name}:\n{out}");
+        assert!(out.contains("TODO(rustport): hook useCallback"), "{name}:\n{out}");
         assert!(out.contains("TODO port useEffect"), "{name}:\n{out}");
 
         // Target-specific idioms
@@ -493,13 +493,13 @@ fn real_world_monorepo_cross_os_portability_and_non_html_targets() {
         }
     }
 
-    // 2. Non-HTML target (egui): JSX files accounted in skipped_with_reason, never dropped
-    let fw_egui = frameworks::find("egui").expect("egui");
-    let out_egui = base.join("out-egui");
-    let report_egui = run_port(
+    // 2. Non-HTML target (slint): JSX files accounted in skipped_with_reason, never dropped
+    let fw_slint = frameworks::find("slint").expect("slint");
+    let out_slint = base.join("out-slint");
+    let report_slint = run_port(
         &PortOptions {
             source: root.clone(),
-            output: out_egui.clone(),
+            output: out_slint.clone(),
             copy_assets: false,
             files_only: false,
             resume: false,
@@ -507,12 +507,12 @@ fn real_world_monorepo_cross_os_portability_and_non_html_targets() {
             warnings: Vec::new(),
             limits: SafetyLimits::default(),
         },
-        fw_egui,
+        fw_slint,
     )
-    .expect("monorepo egui port");
+    .expect("monorepo slint port");
 
-    assert_eq!(report_egui.converted_jsx_count, 0);
-    let no_html_skips = report_egui
+    assert_eq!(report_slint.converted_jsx_count, 0);
+    let no_html_skips = report_slint
         .skipped_with_reason
         .iter()
         .filter(|(_, reason)| reason == "framework_no_html_target")
@@ -520,18 +520,18 @@ fn real_world_monorepo_cross_os_portability_and_non_html_targets() {
     assert_eq!(
         no_html_skips, 2,
         "expected 2 skipped JSX files with framework_no_html_target: {:?}",
-        report_egui.skipped_with_reason
+        report_slint.skipped_with_reason
     );
     assert!(
-        report_egui
+        report_slint
             .skipped_with_reason
             .iter()
             .any(|(f, r)| f.ends_with("debug.log") && r == "excluded_by_config"),
         "expected debug.log excluded_by_config: {:?}",
-        report_egui.skipped_with_reason
+        report_slint.skipped_with_reason
     );
-    assert!(out_egui.join("Cargo.toml").is_file());
-    assert!(out_egui.join("PORTING_STATE.json").is_file());
+    assert!(out_slint.join("Cargo.toml").is_file());
+    assert!(out_slint.join("PORTING_STATE.json").is_file());
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -1942,4 +1942,589 @@ fn v030_beta01_e2e_regression_and_adversarial_suite() {
     }
 
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn v031_e2e_native_gui_egui_and_iced_emit_converted_modules_and_manifest_losses() {
+    let base = temp_dir("v031_native_gui_e2e");
+    let src = base.join("src_app");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(
+        src.join("index.html"),
+        r#"<!DOCTYPE html>
+<html>
+<head><style>.hero { box-shadow: 0 4px 12px #000; }</style></head>
+<body>
+  <div class="flex flex-col gap-4 p-4 bg-white dark:bg-slate-900 shadow-lg">
+    <h1>Native Control Panel</h1>
+    <input name="endpoint" placeholder="https://api.example.com" />
+    <input name="auto_sync" type="checkbox" checked />
+    <button class="bg-blue-600 hover:bg-blue-700" onclick="triggerSync()">Sync Now</button>
+  </div>
+</body>
+</html>"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/Panel.tsx"),
+        r#"export function Panel() {
+  return (
+    <section className="grid grid-cols-1 md:grid-cols-2 gap-3 p-2">
+      <p>Status: Ready</p>
+      <button onClick={() => refresh()}>Refresh</button>
+    </section>
+  );
+}"#,
+    )
+    .unwrap();
+
+    for (fw_id, expected_marker) in [
+        ("egui", "pub fn show(&mut self, ui: &mut egui::Ui)"),
+        ("iced", "pub fn update(&mut self, message: Message) -> Task<Message>"),
+    ] {
+        let fw = frameworks::find(fw_id).expect("native gui fw");
+        let out = base.join(format!("out-{fw_id}"));
+        let report = run_port(
+            &PortOptions {
+                source: src.clone(),
+                output: out.clone(),
+                copy_assets: false,
+                files_only: false,
+                resume: false,
+                exclude: Vec::new(),
+                warnings: Vec::new(),
+                limits: SafetyLimits::default(),
+            },
+            fw,
+        )
+        .unwrap_or_else(|e| panic!("native gui port {fw_id} failed: {e}"));
+
+        assert_eq!(report.converted_html_count, 1, "{fw_id} html count");
+        assert_eq!(report.converted_jsx_count, 1, "{fw_id} jsx count");
+
+        let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
+        assert!(main_rs.contains("pub mod converted;"), "{fw_id} main.rs:
+{main_rs}");
+        assert!(main_rs.contains("pub mod ui_hints;"), "{fw_id} main.rs:
+{main_rs}");
+
+        let mut checked = 0usize;
+        for rel in &report.written_files {
+            if rel.starts_with("src/converted/") && rel.ends_with(".rs") && !rel.ends_with("mod.rs") {
+                let code = fs::read_to_string(out.join(rel)).unwrap();
+                assert_balanced_rust(&format!("{fw_id}/{rel}"), &code);
+                assert!(code.contains(expected_marker), "{fw_id}/{rel} missing {expected_marker}:
+{code}");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 2, "{fw_id} converted module count");
+
+        let manifest = fs::read_to_string(out.join("PORTING_MANIFEST.json")).unwrap();
+        assert!(manifest.contains("lowering_loss_totals"), "{fw_id} manifest missing totals");
+        assert!(manifest.contains("shadow-lg"), "{fw_id} manifest missing shadow-lg loss sample");
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn v031_beta02_medium_scale_ops_workbench_e2e() {
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+    use rustport::porter::read_port_status;
+    use rustport::verify::verify_port_output;
+
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("ported-ops-workbench-app")
+        .join("source");
+    assert!(
+        source.is_dir(),
+        "expected committed medium-scale example source at {}",
+        source.display()
+    );
+
+    let base = temp_dir("v031_beta02_ops_workbench");
+    let targets = ["dioxus", "egui", "iced"];
+
+    for target_id in targets {
+        let out = base.join(format!("out_{target_id}"));
+        let fw = frameworks::find(target_id).unwrap();
+        let report = run_port(
+            &PortOptions {
+                source: source.clone(),
+                output: out.clone(),
+                copy_assets: true,
+                files_only: false,
+                resume: false,
+                exclude: vec![],
+                warnings: vec![],
+                limits: SafetyLimits::default(),
+            },
+            fw,
+        )
+        .unwrap();
+
+        assert_eq!(report.converted_html_count, 1, "{target_id}: expected index.html converted");
+        assert_eq!(report.converted_jsx_count, 9, "{target_id}: expected 9 TSX files converted");
+        assert_eq!(report.copied_assets_count, 4, "{target_id}: expected 4 assets copied");
+        assert!(report.skipped_files.is_empty(), "{target_id}: unexpected skipped files: {:?}", report.skipped_files);
+
+        // Every generated Rust file under src/converted/ must be syntactically balanced
+        // and free of leaked internal JSX sentinel bytes (\u{2}, \u{3}).
+        let conv_dir = out.join("src").join("converted");
+        let mut rs_count = 0usize;
+        for entry in fs::read_dir(&conv_dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                rs_count += 1;
+                let code = fs::read_to_string(&p).unwrap();
+                assert_balanced_rust(&format!("ops_workbench/{target_id}/{}", p.display()), &code);
+                assert!(
+                    !code.contains('\u{2}') && !code.contains('\u{3}'),
+                    "{target_id}: leaked internal JSX sentinel in {}:\n{code}",
+                    p.display()
+                );
+            }
+        }
+        assert!(rs_count >= 11, "{target_id}: expected 10 converted modules + mod.rs, got {rs_count}");
+
+        // Status & verify consistency on the medium-scale app.
+        let status = read_port_status(&out, 20).unwrap();
+        assert_eq!(status.converted_modules.len(), 10, "{target_id}: status converted count");
+        assert!(
+            status.pending_files.iter().any(|p| p == "src/api/opsClient.ts"),
+            "{target_id}: non-UI API client must be tracked in pending"
+        );
+        assert!(
+            status.pending_files.iter().any(|p| p == "src/store/incidentStore.ts"),
+            "{target_id}: non-UI store must be tracked in pending"
+        );
+
+        let verification = verify_port_output(&out, 50).unwrap();
+        assert!(
+            verification.passed,
+            "{target_id}: verify_port_output failed: missing={:?} drift={:?} placeholders={:?}",
+            verification.missing_modules,
+            verification.manifest_drift,
+            verification.placeholders
+        );
+        assert_eq!(
+            status.hook_todo_count, verification.hook_todo_count,
+            "{target_id}: status and verify must agree on hook_todo_count"
+        );
+
+        let manifest_raw = fs::read_to_string(out.join("PORTING_MANIFEST.json")).unwrap();
+        let manifest = rustport::json::parse(&manifest_raw).unwrap();
+        let dashboard_rs = fs::read_to_string(conv_dir.join("dashboard.rs")).unwrap();
+        let incident_rs = fs::read_to_string(conv_dir.join("incident_row.rs")).unwrap();
+
+        match target_id {
+            "dioxus" => {
+                // Tailwind v4 @source wiring + Dioxus.toml + raw classes preserved.
+                let theme_css = fs::read_to_string(out.join("assets/src/styles/theme.css")).unwrap();
+                assert!(theme_css.contains("@source"), "expected Tailwind v4 @source injection:\n{theme_css}");
+                assert!(out.join("Dioxus.toml").is_file(), "expected Dioxus.toml");
+                assert!(
+                    dashboard_rs.contains("grid-cols-1 md:grid-cols-2 lg:grid-cols-4"),
+                    "Dioxus must preserve raw Tailwind responsive classes"
+                );
+                assert!(
+                    dashboard_rs.contains("use_effect")
+                        && dashboard_rs.contains("hook useContext")
+                        && dashboard_rs.contains("hook useMemo")
+                        && dashboard_rs.contains("hook useCallback")
+                        && dashboard_rs.contains("cleanup detected in useEffect")
+                        && dashboard_rs.contains("opaque-deps"),
+                    "Dioxus dashboard missing expected v0.3.1 hook lowering:\n{dashboard_rs}"
+                );
+                assert_eq!(status.hook_todo_count, 8, "expected 8 hook TODOs across ops workbench");
+                assert_eq!(verification.lowering_loss_count, 0);
+            }
+            "egui" => {
+                let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
+                assert!(main_rs.contains("pub mod converted;"), "{main_rs}");
+                assert!(main_rs.contains("pub mod ui_hints;"), "{main_rs}");
+                // Custom @theme tokens resolved (`--color-brand: #2563eb`, `--color-accent: #10b981`).
+                assert!(
+                    dashboard_rs.contains("egui::Color32::from_rgb(16, 185, 129)"),
+                    "expected @theme --color-accent resolved in egui:\n{dashboard_rs}"
+                );
+                // Typed state slots extracted cleanly from JSX value/checked expressions.
+                assert!(dashboard_rs.contains("pub search_query: String,"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("pub only_unacked: bool,"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("search_query: String::new(),"), "{dashboard_rs}");
+                // Responsive grid branching + dark mode + HTML disabled vs Tailwind disabled:.
+                assert!(dashboard_rs.contains("ui.available_width() >= 1024.0"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("ui.available_width() >= 768.0"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("ui.visuals().dark_mode"), "{dashboard_rs}");
+                assert!(incident_rs.contains("ui.add_enabled(true, egui::Button::new(\"Acknowledge\"))"), "{incident_rs}");
+                assert!(incident_rs.contains("ui.add_enabled(false, egui::Button::new(\"Escalate (Locked)\"))"), "{incident_rs}");
+                assert_eq!(
+                    manifest.get("target_crate_version"),
+                    Some(&rustport::json::Value::String("0.31".to_string()))
+                );
+                assert_eq!(verification.lowering_loss_count, 33, "expected 33 lowering losses for egui ops workbench");
+            }
+            "iced" => {
+                let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
+                assert!(main_rs.contains("pub mod converted;"), "{main_rs}");
+                assert!(main_rs.contains("pub mod ui_hints;"), "{main_rs}");
+                assert!(dashboard_rs.contains("pub search_query: String,"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("pub only_unacked: bool,"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("SetSearchQuery(String),"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("SetOnlyUnacked(bool),"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("theme.extended_palette().is_dark"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("responsive(move |size|"), "{dashboard_rs}");
+                assert!(dashboard_rs.contains("scrollable("), "{dashboard_rs}");
+                assert!(incident_rs.contains(".on_press(Message::OnAcknowledge)"), "{incident_rs}");
+                assert!(!incident_rs.contains(".on_press(Message::OnEscalateLocked)"), "{incident_rs}");
+                assert_eq!(
+                    manifest.get("target_crate_version"),
+                    Some(&rustport::json::Value::String("0.13".to_string()))
+                );
+                assert_eq!(verification.lowering_loss_count, 33, "expected 33 lowering losses for iced ops workbench");
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    // Verify MCP server handles scan/status/verify on the medium-scale app within the 32 KiB cap.
+    let dioxus_out = base.join("out_dioxus");
+    let src_escaped = source.to_string_lossy().replace('\\', "\\\\");
+    let out_escaped = dioxus_out.to_string_lossy().replace('\\', "\\\\");
+    let mcp_req = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"scan\",\"arguments\":{{\"source\":\"{src_escaped}\"}}}}}}\n\
+         {{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"status\",\"arguments\":{{\"output\":\"{out_escaped}\"}}}}}}\n\
+         {{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"verify\",\"arguments\":{{\"output\":\"{out_escaped}\"}}}}}}\n"
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rustport"))
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(mcp_req.as_bytes()).unwrap();
+    let mcp_out = child.wait_with_output().unwrap();
+    assert_eq!(mcp_out.status.code(), Some(0));
+    let lines: Vec<String> = String::from_utf8(mcp_out.stdout)
+        .unwrap()
+        .lines()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(lines.len(), 3, "expected 3 MCP responses");
+    for (idx, line) in lines.iter().enumerate() {
+        let parsed = rustport::json::parse(line)
+            .unwrap_or_else(|e| panic!("MCP response #{idx} invalid JSON ({e}): {line}"));
+        let result = parsed.get("result").expect("missing MCP result");
+        let text = result
+            .get("content")
+            .and_then(|c| match c { rustport::json::Value::Array(a) => a.first(), _ => None })
+            .and_then(|o| o.get("text"))
+            .and_then(|v| v.as_str())
+            .expect("missing MCP content[0].text");
+        assert!(
+            text.len() <= 32 * 1024,
+            "MCP response #{idx} exceeded 32 KiB cap: {} bytes",
+            text.len()
+        );
+        assert_ne!(
+            result.get("isError"),
+            Some(&rustport::json::Value::Bool(true)),
+            "MCP response #{idx} returned isError=true: {line}"
+        );
+        let sc = result
+            .get("structuredContent")
+            .unwrap_or_else(|| panic!("MCP response #{idx} missing structuredContent"));
+        if idx == 1 {
+            assert_eq!(sc.get("framework"), Some(&rustport::json::Value::String("dioxus".to_string())));
+            assert_eq!(sc.get("hook_todo_count"), Some(&rustport::json::Value::Number(8.0)));
+        } else if idx == 2 {
+            assert_eq!(sc.get("passed"), Some(&rustport::json::Value::Bool(true)));
+            assert_eq!(sc.get("hook_todo_count"), Some(&rustport::json::Value::Number(8.0)));
+        }
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn v031_beta03_medium_scale_release_studio_e2e() {
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+    use rustport::porter::read_port_status;
+    use rustport::verify::verify_port_output;
+
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("ported-release-studio-app")
+        .join("source");
+    assert!(
+        source.is_dir(),
+        "expected committed medium-scale Release Studio source at {}",
+        source.display()
+    );
+
+    let base_guard = TempDirGuard(temp_dir("v031_beta03_release_studio"));
+    let base = &base_guard.0;
+
+    // 1. Web UI targets (Leptos + Yew): Vue 3 SFC semantic lowering + Tailwind v3 wiring.
+    for target_id in ["leptos", "yew"] {
+        let out = base.join(format!("out_{target_id}"));
+        let fw = frameworks::find(target_id).unwrap();
+        let report = run_port(
+            &PortOptions {
+                source: source.clone(),
+                output: out.clone(),
+                copy_assets: true,
+                files_only: false,
+                resume: false,
+                exclude: vec![],
+                warnings: vec![],
+                limits: SafetyLimits::default(),
+            },
+            fw,
+        )
+        .unwrap();
+
+        assert_eq!(report.converted_sfc_count, 5, "{target_id}: expected 5 Vue SFC files converted");
+        assert_eq!(report.copied_assets_count, 3, "{target_id}: expected 3 assets copied");
+        assert!(report.skipped_files.is_empty(), "{target_id}: unexpected skipped files");
+
+        let conv_dir = out.join("src").join("converted");
+        for entry in fs::read_dir(&conv_dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                let code = fs::read_to_string(&p).unwrap();
+                assert_balanced_rust(&format!("release_studio/{target_id}/{}", p.display()), &code);
+                assert!(!code.contains('\u{2}') && !code.contains('\u{3}'));
+            }
+        }
+
+        let idx_rs = fs::read_to_string(conv_dir.join("index.rs")).unwrap();
+        assert!(idx_rs.contains("bg-studio"), "{target_id}: custom Tailwind v3 class dropped");
+        assert!(idx_rs.contains("assets/public/studio-icon.svg"), "{target_id}: asset rewrite missing");
+        if target_id == "leptos" {
+            assert!(
+                idx_rs.contains(r#"let (releases, set_releases) = signal(vec!["v0.3.1-beta03", "v0.3.1-beta02", "v0.3.0"]);"#),
+                "leptos: expected homogeneous Vue ref array lowered to vec![...]:\n{idx_rs}"
+            );
+            assert!(idx_rs.contains("<Show when=move || show_drafts.get()"), "{idx_rs}");
+            assert!(idx_rs.contains("each=move || releases.get()"), "{idx_rs}");
+            let id_rs = fs::read_to_string(conv_dir.join("id.rs")).unwrap();
+            assert!(id_rs.contains("<Show when=move || verified.get()"), "{id_rs}");
+            assert!(id_rs.contains("<Show when=move || freeze_window.get()>"), "{id_rs}");
+        }
+        assert!(out.join("tailwind.config.js").is_file(), "{target_id}: tailwind.config.js missing");
+        let idx_html = fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(idx_html.contains("assets/assets/css/main.css"), "{target_id}: main.css not wired");
+        assert!(!idx_html.contains("status.module.css"), "{target_id}: CSS module leaked globally");
+
+        let verification = verify_port_output(&out, 50).unwrap();
+        assert!(verification.passed, "{target_id}: verify failed");
+    }
+
+    // Verify PORTING_MANIFEST.json & PORTING_STATE.json invariants on out_leptos.
+    let leptos_out = base.join("out_leptos");
+    let manifest_raw = fs::read_to_string(leptos_out.join("PORTING_MANIFEST.json")).unwrap();
+    let manifest_val = rustport::json::parse(&manifest_raw).unwrap();
+    assert_eq!(manifest_val.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+    assert_eq!(
+        manifest_val.get("tailwind_version"),
+        Some(&rustport::json::Value::String("v3".to_string()))
+    );
+    let stacks = manifest_val
+        .get("detected_stacks")
+        .and_then(|v| match v { rustport::json::Value::Array(a) => Some(a), _ => None })
+        .unwrap();
+    for expected in ["Electron (Desktop)", "Nuxt (Web)", "Vue (Web)", "Node.js Backend"] {
+        assert!(
+            stacks.contains(&rustport::json::Value::String(expected.to_string())),
+            "missing stack {expected} in {manifest_raw}"
+        );
+    }
+    let state_raw = fs::read_to_string(leptos_out.join("PORTING_STATE.json")).unwrap();
+    let state_val = rustport::json::parse(&state_raw).unwrap();
+    assert_eq!(state_val.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+    assert_eq!(
+        state_val.get("framework"),
+        Some(&rustport::json::Value::String("leptos".to_string()))
+    );
+
+    // 2. Native GUI target (egui): Vue SFC + tailwind.config.js custom tokens (#4f46e5 -> 79, 70, 229).
+    let egui_out = base.join("out_egui");
+    let egui_fw = frameworks::find("egui").unwrap();
+    let egui_rep = run_port(
+        &PortOptions {
+            source: source.clone(),
+            output: egui_out.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        egui_fw,
+    )
+    .unwrap();
+    assert_eq!(egui_rep.converted_sfc_count, 5);
+    assert!(egui_rep.skipped_files.is_empty(), "egui: unexpected skipped files");
+    let egui_manifest_raw = fs::read_to_string(egui_out.join("PORTING_MANIFEST.json")).unwrap();
+    let egui_manifest = rustport::json::parse(&egui_manifest_raw).unwrap();
+    let loss_totals = egui_manifest.get("lowering_loss_totals").unwrap();
+    assert_eq!(loss_totals.get("inline_style"), Some(&rustport::json::Value::Number(0.0)));
+    assert_eq!(loss_totals.get("unmapped_token"), Some(&rustport::json::Value::Number(6.0)));
+    let egui_index = fs::read_to_string(egui_out.join("src/converted/index.rs")).unwrap();
+    assert_balanced_rust("release_studio/egui/index.rs", &egui_index);
+    assert!(!egui_index.contains('\u{2}') && !egui_index.contains('\u{3}'));
+    assert!(
+        egui_index.contains("SFC <script>"),
+        "expected Vue <script> summary in egui output:\n{egui_index}"
+    );
+    assert!(
+        egui_index.contains("egui::Color32::from_rgb(79, 70, 229)"),
+        "expected tailwind.config.js custom color `studio` (#4f46e5) resolved in egui:\n{egui_index}"
+    );
+    let egui_id = fs::read_to_string(egui_out.join("src/converted/id.rs")).unwrap();
+    assert_balanced_rust("release_studio/egui/id.rs", &egui_id);
+    assert!(egui_id.contains(r#"ui.add_enabled(true, egui::Button::new("Verify Signatures"))"#), "{egui_id}");
+    assert!(egui_id.contains(r#"ui.add_enabled(false, egui::Button::new("Publish (Freeze Window)"))"#), "{egui_id}");
+    assert!(verify_port_output(&egui_out, 50).unwrap().passed);
+
+    // 3. Backend target (Axum 0.8): Express routes across multiple files.
+    let axum_out = base.join("out_axum");
+    let axum_fw = frameworks::find("axum").unwrap();
+    let axum_rep = run_port(
+        &PortOptions {
+            source: source.clone(),
+            output: axum_out.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        axum_fw,
+    )
+    .unwrap();
+    assert!(axum_rep.skipped_files.is_empty(), "axum: unexpected skipped files");
+    assert_eq!(axum_rep.copied_assets_count, 3, "axum: expected 3 assets copied");
+    let routes_rs = fs::read_to_string(axum_out.join("src/routes.rs")).unwrap();
+    assert_balanced_rust("release_studio/axum/routes.rs", &routes_rs);
+    assert!(routes_rs.contains("/api/channels/{name}/freeze"), "{routes_rs}");
+    assert!(routes_rs.contains("/api/releases/{id}/artifacts/{*file_path}"), "{routes_rs}");
+    assert!(routes_rs.contains("get(get_api_releases_id).delete(delete_api_releases_id)"), "{routes_rs}");
+    assert!(verify_port_output(&axum_out, 50).unwrap().passed);
+
+    // 4. Desktop IPC target (Tauri v2): Electron ipcMain.handle + ipcRenderer.invoke merge.
+    let tauri_out = base.join("out_tauri");
+    let tauri_fw = frameworks::find("tauri").unwrap();
+    let tauri_rep = run_port(
+        &PortOptions {
+            source: source.clone(),
+            output: tauri_out.clone(),
+            copy_assets: true,
+            files_only: false,
+            resume: false,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        tauri_fw,
+    )
+    .unwrap();
+    assert!(tauri_rep.skipped_files.is_empty(), "tauri: unexpected skipped files");
+    assert_eq!(tauri_rep.copied_assets_count, 3, "tauri: expected 3 assets copied");
+    let cmds_rs = fs::read_to_string(tauri_out.join("src/commands.rs")).unwrap();
+    assert_balanced_rust("release_studio/tauri/commands.rs", &cmds_rs);
+    for fn_name in [
+        "studio_open_bundle",
+        "studio_sign_artifact",
+        "studio_export_notes",
+        "studio_check_updates",
+    ] {
+        assert!(cmds_rs.contains(&format!("pub async fn {fn_name}(")), "missing {fn_name}:\n{cmds_rs}");
+    }
+    assert!(verify_port_output(&tauri_out, 50).unwrap().passed);
+
+    // 5. MCP scan/status/verify on Release Studio Leptos output within 32 KiB cap.
+    let st = read_port_status(&leptos_out, 20).unwrap();
+    assert_eq!(st.converted_modules.len(), 5);
+    let src_json = rustport::json::escape(&source.to_string_lossy());
+    let out_json = rustport::json::escape(&leptos_out.to_string_lossy());
+    let mcp_req = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"scan\",\"arguments\":{{\"source\":{src_json}}}}}}}\n\
+         {{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"status\",\"arguments\":{{\"output\":{out_json}}}}}}}\n\
+         {{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"verify\",\"arguments\":{{\"output\":{out_json}}}}}}}\n"
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rustport"))
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(mcp_req.as_bytes()).unwrap();
+    let mcp_out = child.wait_with_output().unwrap();
+    assert_eq!(
+        mcp_out.status.code(),
+        Some(0),
+        "mcp exited non-zero; stderr:\n{}",
+        String::from_utf8_lossy(&mcp_out.stderr)
+    );
+    let lines: Vec<String> = String::from_utf8(mcp_out.stdout)
+        .unwrap()
+        .lines()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    for (idx, line) in lines.iter().enumerate() {
+        let parsed = rustport::json::parse(line).unwrap();
+        let result = parsed.get("result").unwrap();
+        assert_ne!(result.get("isError"), Some(&rustport::json::Value::Bool(true)), "{line}");
+        let text = result
+            .get("content")
+            .and_then(|c| match c { rustport::json::Value::Array(a) => a.first(), _ => None })
+            .and_then(|o| o.get("text"))
+            .and_then(|v| v.as_str())
+            .unwrap();
+        assert!(text.len() <= 32 * 1024);
+        let sc = result.get("structuredContent").unwrap();
+        if idx == 0 {
+            assert_eq!(sc.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
+            assert_eq!(sc.get("total_files"), Some(&rustport::json::Value::Number(15.0)));
+            let scan_stacks = sc
+                .get("detected_stacks")
+                .and_then(|v| match v { rustport::json::Value::Array(a) => Some(a), _ => None })
+                .unwrap();
+            for expected in ["Electron (Desktop)", "Nuxt (Web)", "Vue (Web)", "Node.js Backend"] {
+                assert!(
+                    scan_stacks.contains(&rustport::json::Value::String(expected.to_string())),
+                    "scan missing stack {expected}: {line}"
+                );
+            }
+            let scan_sfcs = sc
+                .get("sfc_files")
+                .and_then(|v| match v { rustport::json::Value::Array(a) => Some(a), _ => None })
+                .unwrap();
+            assert_eq!(scan_sfcs.len(), 5, "scan expected 5 sfc_files: {line}");
+        } else if idx == 1 {
+            assert_eq!(sc.get("framework"), Some(&rustport::json::Value::String("leptos".to_string())));
+        } else if idx == 2 {
+            assert_eq!(sc.get("passed"), Some(&rustport::json::Value::Bool(true)));
+        }
+    }
 }

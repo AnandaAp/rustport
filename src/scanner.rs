@@ -32,6 +32,8 @@ pub struct ProjectScan {
     /// Files excluded by `rustport.toml` exclude patterns. Reported,
     /// never silently dropped; not counted in `total_files`.
     pub excluded_files: Vec<String>,
+    /// Detected Tailwind CSS major version (`"v3"` or `"v4"`), if present.
+    pub tailwind_version: Option<String>,
     /// Config warnings (unknown keys/sections), surfaced in output.
     pub warnings: Vec<String>,
 }
@@ -202,11 +204,17 @@ pub fn scan_project_with_config(
         code_files: Vec::new(),
         other_files: Vec::new(),
         excluded_files: Vec::new(),
+        tailwind_version: None,
         warnings: warnings.to_vec(),
     };
 
     walk_dir(&root, limits, exclude, &mut scan)?;
     detect_stacks(&root, &mut scan);
+    let mut tw_candidates = scan.code_files.clone();
+    tw_candidates.extend(scan.other_files.iter().cloned());
+    scan.tailwind_version =
+        crate::tailwind::detect_tailwind_version(&root, &scan.css_files, &tw_candidates)
+            .map(|v| v.as_str().to_string());
     recommend_frameworks(&mut scan);
 
     scan.html_files.sort();

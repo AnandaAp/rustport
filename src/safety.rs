@@ -7,6 +7,73 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Maximum allowed length (bytes) for a CLI/MCP `--component` name.
 pub const MAX_COMPONENT_NAME_BYTES: usize = 128;
 
+/// Maximum bytes scanned inside a single `<style>`, `<script>`, or Tailwind config block.
+pub const MAX_BLOCK_SCAN_BYTES: usize = 64 * 1024;
+/// Maximum nesting depth for HTML/JSX/SFC trees, CSS blocks, and JS hook expressions.
+pub const MAX_NESTING_DEPTH: usize = 64;
+/// Maximum extracted items per block (style declarations, handler summaries, custom tokens).
+pub const MAX_EXTRACTED_ITEMS: usize = 256;
+/// Maximum image candidates accepted in a single HTML `srcset` attribute.
+pub const MAX_SRCSET_CANDIDATES: usize = 32;
+/// Maximum byte length of a single URL inside an HTML `srcset` attribute.
+pub const MAX_SRCSET_URL_BYTES: usize = 2048;
+
+/// Category of source span that hit a scanner cap or unsupported syntax boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpaqueSpanKind {
+    StyleBlock,
+    ScriptBlock,
+    TailwindConfig,
+    HookDeps,
+    Srcset,
+    GuiTree,
+}
+
+/// Reason a bounded single-pass scanner halted and emitted an [`OpaqueSpan`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpaqueSpanReason {
+    ByteCap,
+    DepthCap,
+    ItemCap,
+    UnsupportedSyntax,
+}
+
+/// Diagnostic record emitted when a bounded `O(n)` scanner halts on a cap or unsupported span.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpaqueSpan {
+    pub kind: OpaqueSpanKind,
+    pub byte_offset: usize,
+    pub reason: OpaqueSpanReason,
+}
+
+/// Category of non-mappable or statically resolved styling recorded during lowering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LoweringLossCategory {
+    CssEffect,
+    CosmeticBreakpoint,
+    InlineStyle,
+    UnmappedToken,
+}
+
+impl LoweringLossCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CssEffect => "css_effect",
+            Self::CosmeticBreakpoint => "cosmetic_breakpoint",
+            Self::InlineStyle => "inline_style",
+            Self::UnmappedToken => "unmapped_token",
+        }
+    }
+}
+
+/// Deduplicated diagnostic record for a non-mappable or overridden styling token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoweringLoss {
+    pub category: LoweringLossCategory,
+    pub token: String,
+    pub occurrences: usize,
+}
+
 static STAGED_TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 /// Validate a user/agent-supplied component name consistently across CLI and MCP.
@@ -999,13 +1066,16 @@ pub fn open_staged_write_nofollow(
 pub fn escape_rust_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
+        if is_bidi_or_zero_width(ch) {
+            continue;
+        }
         match ch {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
             c => out.push(c),
         }
     }
@@ -1116,6 +1186,168 @@ pub fn is_rust_keyword(s: &str) -> bool {
             | "await"
             | "dyn"
     )
+}
+
+/// Return true if `c` is a Unicode bidirectional override or zero-width character
+/// that could spoof generated code or terminal output.
+pub fn is_bidi_or_zero_width(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+/// Return true if `c` is an ASCII/Unicode control character, BiDi override, or zero-width char.
+pub fn is_control_or_bidi(c: char) -> bool {
+    c.is_control() || is_bidi_or_zero_width(c)
+}
+
+/// Strip ASCII/Unicode control characters (`\x00..=\x1F`, `\x7F`), BiDi overrides
+/// (`U+202A..=U+202E`, `U+2066..=U+2069`), and zero-width characters
+/// (`U+200B..=U+200D`, `U+FEFF`).
+pub fn strip_control_and_bidi(raw: &str) -> String {
+    raw.chars().filter(|&c| !is_control_or_bidi(c)).collect()
+}
+
+/// Strip control/BiDi/zero-width characters and escape a string for safe inclusion
+/// inside a Rust double-quoted string literal using `char::escape_debug`.
+pub fn escape_rust_string_literal(raw: &str) -> String {
+    let cleaned = strip_control_and_bidi(raw);
+    let mut out = String::with_capacity(cleaned.len());
+    for ch in cleaned.chars() {
+        for esc in ch.escape_debug() {
+            out.push(esc);
+        }
+    }
+    out
+}
+
+/// Format untrusted source text as an escaped single-line `//` Rust comment.
+/// Never emits `/* ... */`; normalizes newlines to spaces and strips control/BiDi/zero-width chars.
+pub fn format_single_line_comment(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        if ch == '\r' || ch == '\n' || ch == '\t' {
+            if !prev_space && !cleaned.is_empty() {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+        } else if is_control_or_bidi(ch) {
+            continue;
+        } else if ch == ' ' {
+            if !prev_space && !cleaned.is_empty() {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+        } else {
+            cleaned.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "//".to_string()
+    } else {
+        format!("// {trimmed}")
+    }
+}
+
+/// Return true if `s` is a strict or reserved Rust keyword or `_`.
+pub fn is_rust_reserved_ident(s: &str) -> bool {
+    is_rust_keyword(s)
+        || matches!(
+            s,
+            "_" | "abstract"
+                | "become"
+                | "box"
+                | "do"
+                | "final"
+                | "macro"
+                | "override"
+                | "priv"
+                | "try"
+                | "typeof"
+                | "unsized"
+                | "virtual"
+                | "yield"
+                | "gen"
+        )
+}
+
+/// Sanitize arbitrary source text into a safe ASCII `[A-Za-z0-9_]` Rust identifier.
+/// Empty post-sanitization strings fall back to `"item"`; leading digits and
+/// Rust keywords/reserved identifiers (`self`, `Self`, `super`, `crate`, `_`) are
+/// prefixed with `r_`.
+pub fn sanitize_rust_ident(raw: &str) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = raw.chars().collect();
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch.is_ascii_uppercase() {
+            let prev_raw = if i > 0 { Some(chars[i - 1]) } else { None };
+            let next_is_lower = chars.get(i + 1).is_some_and(|c| c.is_ascii_lowercase());
+            if !out.is_empty() && !out.ends_with('_') {
+                if let Some(p) = prev_raw {
+                    if p.is_ascii_lowercase()
+                        || p.is_ascii_digit()
+                        || (p.is_ascii_uppercase() && next_is_lower)
+                    {
+                        out.push('_');
+                    }
+                }
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+        } else if !out.is_empty() && !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    let trimmed = out.trim_matches('_').to_string();
+    if trimmed.is_empty() {
+        return "item".to_string();
+    }
+    let starts_digit = trimmed
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_digit())
+        .unwrap_or(false);
+    if starts_digit || is_rust_reserved_ident(&trimmed) {
+        format!("r_{trimmed}")
+    } else {
+        trimmed
+    }
+}
+
+/// Per-scope deterministic Rust identifier allocator appending `_2`, `_3`, ... on collision.
+#[derive(Debug, Default, Clone)]
+pub struct ScopeIdentRegistry {
+    used: std::collections::HashSet<String>,
+}
+
+impl ScopeIdentRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn allocate(&mut self, raw: &str) -> String {
+        let base = sanitize_rust_ident(raw);
+        if self.used.insert(base.clone()) {
+            return base;
+        }
+        let mut suffix: usize = 2;
+        loop {
+            let candidate = format!("{base}_{suffix}");
+            if self.used.insert(candidate.clone()) {
+                return candidate;
+            }
+            suffix = suffix.saturating_add(1);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1356,5 +1588,70 @@ mod tests {
         assert_eq!(fs::read_to_string(&hardlink).unwrap(), "original");
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn shared_scanner_caps_and_opaque_span_contracts() {
+        assert_eq!(MAX_BLOCK_SCAN_BYTES, 64 * 1024);
+        assert_eq!(MAX_NESTING_DEPTH, 64);
+        assert_eq!(MAX_EXTRACTED_ITEMS, 256);
+        assert_eq!(MAX_SRCSET_CANDIDATES, 32);
+        assert_eq!(MAX_SRCSET_URL_BYTES, 2048);
+
+        let span = OpaqueSpan {
+            kind: OpaqueSpanKind::StyleBlock,
+            byte_offset: 65536,
+            reason: OpaqueSpanReason::ByteCap,
+        };
+        assert_eq!(span.kind, OpaqueSpanKind::StyleBlock);
+        assert_eq!(span.reason, OpaqueSpanReason::ByteCap);
+    }
+
+    #[test]
+    fn rust_ident_sanitization_prefixing_fallback_and_collisions() {
+        assert_eq!(sanitize_rust_ident("!!!"), "item");
+        assert_eq!(sanitize_rust_ident("___"), "item");
+        assert_eq!(sanitize_rust_ident("123-do!@#Thing()"), "r_123_do_thing");
+        assert_eq!(sanitize_rust_ident("self"), "r_self");
+        assert_eq!(sanitize_rust_ident("super"), "r_super");
+        assert_eq!(sanitize_rust_ident("crate"), "r_crate");
+        assert_eq!(sanitize_rust_ident("type"), "r_type");
+        assert_eq!(sanitize_rust_ident("submitForm"), "submit_form");
+
+        let mut scope = ScopeIdentRegistry::new();
+        assert_eq!(scope.allocate("foo-bar()"), "foo_bar");
+        assert_eq!(scope.allocate("foo_bar()"), "foo_bar_2");
+        assert_eq!(scope.allocate("foo.bar"), "foo_bar_3");
+        assert_eq!(scope.allocate("!!!"), "item");
+        assert_eq!(scope.allocate("???"), "item_2");
+
+        // Pre-existing `_2` identifier is skipped deterministically.
+        assert_eq!(scope.allocate("dup_2"), "dup_2");
+        assert_eq!(scope.allocate("dup"), "dup");
+        assert_eq!(scope.allocate("dup"), "dup_3");
+    }
+
+    #[test]
+    fn string_escaping_bidi_stripping_and_single_line_comments() {
+        let hostile = "hello \" */ unsafe { panic!(); } /*\n\r\u{202E}\u{200B}\u{FEFF}\x07";
+        let escaped = escape_rust_string_literal(hostile);
+        assert!(!escaped.contains('\n'));
+        assert!(!escaped.contains('\u{202E}'));
+        assert!(!escaped.contains('\u{200B}'));
+        assert!(!escaped.contains('\u{FEFF}'));
+        assert!(escaped.contains("\\\""));
+
+        let comment = format_single_line_comment("line1\n*/ unsafe { } /*\r\n\u{202E}line2");
+        assert!(comment.starts_with("// "));
+        assert!(!comment.contains('\n'));
+        assert!(!comment.contains('\r'));
+        assert!(!comment.contains('\u{202E}'));
+        assert_eq!(format_single_line_comment(" \n\u{202E}\u{FEFF} "), "//");
+
+        let esc_std = escape_rust_str("abc\u{202E}\u{200B}\u{FEFF}\x7fdef");
+        assert!(!esc_std.contains('\u{202E}'));
+        assert!(!esc_std.contains('\u{200B}'));
+        assert!(!esc_std.contains('\u{FEFF}'));
+        assert!(esc_std.contains("\\u{7f}"));
     }
 }

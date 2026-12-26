@@ -440,3 +440,264 @@ fn port_files_only_generates_only_rs_files() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn verify_audits_present_gated_artifacts_and_passes_v030_repo_without_ui_hints() {
+    let base = std::env::temp_dir().join(format!(
+        "rustport_v031_verify_gated_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("src")).unwrap();
+
+    // Minimal v0.3.0-style egui output without src/ui_hints.rs.
+    std::fs::write(
+        base.join("PORTING_STATE.json"),
+        r#"{"schema_version":1,"tool":"rustport","framework":"egui","truncated":false,"converted_modules":[],"preexisting_modules":[],"module_sources":[],"styles":[],"assets":[],"warnings":[],"pending":[]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        base.join("PORTING_MANIFEST.json"),
+        r#"{"schema_version":1,"tool":"rustport","framework":{"id":"egui"},"html_files":[],"jsx_files":[],"sfc_files":[],"css_files":[],"asset_files":[],"code_files_pending_port":[],"excluded_files":[],"warnings":[]}"#,
+    )
+    .unwrap();
+    std::fs::write(base.join("src").join("main.rs"), "fn main() {}\n").unwrap();
+
+    // 1. Absent src/ui_hints.rs passes cleanly on upgrade.
+    let clean = rustport::verify::verify_port_output(&base, 50).unwrap();
+    assert!(clean.passed, "v0.3.0 repo without ui_hints.rs should pass: {:?}", clean.manifest_drift);
+    assert_eq!(clean.hook_todo_count, 0);
+    assert_eq!(clean.lowering_loss_count, 0);
+
+    // 2. Present src/routes.rs with unbalanced braces and src/commands.rs with TODO(rustport) are audited.
+    std::fs::write(base.join("src").join("routes.rs"), "pub fn routes() {\n").unwrap();
+    std::fs::write(
+        base.join("src").join("commands.rs"),
+        "pub fn cmd() { // TODO(rustport): implement handler\n}\n",
+    )
+    .unwrap();
+    let audited = rustport::verify::verify_port_output(&base, 50).unwrap();
+    assert!(!audited.passed);
+    assert!(
+        audited
+            .manifest_drift
+            .iter()
+            .any(|m| m.contains("src/routes.rs") && m.contains("unbalanced")),
+        "expected unbalanced delimiter drift: {:?}",
+        audited.manifest_drift
+    );
+    assert_eq!(audited.placeholder_total, 1);
+    assert_eq!(audited.placeholders[0].file, "src/commands.rs");
+
+    // 3. Present src/ui_hints.rs, hook TODO count, lowering_losses aggregation,
+    //    manifest-registered-but-missing artifact drift, and to_human() parity.
+    std::fs::write(
+        base.join("PORTING_MANIFEST.json"),
+        r#"{"schema_version":1,"tool":"rustport","framework":{"id":"egui"},"html_files":[],"jsx_files":[],"sfc_files":[],"css_files":[],"asset_files":[],"code_files_pending_port":[],"excluded_files":[],"warnings":[],"lowering_losses":[{"category":"css_effect","token":"backdrop-blur","occurrences":3}],"generated_artifacts":["src/routes.rs","src/ui_hints.rs"]}"#,
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(base.join("src").join("routes.rs"));
+    std::fs::write(
+        base.join("src").join("ui_hints.rs"),
+        "pub fn hint() { // TODO(rustport): hook useEffect
+}
+",
+    )
+    .unwrap();
+    let full_audit = rustport::verify::verify_port_output(&base, 50).unwrap();
+    assert!(!full_audit.passed);
+    assert_eq!(full_audit.hook_todo_count, 1);
+    assert_eq!(full_audit.lowering_loss_count, 3);
+    assert!(
+        full_audit
+            .manifest_drift
+            .iter()
+            .any(|m| m.contains("src/routes.rs") && m.contains("missing on disk")),
+        "expected missing registered artifact drift: {:?}",
+        full_audit.manifest_drift
+    );
+    let human = full_audit.to_human();
+    assert!(human.contains("hook todos: 1"), "{human}");
+    assert!(human.contains("lowering losses: 3"), "{human}");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn resume_warns_when_manifest_target_crate_version_drifts_from_current_pin() {
+    let base = std::env::temp_dir().join(format!(
+        "rustport_v031_resume_pin_drift_{}",
+        std::process::id()
+    ));
+    let src = base.join("src_app");
+    let out = base.join("out_app");
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("index.html"), "<h1>Hello</h1>").unwrap();
+
+    let first = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--framework",
+        "iced",
+        "--json",
+    ]);
+    assert_eq!(first.status.code(), Some(0));
+
+    // Simulate an older persisted target_crate_version in PORTING_MANIFEST.json.
+    let manifest_path = out.join("PORTING_MANIFEST.json");
+    let manifest = fs::read_to_string(&manifest_path).unwrap();
+    assert!(manifest.contains(r#""target_crate_version": "0.13""#), "{manifest}");
+    let drifted = manifest.replace(
+        r#""target_crate_version": "0.13""#,
+        r#""target_crate_version": "0.12""#,
+    );
+    fs::write(&manifest_path, drifted).unwrap();
+
+    let resumed = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--framework",
+        "iced",
+        "--resume",
+        "--json",
+    ]);
+    assert_eq!(resumed.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&resumed.stdout);
+    assert!(
+        stdout.contains("target_crate_version '0.12'") && stdout.contains("'0.13'"),
+        "expected pin drift warning in --resume output: {stdout}"
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn web_tailwind_v3_and_v4_preserve_classes_and_write_config_hooks() {
+    let base = std::env::temp_dir().join(format!(
+        "rustport_v031_tw_web_matrix_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&base);
+
+    // 1. Tailwind v3 project -> dioxus, leptos, yew
+    let src_v3 = base.join("src_v3");
+    fs::create_dir_all(src_v3.join("src")).unwrap();
+    fs::write(src_v3.join("tailwind.config.js"), "module.exports = { content: ['./src/**/*.tsx'] };
+").unwrap();
+    fs::write(src_v3.join("src").join("styles.css"), "@tailwind base;
+@tailwind utilities;
+").unwrap();
+    fs::write(
+        src_v3.join("src").join("Card.tsx"),
+        r#"export function Card({ active }: { active: boolean }) {
+            return <div className={cn("bg-[#1e293b] w-[320px] dark:hover:bg-slate-800", active && "p-4")}>Hi</div>;
+        }"#,
+    )
+    .unwrap();
+
+    for fw in ["dioxus", "leptos", "yew"] {
+        let out = base.join(format!("out_v3_{fw}"));
+        let res = run(&[
+            "port",
+            "--source",
+            src_v3.to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+            "--framework",
+            fw,
+            "--copy-assets",
+            "--json",
+        ]);
+        assert_eq!(res.status.code(), Some(0), "v3 {fw} failed");
+        let manifest = fs::read_to_string(out.join("PORTING_MANIFEST.json")).unwrap();
+        assert!(manifest.contains(r#""tailwind_version": "v3""#), "{manifest}");
+        let tw_cfg = fs::read_to_string(out.join("tailwind.config.js")).unwrap();
+        assert!(tw_cfg.contains("./src/**/*.rs"), "{tw_cfg}");
+        let card_rs = fs::read_to_string(out.join("src/converted/card.rs")).unwrap();
+        assert!(card_rs.contains("bg-[#1e293b]"), "{card_rs}");
+        assert!(card_rs.contains("w-[320px]"), "{card_rs}");
+        assert!(card_rs.contains("dark:hover:bg-slate-800"), "{card_rs}");
+        if fw == "dioxus" {
+            let dioxus_toml = fs::read_to_string(out.join("Dioxus.toml")).unwrap();
+            assert!(dioxus_toml.contains("[web.resource]"), "{dioxus_toml}");
+        } else if fw == "leptos" {
+            let cargo_toml = fs::read_to_string(out.join("Cargo.toml")).unwrap();
+            assert!(cargo_toml.contains("[package.metadata.leptos]"), "{cargo_toml}");
+            assert!(cargo_toml.contains("tailwind-input-file"), "{cargo_toml}");
+        } else {
+            let trunk_toml = fs::read_to_string(out.join("Trunk.toml")).unwrap();
+            assert!(trunk_toml.contains("Tailwind v3"), "{trunk_toml}");
+        }
+    }
+
+    // 2. Tailwind v4 project -> @source "./src/**/*.rs"; injected
+    let src_v4 = base.join("src_v4");
+    fs::create_dir_all(src_v4.join("src")).unwrap();
+    fs::write(
+        src_v4.join("src").join("app.css"),
+        r#"@import "tailwindcss";
+@theme { --color-brand: #0ea5e9; }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        src_v4.join("src").join("index.html"),
+        r#"<section class="bg-[#1e293b] w-[320px] dark:hover:bg-slate-800">v4</section>"#,
+    )
+    .unwrap();
+    let out_v4 = base.join("out_v4_dioxus");
+    let res_v4 = run(&[
+        "port",
+        "--source",
+        src_v4.to_str().unwrap(),
+        "--output",
+        out_v4.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--copy-assets",
+        "--json",
+    ]);
+    assert_eq!(res_v4.status.code(), Some(0));
+    let manifest_v4 = fs::read_to_string(out_v4.join("PORTING_MANIFEST.json")).unwrap();
+    assert!(manifest_v4.contains(r#""tailwind_version": "v4""#), "{manifest_v4}");
+    assert!(manifest_v4.contains(r#""cosmetic_breakpoint": 0"#), "{manifest_v4}");
+    assert!(manifest_v4.contains(r#""css_effect": 0"#), "{manifest_v4}");
+    assert!(manifest_v4.contains(r#""inline_style": 0"#), "{manifest_v4}");
+    assert!(manifest_v4.contains(r#""unmapped_token": 0"#), "{manifest_v4}");
+    let copied_css = fs::read_to_string(out_v4.join("assets/src/app.css")).unwrap();
+    let import_idx = copied_css.find(r#"@import "tailwindcss";"#).expect("missing @import");
+    let source_idx = copied_css.find(r#"@source "./src/**/*.rs";"#).expect("missing @source");
+    assert!(source_idx > import_idx, "@source must appear after @import:\n{copied_css}");
+    assert!(!out_v4.join("tailwind.config.js").exists());
+
+    // 3. Tailwind v4 without --copy-assets emits warning and scaffolds minimal assets/tailwind.css
+    let out_v4_no_assets = base.join("out_v4_no_assets");
+    let res_no_assets = run(&[
+        "port",
+        "--source",
+        src_v4.to_str().unwrap(),
+        "--output",
+        out_v4_no_assets.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--json",
+    ]);
+    assert_eq!(res_no_assets.status.code(), Some(0));
+    let no_assets_stdout = String::from_utf8_lossy(&res_no_assets.stdout);
+    assert!(no_assets_stdout.contains("--copy-assets omitted"), "{no_assets_stdout}");
+    let stub_css = fs::read_to_string(out_v4_no_assets.join("assets/tailwind.css")).unwrap();
+    assert!(
+        stub_css.find(r#"@source "./src/**/*.rs";"#).unwrap()
+            > stub_css.find(r#"@import "tailwindcss";"#).unwrap(),
+        "{stub_css}"
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}

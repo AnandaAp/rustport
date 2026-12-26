@@ -324,3 +324,20 @@ Cumulative verification across all four `v0.3.0` pillars (`setup --refresh`, saf
 - **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (`version=0.3.0, 12 manifests, 30 modules, 8 frameworks`, including `server.json` parity and Rust state-machine lexer Check #5).
 - **Pre-Release Pipeline Verification (`v0.3.0-rc.1` & `v0.3.0-rc.2`):** GitHub Actions Release runs `51749449674` (`v0.3.0-rc.1`) and `51753931978` (`v0.3.0-rc.2`) -> **100% SUCCESS** (CI Gate 4/4, 7-platform binaries, crates.io publish, MCP registry OIDC publish, 15/15 assets each); Alpha/Beta/RC branch CI runs `51728668590`, `51734619058`, `51738020864`, `51744586265`, `51747304370`, `51748785454`, `51753273230` -> **100% GREEN**.
 - **Security & hygiene invariants (`src_rs_files=30`):** **0** `unsafe` blocks, **0** external crates in `Cargo.lock`, and `std::process::Command` strictly isolated to `src/update.rs` (allowlisted binaries only, zero shell invocations).
+
+## v0.3.1 Verification Summary
+
+Cumulative verification across all three `v0.3.1` Unified UI & Tailwind Lowering PRs (PR #1: `srcset` tokenizer, `OpaqueSpan`/`LoweringLoss` contracts, `verify` gated artifacts, pinned `eframe 0.31`/`iced 0.13`; PR #2: pure-`std` Tailwind CSS v3/v4 detector, `@theme`/`tailwind.config.*` custom token extractor, web Tailwind config-only wiring, and Native GUI utility compiler; PR #3: closed Two-Tier Native GUI IR `src/gui_ir.rs`, `egui`/`iced` emitters `src/gui_emit.rs`, bounded React hook lowering + `hook_todo_count`, and MCP `32 KiB` output cap), verified via independent `@egm` Goldfish code reviews on every PR:
+
+- **Test totals (`cargo test --locked`):** **280 passed, 0 failed** (**220** lib + **1** bin + **59** integration/E2E)
+  - `src/lib.rs` unit tests: **216 passed** (adds `src/gui_ir.rs`, `src/gui_emit.rs`, and `src/tailwind.rs` suites covering standalone `.html` inline `style=""` allowlist + `<style>`/`<script>` summaries, HTML `disabled` vs Tailwind `disabled:` modifier separation, `iced` `Message` cross-namespace collision dedup & `Self` guard, descending responsive grid breakpoints, dark mode, `MAX_GUI_IR_DEPTH` cap, bounded React hook `useEffect`/`useMemo`/`useCallback`/`useContext` + cleanup detection, HTML-spec `srcset` tokenizer, and MCP `32 KiB` JSON/array/UTF-8 truncation)
+  - `src/main.rs` unit tests: **1 passed**
+  - `tests/cli_instrumentation.rs`: **28 passed** (adds `v031_hook_todo_count_status_verify_and_mcp_e2e` verifying `hook_todo_count` parity across `status`, `status --json`, `verify --json`, and MCP `structuredContent`)
+  - `tests/fixture_corpus.rs`: **7 passed** (adds `fixture_corpus_native_gui_egui_and_iced_have_balanced_syntax` across all corpus fixtures)
+  - `tests/porting_matrix.rs`: **7 passed** (adds `verify_audits_present_gated_artifacts_and_passes_v030_repo_without_ui_hints`, `resume_warns_when_manifest_target_crate_version_drifts_from_current_pin`, and `web_tailwind_v3_and_v4_preserve_classes_and_write_config_hooks`)
+  - `tests/real_world_cases.rs`: **17 passed** (adds `v031_e2e_native_gui_egui_and_iced_emit_converted_modules_and_manifest_losses`, `v031_beta02_medium_scale_ops_workbench_e2e`, `v031_beta03_medium_scale_release_studio_e2e`, and migrates non-HTML target skip coverage to `slint`)
+- **Lint & MSRV (`1.70`):** `cargo clippy --all-targets -- -D warnings` -> **0 warnings, 0 errors**.
+- **Rustdoc:** `cargo doc --no-deps` -> **0 warnings**.
+- **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (`version=0.3.1, 12 manifests, 33 modules, 8 frameworks`).
+- **OpenSpec validation:** `openspec validate v0-3-1-unified-ui-tailwind-lowering --json` -> `valid: true`, **0 issues**.
+- **Security & hygiene invariants (`src_rs_files=33`):** **0** `unsafe` blocks in `src/`, **1** package only in `Cargo.lock` (`rustport`, zero external crates), and `std::process::Command` strictly isolated to `src/update.rs`.

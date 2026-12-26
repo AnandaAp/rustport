@@ -25,6 +25,8 @@ rustport port --source ./my-react-app --output ./my-dioxus-app --framework dioxu
 rustport verify --output ./my-dioxus-app --strict   # audit output drift, orphans, and {{rustport:...}} placeholders
 ```
 
+Note: MSRV `1.70` applies to the `rustport` CLI binary itself; generated desktop scaffolds pin upstream crate versions (`eframe = "0.31"` for `egui`, `iced = "0.13"`) that follow their respective crate MSRVs.
+
 Or let your coding agent drive it over MCP: `rustport mcp` exposes scan, convert
 and port as native tools, with writes gated behind an explicit confirm.
 
@@ -136,8 +138,8 @@ Commands enforce the following filesystem and CLI guardrails (see [AGENTS.md](./
 | `dioxus` | **Dioxus** | Cross-platform | Web WASM, Desktop, Mobile, SSR | Yes (`rsx!`) |
 | `leptos` | **Leptos** | Web Fullstack | Web WASM, SSR, Hydration | Yes (`view!`) |
 | `yew` | **Yew** | Web SPA | Web WASM, SSR | Yes (`html!`) |
-| `egui` | **egui (eframe)** | Immediate Mode GUI | Desktop, Web WASM | Manual (auto `src/ui_hints.rs` hints) |
-| `iced` | **iced** | Elm-like GUI | Desktop, Web WASM | Manual (auto `src/ui_hints.rs` hints) |
+| `egui` | **egui (eframe 0.31)** | Immediate Mode GUI | Desktop, Web WASM | Yes (Two-Tier GUI IR + Tailwind -> `src/converted/*.rs` + `src/ui_hints.rs`) |
+| `iced` | **iced (0.13)** | Elm-like GUI | Desktop, Web WASM | Yes (Two-Tier GUI IR + Tailwind -> `src/converted/*.rs` + `src/ui_hints.rs`) |
 | `slint` | **Slint** | Declarative GUI | Desktop, Embedded, Web WASM | Manual (auto `src/ui_hints.rs` hints) |
 | `tauri` | **Tauri v2** | Hybrid Desktop | Desktop, Mobile (Rust + Web UI) | Keeps Web UI |
 | `axum` | **Axum** | Backend / API | Server, API, SSR | Keeps Web UI |
@@ -158,10 +160,10 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 - **Android:** `aarch64` (`.tar.gz`)
 
 ```bash
-# Example (Linux x86_64, current release v0.2.5)
-curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.2.5/rustport-v0.2.5-linux-x86_64.tar.gz \
+# Example (Linux x86_64, latest stable release v0.3.1)
+curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.3.1/rustport-v0.3.1-linux-x86_64.tar.gz \
   | tar -xz
-sudo mv rustport-v0.2.5-linux-x86_64/rustport /usr/local/bin/
+sudo mv rustport-v0.3.1-linux-x86_64/rustport /usr/local/bin/
 rustport --help
 ```
 
@@ -340,7 +342,7 @@ Client configuration example (Claude Code / Muse / other MCP clients):
 
 ## Testing & Evidence
 
-`cargo test --locked` runs **243 tests** (**191** library unit tests, **1** binary unit test, and **51** integration & E2E tests across [tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), [tests/fixture_corpus.rs](./tests/fixture_corpus.rs), and [tests/real_world_cases.rs](./tests/real_world_cases.rs)) covering the 12 scaffold matrix fixtures, an **8-project** real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site, Express -> Axum 0.8, and Electron -> Tauri v2), **10** seeded-LCG mutation fuzz suites (HTML, JSX, SFC, backend routes, Tauri IPC, native GUI hints, glob/exclude ReDoS, `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization), semantic JSX/SFC conversion, native GUI layout & widget hints (`egui`/`iced`/`slint`), `rustport verify` CLI & MCP drift/placeholder checks, stable JSON `schema_version: 1` key-set snapshots (including `verify --json`, `setup --json`, `setup --list --json`, and `setup --refresh --json`), `rustport setup` (`--refresh`, `--copy` vs `--symlink` canonical `.agents/skills/rustport` store, Windows `1314` copy fallback, NTFS reparse-point & symlink guards, interactive onboarding & `CI`/`RUSTPORT_NO_ONBOARD` env guards), `rustport update` interactive live check / safe auto-upgrade & terminal escape sanitization, `rustport status`, selective `--only`/`--file`, MCP server tools & prompts, CSS/Tailwind/asset pipelines, `--files-only`, `--resume`, `doctor`, and `completions`.
+`cargo test --locked` runs **280 tests** (**220** library unit tests, **1** binary unit test, and **59** integration & E2E tests across [tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), [tests/fixture_corpus.rs](./tests/fixture_corpus.rs), and [tests/real_world_cases.rs](./tests/real_world_cases.rs)) covering the 12 scaffold matrix fixtures, an **8-project** real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site, Express -> Axum 0.8, and Electron -> Tauri v2), **10** seeded-LCG mutation fuzz suites (HTML, JSX, SFC, backend routes, Tauri IPC, native GUI hints, glob/exclude ReDoS, `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization), semantic JSX/SFC conversion, Two-Tier native GUI lowering (`egui`/`iced`), pure-`std` Tailwind v3/v4 compiler, bounded React hooks (`hook_todo_count`), MCP 32 KiB output cap, native GUI layout & widget hints (`slint`), two medium-scale real-world examples, `rustport verify` CLI & MCP drift/placeholder checks, stable JSON `schema_version: 1` key-set snapshots (including `verify --json`, `setup --json`, `setup --list --json`, and `setup --refresh --json`), `rustport setup` (`--refresh`, `--copy` vs `--symlink` canonical `.agents/skills/rustport` store, Windows `1314` copy fallback, NTFS reparse-point & symlink guards, interactive onboarding & `CI`/`RUSTPORT_NO_ONBOARD` env guards), `rustport update` interactive live check / safe auto-upgrade & terminal escape sanitization, `rustport status`, selective `--only`/`--file`, MCP server tools & prompts, CSS/Tailwind/asset pipelines, `--files-only`, `--resume`, `doctor`, and `completions`.
 
 | Stack / Language | Recommended Target | Scaffold Test |
 |---|---|---|
@@ -375,7 +377,7 @@ cargo test --test porting_matrix    # language/stack matrix only
 - [skills/rustport/SKILL.md](./skills/rustport/SKILL.md) → Reusable agent skill for porting projects with the `rustport` CLI.
 - [CHANGELOG.md](./CHANGELOG.md) → Release history (Keep a Changelog format).
 - [SECURITY.md](./SECURITY.md) → Vulnerability reporting policy.
-- [docs/SECURITY_AUDIT.md](./docs/SECURITY_AUDIT.md) → `v0.1.2`-`v0.3.0` security audit scope, findings, hardening, and residual risks.
+- [docs/SECURITY_AUDIT.md](./docs/SECURITY_AUDIT.md) → `v0.1.2`-`v0.3.1` security audit scope, findings, hardening, and residual risks.
 - [docs/ROADMAP.md](./docs/ROADMAP.md) → `v0.2.x` -> `v0.3.x` milestone plan and standing invariants.
 - [examples/README.md](./examples/README.md) → Committed `source/` + `ported/` examples and previews for all 8 target frameworks (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum 0.8`).
 - [examples/ported-react-app](./examples/ported-react-app/README.md) → Hand-written React source plus committed generated Dioxus scaffold.

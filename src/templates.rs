@@ -7,59 +7,7 @@ pub fn cargo_toml(framework_id: &str, package_name: &str) -> String {
 }
 
 fn is_rust_keyword(s: &str) -> bool {
-    matches!(
-        s,
-        "as" | "async"
-            | "await"
-            | "break"
-            | "const"
-            | "continue"
-            | "crate"
-            | "dyn"
-            | "else"
-            | "enum"
-            | "extern"
-            | "false"
-            | "fn"
-            | "for"
-            | "if"
-            | "impl"
-            | "in"
-            | "let"
-            | "loop"
-            | "match"
-            | "mod"
-            | "move"
-            | "mut"
-            | "pub"
-            | "ref"
-            | "return"
-            | "self"
-            | "Self"
-            | "static"
-            | "struct"
-            | "super"
-            | "trait"
-            | "true"
-            | "type"
-            | "unsafe"
-            | "use"
-            | "where"
-            | "while"
-            | "abstract"
-            | "become"
-            | "box"
-            | "do"
-            | "final"
-            | "macro"
-            | "override"
-            | "priv"
-            | "try"
-            | "typeof"
-            | "unsized"
-            | "virtual"
-            | "yield"
-    )
+    safety::is_rust_reserved_ident(s)
 }
 
 fn sanitize_cargo_pkg_name(raw: &str) -> String {
@@ -99,20 +47,8 @@ fn is_safe_mod_ident(raw: &str) -> bool {
             .unwrap_or(true)
 }
 
-fn is_control_or_bidi(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{061C}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{FEFF}'
-        )
-}
-
 fn strip_control_and_bidi(raw: &str) -> String {
-    raw.chars().filter(|c| !is_control_or_bidi(*c)).collect()
+    safety::strip_control_and_bidi(raw)
 }
 
 fn is_safe_style_path(raw: &str) -> bool {
@@ -145,6 +81,15 @@ pub fn cargo_toml_with_routes(
     package_name: &str,
     has_routes: bool,
 ) -> String {
+    cargo_toml_with_options(framework_id, package_name, has_routes, None)
+}
+
+pub fn cargo_toml_with_options(
+    framework_id: &str,
+    package_name: &str,
+    has_routes: bool,
+    tailwind_css_path: Option<&str>,
+) -> String {
     let package_name = sanitize_cargo_pkg_name(package_name);
     match framework_id {
         "dioxus" => {
@@ -171,6 +116,15 @@ dioxus = {{ version = "0.6", features = {features} }}
             } else {
                 ""
             };
+            let leptos_meta = match tailwind_css_path {
+                Some(path) if is_safe_style_path(path) => {
+                    let safe_path = safety::escape_rust_str(&strip_control_and_bidi(path));
+                    format!(
+                        "\n[package.metadata.leptos]\ntailwind-input-file = \"{safe_path}\"\n"
+                    )
+                }
+                _ => String::new(),
+            };
             format!(
                 r#"[package]
 name = "{package_name}"
@@ -179,7 +133,7 @@ edition = "2021"
 
 [dependencies]
 leptos = {{ version = "0.7", features = ["csr"] }}
-{router}"#
+{router}{leptos_meta}"#
             )
         }
         "yew" => {
@@ -258,6 +212,164 @@ tokio = {{ version = "1", features = ["rt-multi-thread", "macros", "net"] }}
         ),
         _ => unreachable!("unknown framework id"),
     }
+}
+
+/// Generate a config-only Tailwind CSS v3 config scanning Rust UI sources (`./src/**/*.rs`).
+pub fn tailwind_v3_config() -> String {
+    r#"/** @type {import('tailwindcss').Config} */
+module.exports = {
+  content: ["./src/**/*.rs", "./index.html"],
+  theme: {
+    extend: {},
+  },
+  plugins: [],
+};
+"#
+    .to_string()
+}
+
+/// Ensure a Tailwind CSS v4 entry stylesheet contains `@source "./src/**/*.rs";`
+/// placed after any leading BOM, comments, `@charset`, and `@import` rules so
+/// CSS parsers (including Tailwind v4 / LightningCSS) keep `@import` valid.
+pub fn ensure_tailwind_v4_source_directive(css: &str) -> String {
+    let bytes = css.as_bytes();
+    let len = bytes.len();
+    // Comment-stripped check to avoid matching `@source` inside /* ... */ comments.
+    let mut uncommented = String::with_capacity(len);
+    let mut k = 0;
+    while k < len {
+        if k + 1 < len && bytes[k] == b'/' && bytes[k + 1] == b'*' {
+            k += 2;
+            while k + 1 < len && !(bytes[k] == b'*' && bytes[k + 1] == b'/') {
+                k += 1;
+            }
+            k = (k + 2).min(len);
+        } else if let Some(ch) = css[k..].chars().next() {
+            uncommented.push(ch);
+            k += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if uncommented.contains("@source \"./src/**/*.rs\"")
+        || uncommented.contains("@source './src/**/*.rs'")
+    {
+        return css.to_string();
+    }
+
+    // Advance past optional UTF-8 BOM, leading whitespace/comments, `@charset`, and `@import`.
+    let mut pos = if css.starts_with('\u{FEFF}') { 3 } else { 0 };
+    let mut insert_at = pos;
+    loop {
+        while pos < len && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos + 1 < len && bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
+            pos += 2;
+            while pos + 1 < len && !(bytes[pos] == b'*' && bytes[pos + 1] == b'/') {
+                pos += 1;
+            }
+            pos = (pos + 2).min(len);
+            insert_at = pos;
+            continue;
+        }
+        let rest_lower = if pos + 8 <= len {
+            bytes[pos..pos + 8].to_ascii_lowercase()
+        } else {
+            bytes[pos..].to_ascii_lowercase()
+        };
+        if rest_lower.starts_with(b"@charset") || rest_lower.starts_with(b"@import") {
+            let mut in_quote: Option<u8> = None;
+            while pos < len {
+                let b = bytes[pos];
+                if let Some(q) = in_quote {
+                    if b == b'\\' {
+                        pos += 1;
+                        if let Some(ch) = css[pos..].chars().next() {
+                            pos += ch.len_utf8();
+                        }
+                        continue;
+                    }
+                    if b == q {
+                        in_quote = None;
+                    }
+                    pos += 1;
+                } else if b == b'"' || b == b'\'' {
+                    in_quote = Some(b);
+                    pos += 1;
+                } else if b == b';' {
+                    pos += 1;
+                    break;
+                } else {
+                    pos += 1;
+                }
+            }
+            if pos < len && bytes[pos] == b'\r' {
+                pos += 1;
+            }
+            if pos < len && bytes[pos] == b'\n' {
+                pos += 1;
+            }
+            insert_at = pos;
+            continue;
+        }
+        break;
+    }
+
+    let mut out = String::with_capacity(css.len() + 32);
+    out.push_str(&css[..insert_at]);
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("@source \"./src/**/*.rs\";\n");
+    out.push_str(&css[insert_at..]);
+    out
+}
+
+/// Generate a config-only `Dioxus.toml` CSS hook for Tailwind-enabled Dioxus web scaffolds.
+pub fn dioxus_toml(package_name: &str, tailwind_css_path: Option<&str>) -> String {
+    let safe_pkg = sanitize_cargo_pkg_name(package_name);
+    let style_line = match tailwind_css_path {
+        Some(path) if is_safe_style_path(path) => {
+            let safe_path = safety::escape_rust_str(&strip_control_and_bidi(path));
+            format!("style = [\"{safe_path}\"]\n")
+        }
+        _ => "style = []\n".to_string(),
+    };
+    format!(
+        r#"[application]
+name = "{safe_pkg}"
+
+[web.app]
+title = "{safe_pkg}"
+
+[web.resource]
+{style_line}"#
+    )
+}
+
+/// Generate a config-only `Trunk.toml` for Tailwind-enabled Yew/Leptos WASM scaffolds.
+pub fn trunk_toml(tailwind_version: Option<&str>, tailwind_css_path: Option<&str>) -> String {
+    let ver = match tailwind_version {
+        Some("v4") => "v4",
+        _ => "v3",
+    };
+    let css_note = match tailwind_css_path {
+        Some(path) if is_safe_style_path(path) => {
+            let safe_path = safety::escape_rust_str(&strip_control_and_bidi(path));
+            format!("# Tailwind {ver} entry: {safe_path}
+")
+        }
+        _ => format!("# Tailwind {ver} detected
+"),
+    };
+    format!(
+        r#"{css_note}# Config-only Trunk scaffold generated by rustport (no subprocesses spawned).
+[build]
+target = "index.html"
+dist = "dist"
+"#
+    )
 }
 
 /// A copied global stylesheet or Tailwind entry wired into generated scaffolds.
@@ -434,15 +546,20 @@ fn main() {{
             )
         }
         "egui" => {
-            let ui_hints_mod = if converted_mods.iter().any(|m| m == "ui_hints") {
-                "pub mod ui_hints;\n\n"
-            } else {
-                ""
-            };
+            let mut extra_mods = String::new();
+            if converted_mods.iter().any(|m| m == "converted") {
+                extra_mods.push_str("pub mod converted;\n");
+            }
+            if converted_mods.iter().any(|m| m == "ui_hints") {
+                extra_mods.push_str("pub mod ui_hints;\n");
+            }
+            if !extra_mods.is_empty() {
+                extra_mods.push('\n');
+            }
             format!(
                 r#"use eframe::egui;
 
-{ui_hints_mod}struct App;
+{extra_mods}struct App;
 
 impl eframe::App for App {{
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {{
@@ -465,23 +582,30 @@ fn main() -> eframe::Result {{
             )
         }
         "iced" => {
-            let ui_hints_mod = if converted_mods.iter().any(|m| m == "ui_hints") {
-                "pub mod ui_hints;\n\n"
-            } else {
-                ""
-            };
+            let mut extra_mods = String::new();
+            if converted_mods.iter().any(|m| m == "converted") {
+                extra_mods.push_str("pub mod converted;\n");
+            }
+            if converted_mods.iter().any(|m| m == "ui_hints") {
+                extra_mods.push_str("pub mod ui_hints;\n");
+            }
+            if !extra_mods.is_empty() {
+                extra_mods.push('\n');
+            }
             format!(
                 r#"use iced::widget::{{column, text}};
-use iced::Element;
+use iced::{{Element, Task}};
 
-{ui_hints_mod}#[derive(Default)]
+{extra_mods}#[derive(Default)]
 struct App;
 
 #[derive(Debug, Clone)]
 enum Message {{}}
 
 impl App {{
-    fn update(&mut self, _message: Message) {{}}
+    fn update(&mut self, _message: Message) -> Task<Message> {{
+        Task::none()
+    }}
 
     fn view(&self) -> Element<'_, Message> {{
         column![
@@ -495,7 +619,7 @@ impl App {{
 }}
 
 pub fn main() -> iced::Result {{
-    iced::run("{safe_title}", App::update, App::view)
+    iced::application("{safe_title}", App::update, App::view).run()
 }}
 "#
             )
@@ -806,5 +930,32 @@ mod tests {
     #[should_panic(expected = "unknown framework id")]
     fn unknown_framework_id_panics() {
         let _ = cargo_toml("nope", "demo_app");
+    }
+
+    #[test]
+    fn tailwind_v4_source_directive_handles_multibyte_escape_in_import() {
+        let css = "@import \"a\\\u{00e9}\";\nbody { color: red; }\n";
+        let out = ensure_tailwind_v4_source_directive(css);
+        assert!(out.contains("@source \"./src/**/*.rs\";"), "{out}");
+        let unclosed = "@import \"a\\\u{00e9}";
+        let out2 = ensure_tailwind_v4_source_directive(unclosed);
+        assert!(out2.contains("@source \"./src/**/*.rs\";"), "{out2}");
+    }
+
+    #[test]
+    fn pins_eframe_031_and_iced_013_application_task() {
+        let egui_toml = cargo_toml("egui", "demo_egui");
+        assert!(egui_toml.contains("eframe = \"0.31\""), "{egui_toml}");
+
+        let iced_toml = cargo_toml("iced", "demo_iced");
+        assert!(iced_toml.contains("iced = \"0.13\""), "{iced_toml}");
+
+        let iced_main = main_rs("iced", "Demo Iced", &[]);
+        assert!(iced_main.contains("use iced::{Element, Task};"), "{iced_main}");
+        assert!(iced_main.contains("Task::none()"), "{iced_main}");
+        assert!(
+            iced_main.contains("iced::application(\"Demo Iced\", App::update, App::view).run()"),
+            "{iced_main}"
+        );
     }
 }

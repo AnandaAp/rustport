@@ -1,4 +1,4 @@
-//! Pure-Rust HTML -> Rust UI markup converter (Dioxus RSX, Leptos view!, Yew html!).
+﻿//! Pure-Rust HTML -> Rust UI markup converter (Dioxus RSX, Leptos view!, Yew html!).
 //!
 //! Also renders the semantic JSX nodes produced by `jsx_convert`
 //! (conditionals, list maps, event handlers, expression children) into
@@ -171,9 +171,10 @@ pub fn convert_nodes_with_props_and_prelude(
             )
         }
         HtmlTarget::LeptosView => {
+            let leptos_signals = extract_leptos_signals(prelude);
             let mut inner = String::new();
             for node in nodes {
-                render_xml_macro(node, 2, &mut inner, XmlTarget::Leptos);
+                render_xml_macro(node, 2, &mut inner, XmlTarget::Leptos, &leptos_signals);
             }
             if inner.is_empty() {
                 inner.push_str("        // empty HTML input\n");
@@ -199,7 +200,7 @@ pub fn convert_nodes_with_props_and_prelude(
         HtmlTarget::YewHtml => {
             let mut inner = String::new();
             for node in nodes {
-                render_xml_macro(node, 2, &mut inner, XmlTarget::Yew);
+                render_xml_macro(node, 2, &mut inner, XmlTarget::Yew, &[]);
             }
             if inner.is_empty() {
                 inner.push_str("        // empty HTML input\n");
@@ -559,14 +560,7 @@ fn is_url_attr(name: &str) -> bool {
 }
 
 fn is_bidi_or_zero_width(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{FEFF}'
-    )
+    crate::safety::is_bidi_or_zero_width(c)
 }
 
 /// Detect dangerous executable URL schemes (`javascript:`, `vbscript:`, and any
@@ -614,15 +608,198 @@ fn dangerous_url_scheme(val: &str) -> Option<&'static str> {
     None
 }
 
+/// A single image candidate extracted from an HTML `srcset` attribute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SrcsetCandidate {
+    pub url: String,
+    pub descriptor: Option<String>,
+}
+
+/// Result of parsing an HTML `srcset` attribute with bounded caps and scheme filtering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SrcsetParseResult {
+    pub candidates: Vec<SrcsetCandidate>,
+    pub opaque_spans: Vec<crate::safety::OpaqueSpan>,
+    pub rejected_schemes: Vec<&'static str>,
+}
+
+fn is_ascii_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\x0C' | b'\r')
+}
+
+/// Validate a single `srcset` candidate URL against the strict `v0.3.1` allowlist:
+/// only `http`, `https`, and same-origin relative paths are permitted; `javascript:`,
+/// `data:`, `vbscript:`, protocol-relative `//`, and any other explicit URI scheme
+/// are unconditionally rejected. Scans only a bounded prefix so oversized URLs stay O(1).
+fn disallowed_srcset_scheme(url: &str) -> Option<&'static str> {
+    const MAX_SCHEME_PREFIX_CHARS: usize = 64;
+    let normalized: String = url
+        .chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace() && !is_bidi_or_zero_width(*c))
+        .take(MAX_SCHEME_PREFIX_CHARS)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if normalized.starts_with("javascript:") {
+        return Some("javascript:");
+    }
+    if normalized.starts_with("vbscript:") {
+        return Some("vbscript:");
+    }
+    if normalized.starts_with("data:") {
+        const NAMED_DATA: &[&str] = &[
+            "data:text/html",
+            "data:image/svg+xml",
+            "data:application/xhtml+xml",
+        ];
+        return NAMED_DATA
+            .iter()
+            .copied()
+            .find(|prefix| normalized.starts_with(prefix))
+            .or(Some("data:"));
+    }
+    if normalized.starts_with("//") {
+        return Some("protocol-relative:");
+    }
+    if normalized.starts_with("http:") || normalized.starts_with("https:") {
+        return None;
+    }
+    // Any colon before `/`, `?`, or `#` denotes an explicit URI scheme.
+    for ch in normalized.chars() {
+        match ch {
+            ':' => return Some("disallowed-scheme:"),
+            '/' | '?' | '#' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Parse an HTML `srcset` attribute in `O(n)` single-pass time using the HTML Living
+/// Standard image candidate string algorithm (preserving embedded commas in URLs),
+/// enforcing `MAX_SRCSET_CANDIDATES` (32) across all seen candidates,
+/// `MAX_SRCSET_URL_BYTES` (2048), and `http`/`https`/relative scheme allowlisting.
+pub fn parse_srcset(raw: &str) -> SrcsetParseResult {
+    use crate::safety::{
+        OpaqueSpan, OpaqueSpanKind, OpaqueSpanReason, MAX_SRCSET_CANDIDATES, MAX_SRCSET_URL_BYTES,
+    };
+
+    let bytes = raw.as_bytes();
+    let len = bytes.len();
+    let mut pos = 0;
+    let mut seen_candidates: usize = 0;
+    let mut candidates = Vec::new();
+    let mut opaque_spans = Vec::new();
+    let mut rejected_schemes = Vec::new();
+
+    while pos < len {
+        // 1. Skip leading ASCII whitespace and stray commas.
+        while pos < len && (is_ascii_ws(bytes[pos]) || bytes[pos] == b',') {
+            pos += 1;
+        }
+        if pos >= len {
+            break;
+        }
+        if seen_candidates >= MAX_SRCSET_CANDIDATES {
+            opaque_spans.push(OpaqueSpan {
+                kind: OpaqueSpanKind::Srcset,
+                byte_offset: pos,
+                reason: OpaqueSpanReason::ItemCap,
+            });
+            break;
+        }
+
+        // 2. Collect URL up to next ASCII whitespace.
+        let url_start = pos;
+        while pos < len && !is_ascii_ws(bytes[pos]) {
+            pos += 1;
+        }
+        let url_raw = &raw[url_start..pos];
+
+        // Per HTML Living Standard: trailing commas terminate the URL with no descriptor.
+        let (url_trimmed, descriptor) = if url_raw.ends_with(',') {
+            (url_raw.trim_end_matches(','), None)
+        } else {
+            // Skip ASCII whitespace, then scan descriptor until `,` outside parens or EOF.
+            while pos < len && is_ascii_ws(bytes[pos]) {
+                pos += 1;
+            }
+            let desc_start = pos;
+            let mut paren_depth: usize = 0;
+            while pos < len {
+                match bytes[pos] {
+                    b'(' => {
+                        paren_depth = paren_depth.saturating_add(1);
+                        pos += 1;
+                    }
+                    b')' => {
+                        paren_depth = paren_depth.saturating_sub(1);
+                        pos += 1;
+                    }
+                    b',' if paren_depth == 0 => {
+                        break;
+                    }
+                    _ => {
+                        pos += 1;
+                    }
+                }
+            }
+            let desc = raw[desc_start..pos].trim();
+            if pos < len && bytes[pos] == b',' {
+                pos += 1;
+            }
+            let desc_opt = if desc.is_empty() {
+                None
+            } else {
+                Some(desc.to_string())
+            };
+            (url_raw, desc_opt)
+        };
+
+        if url_trimmed.is_empty() {
+            continue;
+        }
+        seen_candidates = seen_candidates.saturating_add(1);
+        // Check scheme BEFORE byte-cap skip so oversized `javascript:` / `data:` URLs
+        // cannot bypass scheme rejection.
+        if let Some(scheme) = disallowed_srcset_scheme(url_trimmed) {
+            rejected_schemes.push(scheme);
+            continue;
+        }
+        if url_trimmed.len() > MAX_SRCSET_URL_BYTES {
+            opaque_spans.push(OpaqueSpan {
+                kind: OpaqueSpanKind::Srcset,
+                byte_offset: url_start,
+                reason: OpaqueSpanReason::ByteCap,
+            });
+            continue;
+        }
+
+        candidates.push(SrcsetCandidate {
+            url: url_trimmed.to_string(),
+            descriptor,
+        });
+    }
+
+    SrcsetParseResult {
+        candidates,
+        opaque_spans,
+        rejected_schemes,
+    }
+}
+
 /// Check a URL-bearing HTML attribute value for dangerous schemes.
-/// For `srcset`, every comma-separated candidate is checked individually so
-/// secondary candidates cannot smuggle `javascript:` or active `data:` URLs.
+/// For `srcset`, uses the HTML Living Standard `srcset` tokenizer so embedded
+/// URL commas parse intact, disallowed schemes (`javascript:`, `data:`,
+/// `vbscript:`, `//`) are unconditionally rejected, and cap-exceeded `srcset`
+/// attributes fail closed instead of allowing unvalidated trailing candidates.
 fn dangerous_url_attr_scheme(attr: &str, val: &str) -> Option<&'static str> {
     if attr.eq_ignore_ascii_case("srcset") {
-        for candidate in val.split(',') {
-            if let Some(scheme) = dangerous_url_scheme(candidate) {
-                return Some(scheme);
-            }
+        let parsed = parse_srcset(val);
+        if let Some(scheme) = parsed.rejected_schemes.into_iter().next() {
+            return Some(scheme);
+        }
+        if !parsed.opaque_spans.is_empty() {
+            return Some("srcset-cap-exceeded:");
         }
         None
     } else {
@@ -689,6 +866,152 @@ pub(crate) fn rust_literal(expr: &str) -> Option<String> {
         return Some(format!("\"{}\"", escape_rust_string(inner)));
     }
     None
+}
+
+/// Simple homogeneous JS array literal (`["a", "b"]`, `[1, 2]`, `[true, false]`)
+/// mapped to a Rust `vec![...]` expression. Returns `None` for empty arrays
+/// (handled separately as `Vec::new()`), nested/complex expressions, or mixed types.
+pub(crate) fn rust_literal_array(expr: &str) -> Option<String> {
+    let trimmed = expr.trim();
+    let inner = trimmed.strip_prefix('[')?.strip_suffix(']')?.trim();
+    if inner.is_empty() {
+        return None;
+    }
+    let mut raw_items: Vec<&str> = Vec::new();
+    let bytes = inner.as_bytes();
+    let mut start = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                return None;
+            }
+            if b == q {
+                quote = None;
+            }
+        } else {
+            match b {
+                b'\'' | b'"' => quote = Some(b),
+                b'[' | b']' | b'{' | b'}' | b'(' | b')' => return None,
+                b',' => {
+                    raw_items.push(inner[start..i].trim());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    if quote.is_some() {
+        return None;
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        raw_items.push(tail);
+    }
+    if raw_items.is_empty() || raw_items.iter().any(|s| s.is_empty()) {
+        return None;
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum LitKind {
+        Str,
+        Bool,
+        Int,
+        Float,
+    }
+    let mut kind: Option<LitKind> = None;
+    let mut rust_items = Vec::with_capacity(raw_items.len());
+    for item in raw_items {
+        let lit = rust_literal(item)?;
+        let item_kind = if lit.starts_with('"') {
+            LitKind::Str
+        } else if matches!(lit.as_str(), "true" | "false") {
+            LitKind::Bool
+        } else if lit.contains('.') || lit.contains('e') || lit.contains('E') {
+            LitKind::Float
+        } else {
+            LitKind::Int
+        };
+        if let Some(prev) = kind {
+            if prev != item_kind {
+                return None;
+            }
+        } else {
+            kind = Some(item_kind);
+        }
+        rust_items.push(lit);
+    }
+    Some(format!("vec![{}]", rust_items.join(", ")))
+}
+
+/// Extract Leptos read-signal identifiers declared in component prelude lines
+/// (`let (<name>, <setter>) = signal(...);`).
+fn extract_leptos_signals(prelude: &[String]) -> Vec<String> {
+    let mut signals = Vec::new();
+    for line in prelude {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("let (") {
+            if let Some((first, after)) = rest.split_once(',') {
+                if after.contains(") = signal(") {
+                    let ident = first.trim();
+                    if !ident.is_empty() && !signals.iter().any(|s| s == ident) {
+                        signals.push(ident.to_string());
+                    }
+                }
+            }
+        }
+    }
+    signals
+}
+
+fn rewrite_leptos_signal_atom(atom: &str, signals: &[String]) -> String {
+    let trimmed = atom.trim();
+    let (neg, core) = match trimmed.strip_prefix('!') {
+        Some(rest) => ("!", rest.trim()),
+        None => ("", trimmed),
+    };
+    if signals.iter().any(|s| s == core) {
+        return format!("{neg}{core}.get()");
+    }
+    if let Some((head, tail)) = core.split_once('.') {
+        if signals.iter().any(|s| s == head) {
+            return format!("{neg}{head}.get().{tail}");
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Rewrite a simple Rust condition expression so Leptos signal handles are read
+/// via `.get()` inside `<Show when=move || ...>`.
+fn apply_leptos_signal_reads(expr: &str, signals: &[String]) -> String {
+    if signals.is_empty() {
+        return expr.to_string();
+    }
+    for op in [" == ", " != ", " >= ", " <= ", " > ", " < "] {
+        if let Some(idx) = expr.find(op) {
+            let lhs = rewrite_leptos_signal_atom(&expr[..idx], signals);
+            let rhs = rewrite_leptos_signal_atom(&expr[idx + op.len()..], signals);
+            return format!("{lhs}{op}{rhs}");
+        }
+    }
+    rewrite_leptos_signal_atom(expr, signals)
+}
+
+/// Format the `<For each=move || ...>` expression for Leptos, reading signal
+/// handles with `.get()` while keeping plain props cloned.
+fn leptos_for_each_expr(coll: &str, signals: &[String]) -> String {
+    if signals.iter().any(|s| s == coll) {
+        return format!("{coll}.get()");
+    }
+    if let Some((head, tail)) = coll.split_once('.') {
+        if signals.iter().any(|s| s == head) {
+            return format!("{head}.get().{tail}.clone()");
+        }
+    }
+    format!("{coll}.clone()")
 }
 
 /// DOM event name for a JSX handler prop (`onClick` -> `click`), when the
@@ -1082,7 +1405,7 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
     }
 }
 
-fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTarget) {
+fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTarget, leptos_signals: &[String]) {
     let pad = "    ".repeat(indent);
     match node {
         Node::Text(t) => {
@@ -1105,7 +1428,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
         Node::Fragment(children) => {
             out.push_str(&format!("{pad}<>\n"));
             for ch in children {
-                render_xml_macro(ch, indent + 1, out, target);
+                render_xml_macro(ch, indent + 1, out, target, leptos_signals);
             }
             out.push_str(&format!("{pad}</>\n"));
         }
@@ -1137,19 +1460,20 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
             }
             match target {
                 XmlTarget::Leptos => {
+                    let leptos_cond = apply_leptos_signal_reads(&rust_cond, leptos_signals);
                     if else_.is_empty() {
-                        out.push_str(&format!("{pad}<Show when=move || {rust_cond}>\n"));
+                        out.push_str(&format!("{pad}<Show when=move || {leptos_cond}>\n"));
                     } else {
                         out.push_str(&format!(
-                            "{pad}<Show when=move || {rust_cond} fallback=|| view! {{\n"
+                            "{pad}<Show when=move || {leptos_cond} fallback=|| view! {{\n"
                         ));
                         for ch in else_ {
-                            render_xml_macro(ch, indent + 2, out, target);
+                            render_xml_macro(ch, indent + 2, out, target, leptos_signals);
                         }
                         out.push_str(&format!("{pad}    }}>\n"));
                     }
                     for ch in then {
-                        render_xml_macro(ch, indent + 1, out, target);
+                        render_xml_macro(ch, indent + 1, out, target, leptos_signals);
                     }
                     out.push_str(&format!("{pad}</Show>\n"));
                 }
@@ -1158,7 +1482,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                     out.push_str(&format!("{pad}    html! {{\n"));
                     out.push_str(&format!("{pad}        <>\n"));
                     for ch in then {
-                        render_xml_macro(ch, indent + 3, out, target);
+                        render_xml_macro(ch, indent + 3, out, target, leptos_signals);
                     }
                     out.push_str(&format!("{pad}        </>\n"));
                     out.push_str(&format!("{pad}    }}\n"));
@@ -1170,7 +1494,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                         out.push_str(&format!("{pad}    html! {{\n"));
                         out.push_str(&format!("{pad}        <>\n"));
                         for ch in else_ {
-                            render_xml_macro(ch, indent + 3, out, target);
+                            render_xml_macro(ch, indent + 3, out, target, leptos_signals);
                         }
                         out.push_str(&format!("{pad}        </>\n"));
                         out.push_str(&format!("{pad}    }}\n"));
@@ -1222,14 +1546,15 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                             format!("|{item_name}| {item_name}.clone()")
                         }
                     };
+                    let each_expr = leptos_for_each_expr(&coll, leptos_signals);
                     out.push_str(&format!("{pad}<For\n"));
-                    out.push_str(&format!("{pad}    each=move || {coll}.clone()\n"));
+                    out.push_str(&format!("{pad}    each=move || {each_expr}\n"));
                     out.push_str(&format!("{pad}    key={key_closure}\n"));
                     out.push_str(&format!(
                         "{pad}    children=move |{item_name}| view! {{\n"
                     ));
                     for ch in list_body_with_key(body, key, false) {
-                        render_xml_macro(&ch, indent + 2, out, target);
+                        render_xml_macro(&ch, indent + 2, out, target, leptos_signals);
                     }
                     out.push_str(&format!("{pad}    }}\n"));
                     out.push_str(&format!("{pad}/>\n"));
@@ -1244,7 +1569,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                     };
                     out.push_str(&format!("{pad}{{ for {iter_expr}\n"));
                     for ch in list_body_with_key(body, key, true) {
-                        render_xml_macro(&ch, indent + 1, out, target);
+                        render_xml_macro(&ch, indent + 1, out, target, leptos_signals);
                     }
                     out.push_str(&format!("{pad}}}) }}\n"));
                 }
@@ -1474,7 +1799,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
             } else {
                 out.push_str(&format!("{pad}<{tag_name}{attr_str}>\n"));
                 for ch in children {
-                    render_xml_macro(ch, indent + 1, out, target);
+                    render_xml_macro(ch, indent + 1, out, target, leptos_signals);
                 }
                 out.push_str(&format!("{pad}</{tag_name}>\n"));
             }
@@ -1688,7 +2013,7 @@ mod tests {
         );
         assert_eq!(
             dangerous_url_attr_scheme("srcset", "safe.png 1x, data:image/png;base64,iVBORw0KGgo= 2x"),
-            None
+            Some("data:")
         );
         let srcset_html = r#"<img srcset="safe.png 1x, javascript:alert(1) 2x" />"#;
         let srcset_out = convert_html(srcset_html, HtmlTarget::LeptosView, "SrcsetCheck");
@@ -1725,5 +2050,158 @@ mod tests {
             assert!(out.contains("https://example.com"), "{out}");
             assert!(out.contains("data:image/png;base64,AAAA"), "{out}");
         }
+    }
+
+    #[test]
+    fn srcset_tokenizer_preserves_embedded_commas_and_enforces_caps_and_schemes() {
+        // Embedded commas inside CDN URLs stay intact.
+        let cdn = "https://cdn.example.com/w_400,q_80/hero.jpg 1x, https://cdn.example.com/w_800,q_80/hero.jpg 2x";
+        let res = parse_srcset(cdn);
+        assert!(res.rejected_schemes.is_empty());
+        assert!(res.opaque_spans.is_empty());
+        assert_eq!(res.candidates.len(), 2);
+        assert_eq!(res.candidates[0].url, "https://cdn.example.com/w_400,q_80/hero.jpg");
+        assert_eq!(res.candidates[0].descriptor.as_deref(), Some("1x"));
+        assert_eq!(res.candidates[1].url, "https://cdn.example.com/w_800,q_80/hero.jpg");
+        assert_eq!(res.candidates[1].descriptor.as_deref(), Some("2x"));
+
+        // Relative paths and trailing-comma bare URLs work.
+        let rel = "/img/a,1.png, ./img/b.png 2x";
+        let rel_res = parse_srcset(rel);
+        assert_eq!(rel_res.candidates.len(), 2);
+        assert_eq!(rel_res.candidates[0].url, "/img/a,1.png");
+        assert_eq!(rel_res.candidates[0].descriptor, None);
+        assert_eq!(rel_res.candidates[1].url, "./img/b.png");
+        assert_eq!(rel_res.candidates[1].descriptor.as_deref(), Some("2x"));
+
+        // Reject javascript:, data:, vbscript: unconditionally in srcset.
+        let bad = "javascript:alert(1) 1x, data:image/png;base64,AAAA 2x, vbscript:msgbox(1) 3x, https://ok.example/a.jpg 4x";
+        let bad_res = parse_srcset(bad);
+        assert_eq!(bad_res.candidates.len(), 1);
+        assert_eq!(bad_res.candidates[0].url, "https://ok.example/a.jpg");
+        assert_eq!(bad_res.rejected_schemes, vec!["javascript:", "data:", "vbscript:"]);
+
+        // 32-candidate cap emits OpaqueSpan::ItemCap and stops cleanly.
+        let many: String = (0..40)
+            .map(|i| format!("https://cdn.example.com/img_{i}.jpg {}w", (i + 1) * 100))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let many_res = parse_srcset(&many);
+        assert_eq!(many_res.candidates.len(), crate::safety::MAX_SRCSET_CANDIDATES);
+        assert_eq!(many_res.opaque_spans.len(), 1);
+        assert_eq!(many_res.opaque_spans[0].kind, crate::safety::OpaqueSpanKind::Srcset);
+        assert_eq!(many_res.opaque_spans[0].reason, crate::safety::OpaqueSpanReason::ItemCap);
+
+        // 2048-byte URL cap emits OpaqueSpan::ByteCap and skips oversized URL.
+        let huge_url = format!("https://cdn.example.com/{}.jpg 1x, /ok.jpg 2x", "a".repeat(2100));
+        let huge_res = parse_srcset(&huge_url);
+        assert_eq!(huge_res.candidates.len(), 1);
+        assert_eq!(huge_res.candidates[0].url, "/ok.jpg");
+        assert_eq!(huge_res.opaque_spans.len(), 1);
+        assert_eq!(huge_res.opaque_spans[0].reason, crate::safety::OpaqueSpanReason::ByteCap);
+        // Oversized srcset fails closed in dangerous_url_attr_scheme.
+        assert_eq!(
+            dangerous_url_attr_scheme("srcset", &huge_url),
+            Some("srcset-cap-exceeded:")
+        );
+
+        // Cap bypass guard: >32 valid candidates followed by javascript: fails closed.
+        let cap_bypass = format!("{many}, javascript:alert(1) 99x");
+        assert_eq!(
+            dangerous_url_attr_scheme("srcset", &cap_bypass),
+            Some("srcset-cap-exceeded:")
+        );
+
+        // Byte-cap bypass guard: oversized javascript:/data: URLs are still rejected by scheme.
+        let huge_js = format!("javascript:alert(1)//{} 1x", "a".repeat(2100));
+        assert_eq!(
+            dangerous_url_attr_scheme("srcset", &huge_js),
+            Some("javascript:")
+        );
+        let huge_data = format!("data:text/html,{} 1x", "a".repeat(2100));
+        assert_eq!(
+            dangerous_url_attr_scheme("srcset", &huge_data),
+            Some("data:text/html")
+        );
+
+        // Unbounded allocation guard: 1000 rejected entries stop at 32 seen candidates.
+        let flood = "javascript:a, ".repeat(1000);
+        let flood_res = parse_srcset(&flood);
+        assert!(flood_res.candidates.is_empty());
+        assert_eq!(flood_res.rejected_schemes.len(), crate::safety::MAX_SRCSET_CANDIDATES);
+        assert_eq!(flood_res.opaque_spans.len(), 1);
+        assert_eq!(flood_res.opaque_spans[0].reason, crate::safety::OpaqueSpanReason::ItemCap);
+
+        // Protocol-relative URLs are rejected in srcset.
+        assert_eq!(
+            dangerous_url_attr_scheme("srcset", "//evil.example/a.png 1x"),
+            Some("protocol-relative:")
+        );
+    }
+
+    #[test]
+    fn rust_literal_array_maps_homogeneous_literals_and_rejects_mixed_or_nested() {
+        assert_eq!(
+            rust_literal_array(r#"["v0.3.1-beta03", 'v0.3.0']"#),
+            Some(r#"vec!["v0.3.1-beta03", "v0.3.0"]"#.to_string())
+        );
+        assert_eq!(
+            rust_literal_array("[1, 2, 3,]"),
+            Some("vec![1, 2, 3]".to_string())
+        );
+        assert_eq!(
+            rust_literal_array("[true, false]"),
+            Some("vec![true, false]".to_string())
+        );
+        assert_eq!(rust_literal_array("[]"), None);
+        assert_eq!(rust_literal_array(r#"["a", 1]"#), None);
+        assert_eq!(rust_literal_array("[1, 2.5]"), None);
+        assert_eq!(rust_literal_array("[[1], [2]]"), None);
+        assert_eq!(rust_literal_array("[foo()]"), None);
+    }
+
+    #[test]
+    fn leptos_show_and_for_read_signals_with_get_while_props_stay_plain() {
+        let nodes = vec![
+            Node::Conditional {
+                cond: "showDrafts".to_string(),
+                then: vec![Node::Text("Visible".to_string())],
+                else_: vec![],
+            },
+            Node::Conditional {
+                cond: "isAdmin".to_string(),
+                then: vec![Node::Text("Admin".to_string())],
+                else_: vec![],
+            },
+            Node::List {
+                collection: "releases".to_string(),
+                item: "rel".to_string(),
+                index: None,
+                key: Some("rel".to_string()),
+                body: vec![Node::Expr("rel".to_string())],
+            },
+            Node::List {
+                collection: "propItems".to_string(),
+                item: "item".to_string(),
+                index: None,
+                key: Some("item".to_string()),
+                body: vec![Node::Expr("item".to_string())],
+            },
+        ];
+        let prelude = vec![
+            "let (show_drafts, set_show_drafts) = signal(true);".to_string(),
+            r#"let (releases, set_releases) = signal(vec!["a", "b"]);"#.to_string(),
+        ];
+        let out = convert_nodes_with_props_and_prelude(
+            &nodes,
+            HtmlTarget::LeptosView,
+            "Demo",
+            &[],
+            &prelude,
+        );
+        assert!(out.contains("<Show when=move || show_drafts.get()>"), "{out}");
+        assert!(out.contains("<Show when=move || is_admin>"), "{out}");
+        assert!(out.contains("each=move || releases.get()"), "{out}");
+        assert!(out.contains("each=move || prop_items.clone()"), "{out}");
     }
 }

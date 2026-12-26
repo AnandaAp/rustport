@@ -237,7 +237,8 @@ fn json_schema_key_sets_are_stable() {
             "schema_version", "tool", "command", "output_dir", "framework", "passed",
             "truncated", "expected_modules_count", "missing_modules_count",
             "missing_assets_count", "orphaned_modules_count", "manifest_drift_count",
-            "symlink_violations_count", "placeholder_total", "missing_modules",
+            "symlink_violations_count", "placeholder_total", "hook_todo_count",
+            "lowering_loss_count", "missing_modules",
             "missing_assets", "orphaned_modules", "manifest_drift", "symlink_violations",
             "placeholders",
         ]
@@ -1828,6 +1829,99 @@ fn v030_alpha03_native_gui_hints_egui_iced_slint_e2e() {
         resume_stdout.contains("src/ui_hints.rs was generated during --resume while existing src/main.rs was preserved"),
         "{resume_stdout}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+
+#[test]
+fn v031_hook_todo_count_status_verify_and_mcp_e2e() {
+    use rustport::json::Value;
+
+    let dir = temp_root("v031_hook_todo_e2e");
+    let src = dir.join("src_app");
+    let out = dir.join("out_dioxus");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(
+        src.join("src/HooksDemo.tsx"),
+        r#"export function HooksDemo() {
+  const theme = useContext(ThemeContext);
+  const doubled = useMemo(() => count * 2, [count]);
+  const save = useCallback(() => submit(), [submit]);
+  useEffect(() => {
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, []);
+  useEffect(() => {
+    sync();
+  });
+  useEffect(() => {
+    compute();
+  }, [a + b]);
+  return <div>{theme}{doubled}</div>;
+}
+"#,
+    )
+    .unwrap();
+
+    let port_out = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--no-config",
+    ]);
+    assert_eq!(port_out.status.code(), Some(0));
+
+    // 1. Human `status` includes `hook_todos: <N>` (> 0)
+    let st_human = run(&["status", "--output", out.to_str().unwrap()]);
+    assert_eq!(st_human.status.code(), Some(0));
+    let st_human_str = String::from_utf8(st_human.stdout).unwrap();
+    assert!(st_human_str.contains("hook_todos: 6"), "{st_human_str}");
+
+    // 2. JSON `status --json` includes `"hook_todo_count": 6`
+    let st_json = run(&["status", "--output", out.to_str().unwrap(), "--json"]);
+    assert_eq!(st_json.status.code(), Some(0));
+    let st_val = rustport::json::parse(String::from_utf8(st_json.stdout).unwrap().trim()).unwrap();
+    assert_eq!(st_val.get("hook_todo_count"), Some(&Value::Number(6.0)));
+
+    // 3. JSON `verify --json` reports matching `"hook_todo_count": 6`
+    let ver_json = run(&["verify", "--output", out.to_str().unwrap(), "--json"]);
+    assert_eq!(ver_json.status.code(), Some(0));
+    let ver_val = rustport::json::parse(String::from_utf8(ver_json.stdout).unwrap().trim()).unwrap();
+    assert_eq!(ver_val.get("hook_todo_count"), Some(&Value::Number(6.0)));
+
+    // 4. MCP `status` and `verify` expose `hook_todo_count: 6` in `structuredContent`
+    let out_s = out.to_string_lossy().replace('\\', "/");
+    let mcp_input = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"status\",\"arguments\":{{\"output\":\"{out_s}\"}}}}}}\n\
+         {{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"verify\",\"arguments\":{{\"output\":\"{out_s}\"}}}}}}\n"
+    );
+    let mut mcp = Command::new(bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mcp.stdin
+        .as_mut()
+        .unwrap()
+        .write_all(mcp_input.as_bytes())
+        .unwrap();
+    let mcp_out = mcp.wait_with_output().unwrap();
+    assert_eq!(mcp_out.status.code(), Some(0));
+    let mcp_stdout = String::from_utf8(mcp_out.stdout).unwrap();
+    let lines: Vec<&str> = mcp_stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{mcp_stdout}");
+    for line in lines {
+        let v = rustport::json::parse(line).unwrap();
+        let sc = v.get("result").and_then(|r| r.get("structuredContent")).unwrap();
+        assert_eq!(sc.get("hook_todo_count"), Some(&Value::Number(6.0)));
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

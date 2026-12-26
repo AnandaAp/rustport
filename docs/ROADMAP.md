@@ -1,6 +1,6 @@
 # rustport Roadmap (`v0.2.x` -> `v0.3.x`)
 
-Current baseline: **`v0.3.0`** (native GUI hints for `egui`/`iced`/`slint`, `verify` CLI + MCP drift audit, `setup --refresh` post-upgrade sync, safe interactive `update` with automatic refresh, full `@egm` security/code hardening, and `243` passing tests; zero external dependencies, `std`-only CLI + MCP server).
+Current baseline: **`v0.3.1`** (unified Two-Tier Native GUI lowering for `egui`/`iced`, pure-`std` Tailwind v3/v4 compiler & config hooks, bounded React hooks + `hook_todo_count`, MCP 32 KiB output cap, Leptos 0.7 signal `.get()`/`vec![...]` lowering, two medium-scale real-world examples, full `@egm` Goldfish hardening, and `280` passing tests; zero external dependencies, `std`-only CLI + MCP server).
 
 This roadmap defines the planned release sequence for `rustport` so human contributors and AI coding agents share the same scope, priorities, and invariants.
 
@@ -27,7 +27,7 @@ Feature work in `0.2.x` spans **`0.2.0` through `0.2.3`**, followed by **`0.2.4`
 | **`v0.2.4`** | Stabilization & Edge Cases | Real-world parser/converter bugfixes, regression & fuzz tests, cross-OS verification, `TEST_EVIDENCE.md` refresh |
 | **`v0.2.5`** | Agent Onboarding, Setup & `0.2.x` Freeze | First-run TTY onboarding, project-first `rustport setup` (`--copy`/`--symlink` canonical store, 7 harnesses), full schema/doc/manifest sync, `0.3.0` stability notes |
 | **`v0.3.0`** | Native GUI Hints, Verify & Auto-Update | Native GUI (`egui`/`iced`/`slint`) hints (`src/ui_hints.rs`), `verify` CLI/MCP drift loop, `setup --refresh`, safe interactive `update` |
-| **`v0.3.1`-`v0.3.3`** | Structural GUI, Monorepos & Reports | Structural HTML/Tailwind -> native GUI (`convert-html --target egui\|iced\|slint`), monorepo workspaces, custom mapping rules (`rustport.toml` v2), static HTML reports |
+| **`v0.3.1`-`v0.3.4`** | Unified UI Lowering, Monorepos & Reports | Unified UI & Tailwind lowering (`egui`/`iced` native GUI modules, web Tailwind v3/v4 wiring, bounded React hooks, MCP 32 KiB cap), Native GUI interactive state/`onClick` lowering + `slint` + monorepo workspaces (`v0.3.2`), custom mapping rules (`v0.3.3`), static HTML reports (`v0.3.4`) |
 
 ## `v0.2.x` Detailed Milestones
 
@@ -93,12 +93,18 @@ Focus: zero-npm agent onboarding ergonomics and a clean handoff to `0.3.x`.
   * `verify` CLI command and MCP tool to audit an output directory against `PORTING_STATE.json` and `PORTING_MANIFEST.json` (detecting drift, orphaned files, and remaining `{{rustport: ...}}` placeholders).
   * **`rustport setup --refresh` (post-upgrade plugin & MCP sync):** Scan only already-installed `SKILL.md` locations (canonical `.agents/skills/rustport/SKILL.md` and/or per-agent copies) and existing standalone MCP snippet files across project/global scope, diff against the binary's embedded templates, and update only outdated installations without creating directories for unused harnesses (preserving symlink/reparse guards and `--dry-run`).
   * **Safe interactive auto-update (`rustport update`) with automatic plugin & MCP refresh:** Optional 2-phase human-TTY upgrade flow with `std::process::Command` strictly isolated to `src/update.rs` (enforced by CI/`sync_check`, zero shell `sh -c`/`cmd /C`, and MCP `update` strictly offline/read-only): Phase 1 runs `curl` against hardcoded HTTPS release URLs (`--proto =https --tlsv1.2 -fsSL --max-time 10 --max-filesize 262144`) parsed through `parse_release_json`; Phase 2 prompts `[y/N]` (default `N`), runs `cargo install rustport --version <verified_semver> --locked` for Cargo installs (with Windows rename-before-install `rustport.exe.old` + rollback handling for running-executable locks), and **automatically invokes the newly installed `rustport setup --refresh`** immediately after upgrade so installed agent plugins (`SKILL.md`) and standalone MCP snippets stay in sync with zero manual steps.
-* **`v0.3.1` — Structural Native GUI Conversion & Monorepo Workspaces:**
-  * **Structural HTML/Tailwind -> Native GUI (`egui`/`iced`/`slint`) converter:** Extend `convert-html` (CLI & MCP) with `--target egui|iced|slint` to lower HTML/Stitch exports and Tailwind layout classes (`flex-row`, `grid`, `overflow-y-auto`, buttons/inputs/text labels) directly into idiomatic native GUI widget trees instead of summary-only hints.
-  * **Monorepo & multi-crate workspaces:** Detect `pnpm-workspace`, Turborepo, Nx, and Yarn workspaces and scaffold multi-crate Cargo workspaces (`crates/web`, `crates/api`, `crates/shared`).
-* **`v0.3.2` — Custom Mapping Rules (`rustport.toml` v2):**
+* **`v0.3.1` — Unified UI & Tailwind Lowering (`egui` + `iced`, Web Tailwind v3/v4, Bounded Hooks, MCP 32 KiB Cap) *(Implemented in `v0.3.1`)*:**
+  * **Closed Two-Tier Native GUI IR & Emitters (`src/gui_ir.rs`, `src/gui_emit.rs`):** Lower HTML, JSX/TSX, and Vue/Svelte/Astro SFCs (with Tailwind palette, alpha, spacing, layout, interactive/dark variants, and responsive breakpoints) into idiomatic `egui` (`eframe = "0.31"`) and `iced` (`iced = "0.13"`) modules under `src/converted/*.rs` wired into `src/main.rs`, keeping `src/ui_hints.rs` diagnostic-only and recording deduplicated `LoweringLoss` diagnostics in `PORTING_MANIFEST.json`.
+  * **Web Tailwind v3/v4 config-only wiring (`src/tailwind.rs`, `src/templates.rs`):** Preserve raw Tailwind utility classes on `dioxus`/`leptos`/`yew` targets while generating config-only `tailwind.config.js`, `@source "./src/**/*.rs";`, `Dioxus.toml`, `Trunk.toml`, and `[package.metadata.leptos]` hooks (zero subprocesses).
+  * **Bounded React hooks & MCP 32 KiB cap (`src/jsx_convert.rs`, `src/mcp.rs`):** Lower `useEffect` (`[]`, omitted, `[a, b]`, top-level cleanup) and `useMemo`/`useCallback`/`useContext` into tagged `TODO(rustport): hook` stubs with additive `hook_todo_count` in `status`/`verify`, and enforce a deterministic `32 KiB` cumulative byte cap with `truncated_files_count` in MCP `structuredContent`.
+* **`v0.3.2` — Native GUI Interactive Lowering, Slint Emission, Monorepo Workspaces & `rustport.toml` v2:**
+  * **Native GUI state & simple `onClick` lowering (`src/gui_ir.rs`, `src/gui_emit.rs`):** Map simple React `useState` / Vue `ref` declarations into typed fields on generated `egui` `*State` and `iced` structs, and lower deterministic literal/toggle `onClick` setters (e.g., `() => setView("dashboard")` -> `self.view = "dashboard".to_string()`, `() => setDarkMode(!darkMode)` -> `self.dark_mode = !self.dark_mode`) directly into runnable Rust updates, while preserving complex business/API/Context handlers (e.g., `handleRollback`) as explicit `// TODO(rustport):` markers.
+  * **Cleaner Native GUI widget & asset emission (`src/gui_emit.rs`):** Omit redundant `if response.clicked() { // TODO(rustport): onclick: button clicked }` blocks on `disabled` buttons without custom click handlers, and emit `egui_extras` / `TextureHandle` texture-loader hints for `<img>` elements instead of bare text-only placeholders.
+  * **Slint native GUI emitter:** Extend the Two-Tier GUI IR emitter to generate `.slint` / Rust bindings alongside `egui` and `iced`.
+  * **Monorepo & multi-crate workspaces:** Detect `pnpm-workspace`, Turborepo, Nx, and Yarn workspaces and scaffold multi-crate Cargo workspaces (`crates/web`, `crates/api`, `crates/shared`), plus `rustport.toml` v2 workspace config.
+* **`v0.3.3` — Custom Mapping Rules:**
   * User-defined component, attribute, and import mappings in `rustport.toml` for internal design systems without forking `rustport`.
-* **`v0.3.3` — Rich Static Migration Reports:**
+* **`v0.3.4` — Rich Static Migration Reports:**
   * Single-file, zero-JS HTML migration report generated from `PORTING_MANIFEST.json` for team review.
 
 ## Deprecation & Compatibility Policy (`v0.3.x`)

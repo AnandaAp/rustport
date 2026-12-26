@@ -38,6 +38,10 @@ const MAX_SCAN_DIR_ENTRIES: usize = 10_000;
 const MAX_CONVERTED_DIR_ENTRIES: usize = 10_000;
 const MAX_SCAN_DEPTH: usize = 8;
 const PLACEHOLDER_NEEDLE: &str = "{{rustport:";
+const TODO_NEEDLE: &str = "TODO(rustport)";
+const HOOK_TODO_NEEDLE: &str = "TODO(rustport): hook";
+const CLEANUP_TODO_NEEDLE: &str = "TODO(rustport): cleanup";
+const GATED_ARTIFACTS: &[&str] = &["src/routes.rs", "src/commands.rs", "src/ui_hints.rs"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaceholderHit {
@@ -59,6 +63,8 @@ pub struct VerifyReport {
     pub manifest_drift_count: usize,
     pub symlink_violations_count: usize,
     pub placeholder_total: usize,
+    pub hook_todo_count: usize,
+    pub lowering_loss_count: usize,
     pub missing_modules: Vec<String>,
     pub missing_assets: Vec<String>,
     pub orphaned_modules: Vec<String>,
@@ -103,6 +109,8 @@ impl VerifyReport {
                 "  \"manifest_drift_count\": {},\n",
                 "  \"symlink_violations_count\": {},\n",
                 "  \"placeholder_total\": {},\n",
+                "  \"hook_todo_count\": {},\n",
+                "  \"lowering_loss_count\": {},\n",
                 "  \"missing_modules\": {},\n",
                 "  \"missing_assets\": {},\n",
                 "  \"orphaned_modules\": {},\n",
@@ -122,6 +130,8 @@ impl VerifyReport {
             self.manifest_drift_count,
             self.symlink_violations_count,
             self.placeholder_total,
+            self.hook_todo_count,
+            self.lowering_loss_count,
             json::string_array(&self.missing_modules),
             json::string_array(&self.missing_assets),
             json::string_array(&self.orphaned_modules),
@@ -140,7 +150,7 @@ impl VerifyReport {
             sanitize_terminal_echo(&self.output_dir),
         ));
         out.push_str(&format!(
-            "  expected modules: {} | missing modules: {} | missing assets: {} | orphaned: {} | manifest drift: {} | symlinks: {} | placeholders: {}\n",
+            "  expected modules: {} | missing modules: {} | missing assets: {} | orphaned: {} | manifest drift: {} | symlinks: {} | placeholders: {} | hook todos: {} | lowering losses: {}\n",
             self.expected_modules_count,
             self.missing_modules_count,
             self.missing_assets_count,
@@ -148,6 +158,8 @@ impl VerifyReport {
             self.manifest_drift_count,
             self.symlink_violations_count,
             self.placeholder_total,
+            self.hook_todo_count,
+            self.lowering_loss_count,
         ));
         if !self.missing_modules.is_empty() {
             out.push_str("  missing modules:\n");
@@ -505,6 +517,8 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
     let mut orphaned_modules: Vec<String> = Vec::new();
     let mut manifest_drift: Vec<String> = Vec::new();
     let mut symlink_violations: BTreeSet<String> = BTreeSet::new();
+    let mut registered_gated_artifacts: BTreeSet<String> = BTreeSet::new();
+    let mut lowering_loss_count: usize = 0;
     let mut scan_truncated = false;
 
     // Cross-check internal PORTING_STATE.json consistency: every module_sources[].module
@@ -591,6 +605,38 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
                                         sanitize_terminal_echo(module),
                                         sanitize_terminal_echo(src)
                                     ));
+                                }
+                            }
+                            // Additive v0.3.1 manifest fields: lowering_loss_totals, lowering_losses & generated_artifacts.
+                            if let Some(json::Value::Object(totals)) = mval.get("lowering_loss_totals") {
+                                for (_, v) in totals {
+                                    if let json::Value::Number(n) = v {
+                                        if n.is_finite() && *n >= 0.0 {
+                                            lowering_loss_count = lowering_loss_count.saturating_add(*n as usize);
+                                        }
+                                    }
+                                }
+                            } else if let Some(json::Value::Array(losses)) = mval.get("lowering_losses") {
+                                for entry in losses {
+                                    let occ = entry
+                                        .get("occurrences")
+                                        .and_then(|v| match v {
+                                            json::Value::Number(n) if n.is_finite() && *n >= 0.0 => Some(*n as usize),
+                                            _ => None,
+                                        })
+                                        .unwrap_or(1);
+                                    lowering_loss_count = lowering_loss_count.saturating_add(occ);
+                                }
+                            }
+                            if let Some(json::Value::Array(arts)) = mval.get("generated_artifacts") {
+                                for item in arts {
+                                    if let json::Value::String(path) = item {
+                                        let norm = path.replace('\\', "/");
+                                        let norm = norm.trim_start_matches("./");
+                                        if GATED_ARTIFACTS.contains(&norm) {
+                                            registered_gated_artifacts.insert(norm.to_string());
+                                        }
+                                    }
                                 }
                             }
                         } else {
@@ -731,8 +777,17 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
     }
     rs_files.sort();
 
+    for art in &registered_gated_artifacts {
+        if !rs_files.iter().any(|r| r == art) {
+            manifest_drift.push(format!(
+                "{art} is registered in PORTING_MANIFEST.json but missing on disk"
+            ));
+        }
+    }
+
     let mut placeholders: Vec<PlaceholderHit> = Vec::new();
     let mut placeholder_total: usize = 0;
+    let mut hook_todo_count: usize = 0;
     let mut total_source_bytes: u64 = 0;
     for rel in &rs_files {
         if let Err(msg) = check_no_symlink_components(&canon, rel) {
@@ -783,8 +838,17 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
             break;
         }
         let content = String::from_utf8_lossy(&bytes);
+        let is_gated_artifact = GATED_ARTIFACTS.iter().any(|g| g == rel);
+        if is_gated_artifact && !has_balanced_rust_delimiters(&content) {
+            manifest_drift.push(format!("{rel} has unbalanced Rust delimiters"));
+        }
         for (idx, line) in content.lines().enumerate() {
-            if line.contains(PLACEHOLDER_NEEDLE) {
+            if line.contains(HOOK_TODO_NEEDLE) || line.contains(CLEANUP_TODO_NEEDLE) {
+                hook_todo_count += 1;
+            }
+            if line.contains(PLACEHOLDER_NEEDLE)
+                || (is_gated_artifact && line.contains(TODO_NEEDLE))
+            {
                 placeholder_total += 1;
                 if placeholders.len() < limit {
                     placeholders.push(PlaceholderHit {
@@ -808,6 +872,8 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
         symlink_violations.into_iter().collect(),
         placeholders,
         placeholder_total,
+        hook_todo_count,
+        lowering_loss_count,
         scan_truncated,
         limit,
     ))
@@ -895,6 +961,8 @@ fn finalize_report(
     mut symlink_violations: Vec<String>,
     placeholders: Vec<PlaceholderHit>,
     placeholder_total: usize,
+    hook_todo_count: usize,
+    lowering_loss_count: usize,
     scan_truncated: bool,
     limit: usize,
 ) -> VerifyReport {
@@ -937,6 +1005,8 @@ fn finalize_report(
         manifest_drift_count,
         symlink_violations_count,
         placeholder_total,
+        hook_todo_count,
+        lowering_loss_count,
         missing_modules,
         missing_assets,
         orphaned_modules,
@@ -944,6 +1014,157 @@ fn finalize_report(
         symlink_violations,
         placeholders,
     }
+}
+
+/// Single-pass `O(n)` Rust delimiter balance checker (`{}`, `()`, `[]`) that skips
+/// line comments, nested block comments, regular & raw string literals (`r#"..."#`,
+/// `br#"..."#`), and single- or multi-byte character literals.
+fn has_balanced_rust_delimiters(src: &str) -> bool {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut stack: Vec<u8> = Vec::new();
+    while i < len {
+        // Raw string / byte raw string: r"...", r#"..."#, br"...", br#"..."#
+        let prev_is_ident = i > 0
+            && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        if !prev_is_ident
+            && (bytes[i] == b'r'
+                || (bytes[i] == b'b' && i + 1 < len && bytes[i + 1] == b'r'))
+        {
+            let mut j = if bytes[i] == b'b' { i + 2 } else { i + 1 };
+            let mut hashes: usize = 0;
+            while j < len && bytes[j] == b'#' {
+                hashes = hashes.saturating_add(1);
+                j += 1;
+            }
+            if j < len && bytes[j] == b'"' {
+                j += 1;
+                let mut closed = false;
+                while j < len {
+                    if bytes[j] == b'"' {
+                        let mut matched: usize = 0;
+                        let mut k = j + 1;
+                        while matched < hashes && k < len && bytes[k] == b'#' {
+                            matched += 1;
+                            k += 1;
+                        }
+                        if matched == hashes {
+                            j = k;
+                            closed = true;
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                if !closed {
+                    return false;
+                }
+                i = j;
+                continue;
+            }
+        }
+
+        match bytes[i] {
+            b'/' if i + 1 < len && bytes[i + 1] == b'/' => {
+                i += 2;
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < len && bytes[i + 1] == b'*' => {
+                i += 2;
+                let mut depth: usize = 1;
+                while i + 1 < len && depth > 0 {
+                    if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                        depth = depth.saturating_add(1);
+                        i += 2;
+                    } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                if depth != 0 {
+                    return false;
+                }
+            }
+            b'"' => {
+                i += 1;
+                let mut closed = false;
+                while i < len {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                        if let Some(ch) = src[i..].chars().next() {
+                            i += ch.len_utf8();
+                        }
+                    } else if bytes[i] == b'"' {
+                        i += 1;
+                        closed = true;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                if !closed {
+                    return false;
+                }
+            }
+            b'\'' => {
+                // Distinguish char literal ('a', '🦀', '\n', '\'') from lifetime ('a, '_).
+                if i + 2 < len && bytes[i + 1] == b'\\' {
+                    i += 2;
+                    if let Some(ch) = src[i..].chars().next() {
+                        i += ch.len_utf8();
+                    }
+                    while i < len && bytes[i] != b'\'' && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                    if i < len && bytes[i] == b'\'' {
+                        i += 1;
+                    } else {
+                        return false;
+                    }
+                } else if let Some(ch) = src[i + 1..].chars().next() {
+                    let close_idx = i + 1 + ch.len_utf8();
+                    if close_idx < len && bytes[close_idx] == b'\'' {
+                        i = close_idx + 1;
+                    } else {
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            b'{' | b'(' | b'[' => {
+                stack.push(bytes[i]);
+                i += 1;
+            }
+            b'}' => {
+                if stack.pop() != Some(b'{') {
+                    return false;
+                }
+                i += 1;
+            }
+            b')' => {
+                if stack.pop() != Some(b'(') {
+                    return false;
+                }
+                i += 1;
+            }
+            b']' => {
+                if stack.pop() != Some(b'[') {
+                    return false;
+                }
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    stack.is_empty()
 }
 
 #[cfg(test)]
@@ -1190,4 +1411,41 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         let _ = fs::remove_dir_all(&outside);
     }
+
+    #[test]
+    fn balanced_rust_delimiters_handles_raw_strings_multibyte_chars_and_unclosed_literals() {
+        assert!(has_balanced_rust_delimiters(r##"fn f() { let s = r#"\"#; }"##));
+        assert!(has_balanced_rust_delimiters(r##"fn f() { let s = r#""}"#; }"##));
+        assert!(has_balanced_rust_delimiters(r##"fn f() { let b = br#"{"#; }"##));
+        assert!(has_balanced_rust_delimiters("fn f<'a>(x: &'a str) { let q = ('\\'', '}'); }"));
+        assert!(has_balanced_rust_delimiters("fn f() { let s = \"a\\\u{00e9}{\"; }"));
+        assert!(has_balanced_rust_delimiters("fn f() { let s = ['🦀', '{', '\\'']; }"));
+        assert!(has_balanced_rust_delimiters("fn f<'a>(x: &'a str) -> &'a str { /* /* { */ */ x }"));
+        assert!(!has_balanced_rust_delimiters("fn f() {} let s = \"unclosed"));
+        assert!(!has_balanced_rust_delimiters(r##"fn f() {} let s = r#"unclosed"##));
+        assert!(!has_balanced_rust_delimiters("fn f() { /* /* */ }"));
+    }
+
+    #[test]
+    fn verify_prefers_lowering_loss_totals_over_capped_array() {
+        let dir = env::temp_dir().join(format!("rustport_verify_totals_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src/converted")).unwrap();
+        fs::write(dir.join("src/converted/app.rs"), "pub fn app() {}\n").unwrap();
+        fs::write(
+            dir.join("PORTING_STATE.json"),
+            r#"{"schema_version":1,"framework":"egui","converted_modules":["src/converted/app.rs"],"preexisting_modules":[],"module_sources":[{"module":"src/converted/app.rs","source":"src/App.tsx"}],"assets":[]}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("PORTING_MANIFEST.json"),
+            r#"{"schema_version":1,"framework":{"id":"egui"},"jsx_files":["src/App.tsx"],"lowering_loss_totals":{"css_effect":120,"inline_style":5,"cosmetic_breakpoint":2,"unmapped_token":13},"lowering_losses":[{"category":"css_effect","token":"blur-md","occurrences":1}]}"#,
+        )
+        .unwrap();
+        let report = verify_port_output(&dir, 50).expect("verify ok");
+        assert!(report.passed, "report failed: {report:?}");
+        assert_eq!(report.lowering_loss_count, 140);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }

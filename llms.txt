@@ -3,7 +3,7 @@
 > Agent-safe CLI and MCP server that scans Web, Desktop and Backend projects
 > (React, Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron,
 > Tauri, Node.js, Python, Go, C/C++, C#/.NET, static HTML), converts HTML/JSX/SFC
-> UI to Dioxus rsx!, Leptos view! or Yew html!, and scaffolds guarded, resumable
+> UI to Dioxus rsx!, Leptos view!, Yew html!, egui (eframe 0.31), or iced (0.13), and scaffolds guarded, resumable
 > ports into 8 Rust frameworks (Dioxus, Leptos, Yew, egui, iced, Slint, Tauri v2,
 > Axum). Pure Rust, zero external dependencies. Detection covers every stack
 > above; automatic UI conversion covers HTML/JSX/SFC, other code is inventoried
@@ -55,5 +55,5 @@
   guardrails (blocking javascript:/vbscript:/data:text/html URLs, raw HTML
   sinks, and sentinel spoofing); complex expressions
   become clearly marked placeholders for a human or agent to finish.
-- Native GUI targets (`egui`, `iced`, `slint`) emit layout & widget mapping hints (`src/ui_hints.rs` + `PORTING_PLAN.md`) rather than full UI conversion; run `rustport verify --output <DIR> --strict --json` to audit drift, orphans, and remaining `{{rustport:...}}` placeholders.
+- Native GUI targets `egui` (`eframe 0.31`) and `iced` (`0.13`) lower HTML/JSX/SFC + Tailwind utilities into `src/converted/*.rs` via the Two-Tier GUI IR (recording `lowering_losses` in `PORTING_MANIFEST.json` alongside diagnostic `src/ui_hints.rs`), while `slint` emits layout & widget mapping hints (`src/ui_hints.rs` + `PORTING_PLAN.md`). MCP tool responses enforce a deterministic 32 KiB cap (`truncated_files_count`), and `rustport verify --output <DIR> --strict --json` audits drift, orphans, `hook_todo_count`, and remaining `{{rustport:...}}` placeholders.
 - Business logic is ported separately; rustport converts UI structure.

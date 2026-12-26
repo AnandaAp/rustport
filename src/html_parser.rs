@@ -1,6 +1,6 @@
 //! Pure-Rust, bounded-depth HTML tokenizer/parser used by `html_convert`.
 
-const MAX_HTML_DEPTH: usize = 64;
+const MAX_HTML_DEPTH: usize = crate::safety::MAX_NESTING_DEPTH;
 
 #[derive(Debug, Clone)]
 pub enum Node {

@@ -474,3 +474,38 @@ native GUI layout/widget hints in `src/porter/gui_hints.rs`):
    `safety::escape_rust_str` and Markdown table cells via `escape_md_cell`, and adds
    seeded-LCG mutation fuzz coverage (`mutated_gui_hints_never_panics_seeded_lcg`,
    bringing the crate to 10 fuzz suites).
+
+## `v0.3.1` Security Audit & Hardening (PR #1–#3 & `beta02`–`rc03 & v0.3.1 release`)
+
+Hardening controls introduced for the unified UI & Tailwind lowering pipeline:
+
+1. **Shared `O(n)` scanner caps & identifier/comment hygiene (`src/safety.rs`):**
+   Centralizes `MAX_BLOCK_SCAN_BYTES = 64 KiB`, `MAX_NESTING_DEPTH = 64`,
+   `MAX_EXTRACTED_ITEMS = 256`, `MAX_SRCSET_CANDIDATES = 32`, and
+   `MAX_SRCSET_URL_BYTES = 2048` alongside structured `OpaqueSpan` fallback
+   markers, ASCII identifier sanitization (`item` fallback, `r_` prefix on
+   leading digits/keywords, deterministic `_2`/`_3` collision suffixes),
+   mandatory `escape_debug()` Rust string escaping, C0/DEL/BiDi/zero-width
+   stripping, and escaped single-line `//` comment formatting.
+2. **HTML Living Standard `srcset` tokenizer (`src/html_convert.rs`):**
+   Replaces comma splitting with a bounded state-machine tokenizer that preserves
+   comma-bearing CDN URLs, enforces `MAX_SRCSET_CANDIDATES = 32` and
+   `MAX_SRCSET_URL_BYTES = 2048` before allocating buffers, and unconditionally
+   rejects `javascript:`, `data:`, `vbscript:`, and protocol-relative `//` URLs
+   inside `srcset` while keeping existing non-`srcset` raster `data:` handling.
+3. **Pure-`std` Tailwind config & `@theme` scanner bounds (`src/tailwind.rs`, `src/templates.rs`, `src/porter/mod.rs`):**
+   Detects Tailwind v3/v4 markers and extracts custom tokens from CSS `@theme`
+   (`--color-*`, `--spacing-*`) and static string/numeric literal pairs in
+   `tailwind.config.*` (`theme.extend.colors`/`theme.extend.spacing`) in linear
+   `O(n)` time capped at `MAX_BLOCK_SCAN_BYTES` (64 KiB), `MAX_NESTING_DEPTH`
+   (64), and `MAX_EXTRACTED_ITEMS` (256). Dynamic JavaScript expressions or cap
+   breaches degrade cleanly to `OpaqueSpan` without evaluating JS or spawning
+   external processes (`tailwindcss`, `node`, `npm`); web targets use config-only
+   source scanning (`content: ["./src/**/*.rs"]` for v3, `@source "./src/**/*.rs";`
+   for v4). Native GUI `LoweringLossCollector` caps emitted per-file comments at
+   `12` unique tokens (`+K more`) and manifest samples at `64` unique entries to
+   prevent unbounded output amplification.
+4. **Native GUI IR, JSX sentinel stripping, bounded hooks & MCP `32 KiB` cap (`src/gui_ir.rs`, `src/gui_emit.rs`, `src/jsx_convert.rs`, `src/mcp.rs`, `src/verify.rs`):**
+   Bounds Two-Tier GUI IR traversal at `MAX_GUI_IR_DEPTH`, allowlists inline `style=""` properties, strips internal JSX sentinels (`\u{2}`/`\u{3}`) across `parse_bool_attr`, `find_literal_attr`, `extract_sentinel_ident`, and `extract_static_class_tokens` (recording `style:dynamic` / `dynamic_class` lowering losses rather than leaking sentinels into generated Rust), deduplicates cross-namespace `iced` `Message` variants while guarding `Self`, bounds `hook_todo_count` scans in `status`/`verify` to a 16 MiB cumulative read cap, enforces deterministic UTF-8-safe `32 KiB` MCP output truncation (`output_truncated`, `truncated_files_count`), and keeps `verify` artifact-gated for backward compatibility with `v0.3.0` repositories.
+5. **`v0.3.1-rc.2` cumulative EGM hardening (`src/templates.rs`, `src/gui_emit.rs`, `src/porter/mod.rs`, `src/verify.rs`)**: UTF-8 `ch.len_utf8()` escape stepping in `ensure_tailwind_v4_source_directive`, `iced` struct collision guard (`Message`/`Task`/`Element`/`Color`/`Border`/`Padding`/`Background`), `escape_rust_string_literal` BiDi/zero-width stripping in `egui`/`iced` leaves, `finite_f32` float guards, hidden grid child parity + `num_columns.max(1)`, `written_files` deduplication, and `lowering_loss_totals`-backed `verify` counts.
+6. **`v0.3.1-rc.3` final RC hardening (`src/safety.rs`, `src/gui_ir.rs`, `src/verify.rs`)**: Crate-wide BiDi/zero-width stripping and `c.is_control()` escaping in `safety::escape_rust_str`, `escape_rust_string_literal` in `gui_ir` input initializers, `'\''` char-literal + multi-byte string-escape fixes in `has_balanced_rust_delimiters`, and cross-platform separator normalization for `GATED_ARTIFACTS`.
