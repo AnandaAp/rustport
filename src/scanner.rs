@@ -8,6 +8,112 @@ use crate::config;
 use crate::json;
 use crate::safety::{self, SafetyError, SafetyLimits};
 
+pub const MAX_WORKSPACE_MEMBERS: usize = 64;
+const MAX_WORKSPACE_DEPTH: usize = 4;
+const MAX_WORKSPACE_MANIFEST_BYTES: usize = 256 * 1024;
+const MAX_WORKSPACE_PATTERNS: usize = 128;
+const MAX_WORKSPACE_DIRS_VISITED: usize = 2048;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceKind {
+    Npm,
+    Pnpm,
+}
+
+impl WorkspaceKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Npm => "npm",
+            Self::Pnpm => "pnpm",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceOrchestrator {
+    Turbo,
+    Nx,
+}
+
+impl WorkspaceOrchestrator {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Turbo => "turbo",
+            Self::Nx => "nx",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberRole {
+    WebFrontend,
+    BackendApi,
+    DesktopShell,
+    SharedLib,
+}
+
+impl MemberRole {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::WebFrontend => "WebFrontend",
+            Self::BackendApi => "BackendApi",
+            Self::DesktopShell => "DesktopShell",
+            Self::SharedLib => "SharedLib",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceMember {
+    pub rel_path: String,
+    pub package_name: Option<String>,
+    pub role: MemberRole,
+    pub detected_stacks: Vec<String>,
+    pub internal_deps: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceMetadata {
+    pub kind: WorkspaceKind,
+    pub orchestrator: Option<WorkspaceOrchestrator>,
+    pub members: Vec<WorkspaceMember>,
+    pub truncated: bool,
+}
+
+impl WorkspaceMetadata {
+    pub fn to_json(&self) -> String {
+        let orch = match self.orchestrator {
+            Some(o) => json::escape(o.as_str()),
+            None => "null".to_string(),
+        };
+        let members: Vec<String> = self
+            .members
+            .iter()
+            .map(|m| {
+                let pkg = match &m.package_name {
+                    Some(name) => json::escape(name),
+                    None => "null".to_string(),
+                };
+                format!(
+                    "{{\"rel_path\": {}, \"package_name\": {}, \"role\": {}, \"detected_stacks\": {}, \"internal_deps\": {}}}",
+                    json::escape(&m.rel_path),
+                    pkg,
+                    json::escape(m.role.as_str()),
+                    json::string_array(&m.detected_stacks),
+                    json::string_array(&m.internal_deps),
+                )
+            })
+            .collect();
+        format!(
+            "{{\"kind\": {}, \"orchestrator\": {}, \"truncated\": {}, \"members\": [{}]}}",
+            json::escape(self.kind.as_str()),
+            orch,
+            self.truncated,
+            members.join(", "),
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ProjectScan {
     pub root: PathBuf,
@@ -36,6 +142,8 @@ pub struct ProjectScan {
     pub tailwind_version: Option<String>,
     /// Config warnings (unknown keys/sections), surfaced in output.
     pub warnings: Vec<String>,
+    /// Bounded read-only monorepo workspace discovery metadata, if present.
+    pub workspace: Option<WorkspaceMetadata>,
 }
 
 impl ProjectScan {
@@ -68,7 +176,7 @@ impl ProjectScan {
                 "  \"code_files_count\": {},\n",
                 "  \"other_files\": {},\n",
                 "  \"excluded_files\": {},\n",
-                "  \"warnings\": {}\n",
+                "  \"warnings\": {}{}\n",
                 "}}"
             ),
             json::escape(&crate::paths::normalize_display(&self.root.display().to_string())),
@@ -90,6 +198,10 @@ impl ProjectScan {
             json::string_array(&self.other_files),
             json::string_array(&self.excluded_files),
             json::string_array(&self.warnings),
+            match &self.workspace {
+                Some(ws) => format!(",\n  \"workspace\": {}", ws.to_json()),
+                None => String::new(),
+            },
         )
     }
 
@@ -120,6 +232,24 @@ impl ProjectScan {
             out.push_str(&format!("Excluded    : {} file(s) by config\n", self.excluded_files.len()));
             for f in &self.excluded_files {
                 out.push_str(&format!("  - {f}\n"));
+            }
+        }
+        if let Some(ws) = &self.workspace {
+            let orch = ws
+                .orchestrator
+                .map(|o| format!(", orchestrator: {}", o.as_str()))
+                .unwrap_or_default();
+            let trunc = if ws.truncated { ", TRUNCATED" } else { "" };
+            out.push_str(&format!(
+                "Workspace   : {} ({} member(s){}{})\n",
+                ws.kind.as_str(),
+                ws.members.len(),
+                orch,
+                trunc
+            ));
+            for m in &ws.members {
+                let pkg = m.package_name.as_deref().unwrap_or("(unnamed)");
+                out.push_str(&format!("  - {} [{}] ({})\n", m.rel_path, m.role.as_str(), pkg));
             }
         }
         for w in &self.warnings {
@@ -206,9 +336,11 @@ pub fn scan_project_with_config(
         excluded_files: Vec::new(),
         tailwind_version: None,
         warnings: warnings.to_vec(),
+        workspace: None,
     };
 
     walk_dir(&root, limits, exclude, &mut scan)?;
+    discover_workspace(&root, exclude, &mut scan);
     detect_stacks(&root, &mut scan);
     let mut tw_candidates = scan.code_files.clone();
     tw_candidates.extend(scan.other_files.iter().cloned());
@@ -390,15 +522,28 @@ fn read_text_lossy_prefix(path: &Path, max_bytes: usize) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
+fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 fn is_real_file(path: &Path) -> bool {
     fs::symlink_metadata(path)
-        .map(|m| m.is_file() && !m.file_type().is_symlink())
+        .map(|m| m.is_file() && !is_reparse_or_symlink(&m))
         .unwrap_or(false)
 }
 
 fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path)
-        .map(|m| m.is_dir() && !m.file_type().is_symlink())
+        .map(|m| m.is_dir() && !is_reparse_or_symlink(&m))
         .unwrap_or(false)
 }
 
@@ -786,6 +931,500 @@ fn push_unique(vec: &mut Vec<String>, item: &str) {
     }
 }
 
+fn sanitize_workspace_pattern(raw: &str) -> Option<(bool, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let (negated, body) = match trimmed.strip_prefix('!') {
+        Some(rest) => (true, rest.trim()),
+        None => (false, trimmed),
+    };
+    if body.is_empty() || body.contains('\\') {
+        return None;
+    }
+    let mut pat = body;
+    while let Some(rest) = pat.strip_prefix("./") {
+        pat = rest;
+    }
+    let pat = pat.trim_end_matches('/');
+    if pat.is_empty() || pat.starts_with('/') {
+        return None;
+    }
+    let bytes = pat.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return None;
+    }
+    if pat.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+        return None;
+    }
+    if pat.matches("**").count() > 4 {
+        return None;
+    }
+    Some((negated, pat.to_string()))
+}
+
+fn strip_yaml_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if c == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '#' => {
+                let prev_ws = i == 0
+                    || line[..i]
+                        .chars()
+                        .next_back()
+                        .map(|p| p == ' ' || p == '\t')
+                        .unwrap_or(true);
+                if prev_ws {
+                    return &line[..i];
+                }
+            }
+            _ => {}
+        }
+    }
+    line
+}
+
+fn unquote_yaml_scalar(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(rest) = s.strip_prefix('\'') {
+        let inner = rest.strip_suffix('\'')?;
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    let _ = chars.next();
+                    out.push('\'');
+                } else {
+                    return None;
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return Some(out);
+    }
+    if let Some(rest) = s.strip_prefix('"') {
+        let inner = rest.strip_suffix('"')?;
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => return None,
+                }
+            } else if c == '"' {
+                return None;
+            } else {
+                out.push(c);
+            }
+        }
+        return Some(out);
+    }
+    Some(s.to_string())
+}
+
+fn split_yaml_flow_items(inner: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    let mut start = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (i, c) in inner.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if c == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            ',' => {
+                items.push(&inner[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(&inner[start..]);
+    items
+}
+
+fn parse_pnpm_workspace_yaml(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_packages = false;
+    for raw_line in text.lines().take(2_000) {
+        let stripped = strip_yaml_comment(raw_line);
+        let trimmed = stripped.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = stripped.len() - stripped.trim_start_matches([' ', '\t']).len();
+        if indent == 0 {
+            if let Some(rest) = trimmed.strip_prefix("packages:") {
+                if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
+                    in_packages = false;
+                    continue;
+                }
+                in_packages = true;
+                let rest = rest.trim();
+                // Inline flow array: packages: ["apps/*", "packages/*"]
+                if let Some(inner) = rest.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                    for item in split_yaml_flow_items(inner) {
+                        if let Some(val) = unquote_yaml_scalar(item) {
+                            if !val.is_empty() && out.len() < MAX_WORKSPACE_PATTERNS {
+                                out.push(val);
+                            }
+                        }
+                    }
+                    in_packages = false;
+                }
+                continue;
+            } else {
+                in_packages = false;
+            }
+        }
+        if in_packages {
+            if let Some(item) = trimmed.strip_prefix('-') {
+                if !item.is_empty() && !item.starts_with([' ', '\t']) {
+                    continue;
+                }
+                if let Some(val) = unquote_yaml_scalar(item) {
+                    if !val.is_empty() && out.len() < MAX_WORKSPACE_PATTERNS {
+                        out.push(val);
+                    }
+                }
+            } else if indent == 0 {
+                in_packages = false;
+            }
+        }
+    }
+    out
+}
+
+fn parse_npm_workspaces_json(text: &str) -> Option<Vec<String>> {
+    let val = json::parse(text).ok()?;
+    let ws = val.get("workspaces")?;
+    let arr = match ws {
+        json::Value::Array(items) => items,
+        json::Value::Object(_) => match ws.get("packages")? {
+            json::Value::Array(items) => items,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let mut out = Vec::new();
+    for item in arr.iter().take(MAX_WORKSPACE_PATTERNS) {
+        if let Some(s) = item.as_str() {
+            out.push(s.to_string());
+        }
+    }
+    Some(out)
+}
+
+fn read_member_pkg_info(pkg_path: &Path) -> (Option<String>, Vec<(String, String)>) {
+    let Some(content) = read_text_bounded(pkg_path, MAX_WORKSPACE_MANIFEST_BYTES)
+        .or_else(|| read_text_lossy_prefix(pkg_path, MAX_WORKSPACE_MANIFEST_BYTES))
+    else {
+        return (None, Vec::new());
+    };
+    if let Ok(val) = json::parse(&content) {
+        let name = val
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty() && s.len() <= 214 && !s.chars().any(|c| c.is_control()))
+            .map(|s| s.to_string());
+        let mut deps = Vec::new();
+        for key in [
+            "dependencies",
+            "devDependencies",
+            "peerDependencies",
+            "optionalDependencies",
+        ] {
+            if let Some(json::Value::Object(entries)) = val.get(key) {
+                for (dep_name, dep_val) in entries {
+                    let spec = dep_val.as_str().unwrap_or("").to_string();
+                    deps.push((dep_name.clone(), spec));
+                }
+            }
+        }
+        return (name, deps);
+    }
+    let deps = package_dependency_names(&content)
+        .into_iter()
+        .map(|d| (d, String::new()))
+        .collect();
+    (None, deps)
+}
+
+fn classify_member_role(member_dir: &Path, stacks: &[String]) -> MemberRole {
+    let joined = stacks.join(" ").to_ascii_lowercase();
+    if joined.contains("electron") || joined.contains("tauri") || joined.contains("desktop") {
+        return MemberRole::DesktopShell;
+    }
+    if joined.contains("react")
+        || joined.contains("next")
+        || joined.contains("vue")
+        || joined.contains("nuxt")
+        || joined.contains("svelte")
+        || joined.contains("angular")
+        || joined.contains("astro")
+        || joined.contains("vite")
+        || is_real_file(&member_dir.join("index.html"))
+    {
+        return MemberRole::WebFrontend;
+    }
+    if joined.contains("backend") || joined.contains("go") || joined.contains("python web") {
+        return MemberRole::BackendApi;
+    }
+    MemberRole::SharedLib
+}
+
+fn discover_workspace(root: &Path, exclude: &[String], scan: &mut ProjectScan) {
+    let pnpm_path = root.join("pnpm-workspace.yaml");
+    let root_pkg_path = root.join("package.json");
+
+    let (kind, raw_patterns) = if is_real_file(&pnpm_path) {
+        let Some(text) = read_text_bounded(&pnpm_path, MAX_WORKSPACE_MANIFEST_BYTES) else {
+            return;
+        };
+        let pats = parse_pnpm_workspace_yaml(&text);
+        if pats.is_empty() {
+            return;
+        }
+        (WorkspaceKind::Pnpm, pats)
+    } else if is_real_file(&root_pkg_path) {
+        let Some(text) = read_text_bounded(&root_pkg_path, MAX_WORKSPACE_MANIFEST_BYTES) else {
+            return;
+        };
+        let Some(pats) = parse_npm_workspaces_json(&text) else {
+            return;
+        };
+        if pats.is_empty() {
+            return;
+        }
+        (WorkspaceKind::Npm, pats)
+    } else {
+        return;
+    };
+
+    let mut ordered_pats: Vec<(bool, String)> = Vec::new();
+    let mut has_positive = false;
+    for raw in &raw_patterns {
+        if let Some((negated, pat)) = sanitize_workspace_pattern(raw) {
+            if !negated {
+                has_positive = true;
+            }
+            ordered_pats.push((negated, pat));
+        }
+    }
+    if !has_positive {
+        return;
+    }
+
+    let orchestrator = if is_real_file(&root.join("turbo.json")) {
+        Some(WorkspaceOrchestrator::Turbo)
+    } else if is_real_file(&root.join("nx.json")) {
+        Some(WorkspaceOrchestrator::Nx)
+    } else {
+        None
+    };
+
+    // Bounded breadth-first walk up to MAX_WORKSPACE_DEPTH without following symlinks/reparse points.
+    let mut queue: std::collections::VecDeque<(PathBuf, String, usize)> =
+        std::collections::VecDeque::new();
+    queue.push_back((root.to_path_buf(), String::new(), 0));
+    let mut visited_dirs = 0usize;
+    let mut hit_dir_limit = false;
+    let mut matched: Vec<(String, PathBuf)> = Vec::new();
+
+    while let Some((dir, rel, depth)) = queue.pop_front() {
+        if visited_dirs >= MAX_WORKSPACE_DIRS_VISITED {
+            hit_dir_limit = true;
+            break;
+        }
+        visited_dirs += 1;
+
+        if !rel.is_empty() {
+            if config::is_excluded(&rel, exclude)
+                || config::is_excluded(&format!("{rel}/package.json"), exclude)
+            {
+                continue;
+            }
+            let mut is_included = false;
+            for (negated, pat) in &ordered_pats {
+                if config::glob_match(pat, &rel) {
+                    is_included = !*negated;
+                }
+            }
+            if is_included && is_real_file(&dir.join("package.json")) {
+                matched.push((rel.clone(), dir.clone()));
+            }
+        }
+
+        if depth >= MAX_WORKSPACE_DEPTH {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut child_dirs: Vec<(String, PathBuf)> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if safety::is_ignored_dir(&name) || name == ".git" || name == "node_modules" {
+                continue;
+            }
+            let child_rel = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            child_dirs.push((child_rel, path));
+        }
+        child_dirs.sort_by(|a, b| a.0.cmp(&b.0));
+        for (child_rel, child_path) in child_dirs {
+            queue.push_back((child_path, child_rel, depth + 1));
+        }
+    }
+
+    matched.sort_by(|a, b| a.0.cmp(&b.0));
+    matched.dedup_by(|a, b| a.0 == b.0);
+
+    let mut truncated = false;
+    if hit_dir_limit {
+        truncated = true;
+        scan.warnings.push(format!(
+            "workspace discovery truncated after visiting {MAX_WORKSPACE_DIRS_VISITED} directories (MAX_WORKSPACE_DIRS_VISITED)"
+        ));
+    }
+    if matched.len() > MAX_WORKSPACE_MEMBERS {
+        matched.truncate(MAX_WORKSPACE_MEMBERS);
+        truncated = true;
+        scan.warnings.push(format!(
+            "workspace discovery truncated to {MAX_WORKSPACE_MEMBERS} members (MAX_WORKSPACE_MEMBERS)"
+        ));
+    }
+
+    let mut raw_members: Vec<(WorkspaceMember, Vec<(String, String)>)> = Vec::new();
+    for (rel_path, dir) in matched {
+        let (package_name, dep_pairs) = read_member_pkg_info(&dir.join("package.json"));
+        let dep_names: Vec<String> = dep_pairs.iter().map(|(n, _)| n.clone()).collect();
+        let mut stacks = Vec::new();
+        stacks_from_deps(&dep_names, &mut stacks);
+        if is_real_file(&dir.join("angular.json")) {
+            push_unique(&mut stacks, "Angular (Web)");
+        }
+        if any_real_file(
+            &dir,
+            &["astro.config.js", "astro.config.mjs", "astro.config.ts", "astro.config.cjs"],
+        ) {
+            push_unique(&mut stacks, "Astro (Web)");
+        }
+        if any_real_file(&dir, &["nuxt.config.js", "nuxt.config.ts", "nuxt.config.mjs"]) {
+            push_unique(&mut stacks, "Nuxt (Web)");
+        }
+        if is_real_dir(&dir.join("src-tauri")) {
+            push_unique(&mut stacks, "Tauri");
+        }
+        if is_real_file(&dir.join("go.mod")) {
+            push_unique(&mut stacks, "Go");
+        }
+        if stacks.is_empty() {
+            push_unique(&mut stacks, "JavaScript/TypeScript");
+        }
+        let role = classify_member_role(&dir, &stacks);
+        raw_members.push((
+            WorkspaceMember {
+                rel_path,
+                package_name,
+                role,
+                detected_stacks: stacks,
+                internal_deps: Vec::new(),
+            },
+            dep_pairs,
+        ));
+    }
+
+    // Resolve sibling internal dependencies across discovered members.
+    let known_pkgs: std::collections::HashSet<String> = raw_members
+        .iter()
+        .filter_map(|(m, _)| m.package_name.clone())
+        .collect();
+    let mut members = Vec::with_capacity(raw_members.len());
+    for (mut member, dep_pairs) in raw_members {
+        let mut internal = Vec::new();
+        for (dep_name, _dep_spec) in dep_pairs {
+            let is_self = member.package_name.as_deref() == Some(dep_name.as_str());
+            if is_self {
+                continue;
+            }
+            if known_pkgs.contains(&dep_name) {
+                push_unique(&mut internal, &dep_name);
+            }
+        }
+        internal.sort();
+        member.internal_deps = internal;
+        members.push(member);
+    }
+
+    scan.workspace = Some(WorkspaceMetadata {
+        kind,
+        orchestrator,
+        members,
+        truncated,
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1073,5 +1712,218 @@ mod tests {
         assert_eq!(scan.html_files, vec!["index.html"]);
         assert!(scan.to_json().contains("\"excluded_files\""));
         assert!(scan.to_json().contains("unknown config key"));
+    }
+
+    #[test]
+    fn discovers_pnpm_workspace_with_turbo_classification_and_internal_deps() {
+        let dir = fixture_dir("pnpm_ws");
+        fs::write(
+            dir.join("pnpm-workspace.yaml"),
+            "packages:\n  - 'apps/*'\n  - 'packages/*'\n  - '!packages/ignored'\n",
+        )
+        .unwrap();
+        fs::write(dir.join("turbo.json"), r#"{"pipeline":{}}"#).unwrap();
+
+        for (rel, pkg_json) in [
+            (
+                "apps/web",
+                r#"{"name":"@acme/web","dependencies":{"react":"19.0.0","@acme/shared":"workspace:*"}}"#,
+            ),
+            (
+                "apps/api",
+                r#"{"name":"@acme/api","dependencies":{"express":"4.19.0","@acme/shared":"workspace:^"}}"#,
+            ),
+            (
+                "apps/desktop",
+                r#"{"name":"@acme/desktop","dependencies":{"electron":"33.0.0","@acme/shared":"1.0.0"}}"#,
+            ),
+            (
+                "packages/shared",
+                r#"{"name":"@acme/shared","version":"1.0.0"}"#,
+            ),
+            (
+                "packages/ignored",
+                r#"{"name":"@acme/ignored"}"#,
+            ),
+        ] {
+            fs::create_dir_all(dir.join(rel)).unwrap();
+            fs::write(dir.join(rel).join("package.json"), pkg_json).unwrap();
+        }
+
+        let scan = scan_project(&dir, &SafetyLimits::default()).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+
+        let ws = scan.workspace.as_ref().expect("workspace metadata expected");
+        assert_eq!(ws.kind, WorkspaceKind::Pnpm);
+        assert_eq!(ws.orchestrator, Some(WorkspaceOrchestrator::Turbo));
+        assert!(!ws.truncated);
+        let paths: Vec<&str> = ws.members.iter().map(|m| m.rel_path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec!["apps/api", "apps/desktop", "apps/web", "packages/shared"]
+        );
+        assert_eq!(ws.members[0].role, MemberRole::BackendApi);
+        assert_eq!(ws.members[0].internal_deps, vec!["@acme/shared"]);
+        assert_eq!(ws.members[1].role, MemberRole::DesktopShell);
+        assert_eq!(ws.members[1].internal_deps, vec!["@acme/shared"]);
+        assert_eq!(ws.members[2].role, MemberRole::WebFrontend);
+        assert_eq!(ws.members[2].internal_deps, vec!["@acme/shared"]);
+        assert_eq!(ws.members[3].role, MemberRole::SharedLib);
+        assert!(ws.members[3].internal_deps.is_empty());
+
+        let json_out = scan.to_json();
+        assert!(json_out.contains("\"workspace\":"), "{json_out}");
+        assert!(json_out.contains("\"kind\": \"pnpm\""), "{json_out}");
+        assert!(json_out.contains("\"orchestrator\": \"turbo\""), "{json_out}");
+        let parsed = json::parse(&json_out).expect("scan --json must remain valid JSON");
+        assert!(parsed.get("workspace").is_some());
+    }
+
+    #[test]
+    fn discovers_npm_workspaces_object_form_with_nx_orchestrator() {
+        let dir = fixture_dir("npm_ws_obj");
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"root","workspaces":{"packages":["packages/*"]}}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("nx.json"), r#"{}"#).unwrap();
+        fs::create_dir_all(dir.join("packages/ui")).unwrap();
+        fs::write(
+            dir.join("packages/ui/package.json"),
+            r#"{"name":"@scope/ui","dependencies":{"vue":"3.5.0"}}"#,
+        )
+        .unwrap();
+
+        let scan = scan_project(&dir, &SafetyLimits::default()).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+
+        let ws = scan.workspace.as_ref().expect("npm workspace expected");
+        assert_eq!(ws.kind, WorkspaceKind::Npm);
+        assert_eq!(ws.orchestrator, Some(WorkspaceOrchestrator::Nx));
+        assert_eq!(ws.members.len(), 1);
+        assert_eq!(ws.members[0].rel_path, "packages/ui");
+        assert_eq!(ws.members[0].role, MemberRole::WebFrontend);
+    }
+
+    #[test]
+    fn workspace_discovery_truncates_deterministically_at_64_members() {
+        let dir = fixture_dir("ws_trunc_64");
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"big","workspaces":["packages/*"]}"#,
+        )
+        .unwrap();
+        for i in 0..70 {
+            let rel = format!("packages/pkg_{i:03}");
+            fs::create_dir_all(dir.join(&rel)).unwrap();
+            fs::write(
+                dir.join(&rel).join("package.json"),
+                format!(r#"{{"name":"pkg_{i:03}"}}"#),
+            )
+            .unwrap();
+        }
+        let scan = scan_project(&dir, &SafetyLimits::default()).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+
+        let ws = scan.workspace.as_ref().expect("workspace expected");
+        assert!(ws.truncated);
+        assert_eq!(ws.members.len(), MAX_WORKSPACE_MEMBERS);
+        assert_eq!(ws.members[0].rel_path, "packages/pkg_000");
+        assert_eq!(ws.members[63].rel_path, "packages/pkg_063");
+        assert!(
+            scan.warnings.iter().any(|w| w.contains("64") && w.contains("truncated")),
+            "{:?}",
+            scan.warnings
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_discovery_skips_symlinked_members_and_traversal_patterns() {
+        let base = fixture_dir("ws_symlink");
+        let outside = base.join("outside_pkg");
+        let repo = base.join("repo");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("package.json"), r#"{"name":"evil"}"#).unwrap();
+        fs::create_dir_all(repo.join("packages/good")).unwrap();
+        fs::write(repo.join("packages/good/package.json"), r#"{"name":"good"}"#).unwrap();
+        std::os::unix::fs::symlink(&outside, repo.join("packages/linked")).unwrap();
+        fs::write(
+            repo.join("package.json"),
+            r#"{"workspaces":["packages/*","../outside_pkg"]}"#,
+        )
+        .unwrap();
+
+        let scan = scan_project(&repo, &SafetyLimits::default()).unwrap();
+        let _ = fs::remove_dir_all(&base);
+
+        let ws = scan.workspace.as_ref().expect("workspace expected");
+        let paths: Vec<&str> = ws.members.iter().map(|m| m.rel_path.as_str()).collect();
+        assert_eq!(paths, vec!["packages/good"]);
+    }
+
+    #[test]
+    fn pnpm_yaml_parser_strict_syntax_and_last_match_wins_negation() {
+        let yaml = r#"
+packages:foo
+packages:
+  - 'packages/*'
+  - '!packages/tmp'
+  - 'packages/tmp'
+  -foo
+"#;
+        let pats = parse_pnpm_workspace_yaml(yaml);
+        assert_eq!(pats, vec!["packages/*", "!packages/tmp", "packages/tmp"]);
+
+        let flow = r#"packages: ["apps/a,b", 'packages/*'] # trailing comment"#;
+        let flow_pats = parse_pnpm_workspace_yaml(flow);
+        assert_eq!(flow_pats, vec!["apps/a,b", "packages/*"]);
+
+        let dir = fixture_dir("pnpm_last_match_wins");
+        fs::write(dir.join("pnpm-workspace.yaml"), yaml).unwrap();
+        fs::create_dir_all(dir.join("packages/tmp")).unwrap();
+        fs::write(
+            dir.join("packages/tmp/package.json"),
+            r#"{"name":"@acme/tmp"}"#,
+        )
+        .unwrap();
+        let scan = scan_project(&dir, &SafetyLimits::default()).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        let ws = scan.workspace.as_ref().expect("workspace expected");
+        assert_eq!(ws.members.len(), 1);
+        assert_eq!(ws.members[0].rel_path, "packages/tmp");
+    }
+
+#[test]
+    fn workspace_discovery_respects_exclude_and_rejects_adjacent_single_quoted_yaml() {
+        assert_eq!(unquote_yaml_scalar("'a' 'b'"), None);
+        assert_eq!(unquote_yaml_scalar("'it''s'"), Some("it's".to_string()));
+
+        let dir = fixture_dir("ws_exclude_filter");
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"root","workspaces":["packages/*"]}"#,
+        )
+        .unwrap();
+        for rel in ["packages/keep", "packages/legacy"] {
+            fs::create_dir_all(dir.join(rel)).unwrap();
+            fs::write(
+                dir.join(rel).join("package.json"),
+                format!(r#"{{"name":"{}"}}"#, rel.replace('/', "_")),
+            )
+            .unwrap();
+        }
+        let scan = scan_project_with_config(
+            &dir,
+            &SafetyLimits::default(),
+            &["packages/legacy/**".to_string()],
+            &[],
+        )
+        .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        let ws = scan.workspace.as_ref().expect("workspace expected");
+        let paths: Vec<&str> = ws.members.iter().map(|m| m.rel_path.as_str()).collect();
+        assert_eq!(paths, vec!["packages/keep"]);
     }
 }

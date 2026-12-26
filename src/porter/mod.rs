@@ -79,6 +79,20 @@ pub struct PortReport {
     pub warnings: Vec<String>,
     /// Copied assets with the modules/files that reference them.
     pub assets: Vec<AssetMapping>,
+    /// Multi-crate workspace member mappings when `--workspace` / `mode = "multi"` is active.
+    pub workspace_crates: Vec<WorkspaceCrateMapping>,
+}
+
+/// One scaffolded Cargo workspace member crate under `crates/<crate_name>/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceCrateMapping {
+    pub rel_path: String,
+    pub package_name: Option<String>,
+    pub crate_name: String,
+    pub crate_dir: String,
+    pub role: String,
+    pub framework: Option<String>,
+    pub sibling_deps: Vec<String>,
 }
 
 /// One copied asset: source-relative path, generated target under
@@ -116,7 +130,7 @@ impl PortReport {
                 "  \"skipped_with_reason\": [{}],\n",
                 "  \"excluded_files\": {},\n",
                 "  \"warnings\": {},\n",
-                "  \"assets\": [{}]\n",
+                "  \"assets\": [{}]{}\n",
                 "}}"
             ),
             self.dry_run,
@@ -158,6 +172,35 @@ impl PortReport {
                 ))
                 .collect::<Vec<_>>()
                 .join(", "),
+            if self.workspace_crates.is_empty() {
+                String::new()
+            } else {
+                let items: Vec<String> = self
+                    .workspace_crates
+                    .iter()
+                    .map(|wc| {
+                        let pkg = match &wc.package_name {
+                            Some(n) => json::escape(n),
+                            None => "null".to_string(),
+                        };
+                        let fw = match &wc.framework {
+                            Some(f) => json::escape(f),
+                            None => "null".to_string(),
+                        };
+                        format!(
+                            "{{\"rel_path\": {}, \"package_name\": {}, \"crate_name\": {}, \"crate_dir\": {}, \"role\": {}, \"framework\": {}, \"sibling_deps\": {}}}",
+                            json::escape(&wc.rel_path),
+                            pkg,
+                            json::escape(&wc.crate_name),
+                            json::escape(&wc.crate_dir),
+                            json::escape(&wc.role),
+                            fw,
+                            json::string_array(&wc.sibling_deps),
+                        )
+                    })
+                    .collect();
+                format!(",\n  \"workspace_crates\": [{}]", items.join(", "))
+            },
         )
     }
 
@@ -347,6 +390,21 @@ pub fn run_port_with_only(
     fw: &FrameworkInfo,
     only: &[String],
 ) -> Result<PortReport, SafetyError> {
+    run_port_with_config(opts, fw, only, &crate::config::Config::default(), None, false)
+}
+
+/// Port a project honoring `rustport.toml` v2 settings (target-crate `edition`,
+/// `[workspace]` mode, `[workspace.members.*]` overrides), explicit CLI/MCP
+/// `workspace_cli` (`Some(true)` for `--workspace`, `Some(false)` for `--no-workspace`),
+/// and `cli_framework_explicit` (`CLI --framework > [workspace.members.*] > defaults`).
+pub fn run_port_with_config(
+    opts: &PortOptions,
+    fw: &FrameworkInfo,
+    only: &[String],
+    cfg: &crate::config::Config,
+    workspace_cli: Option<bool>,
+    cli_framework_explicit: bool,
+) -> Result<PortReport, SafetyError> {
     if opts.resume && opts.files_only {
         return Err(SafetyError::new(
             "safety block: --resume cannot be combined with --files-only (no PORTING_STATE.json is written in files-only mode)",
@@ -395,11 +453,39 @@ pub fn run_port_with_only(
         newly_converted: 0,
         warnings: opts.warnings.clone(),
         assets: Vec::new(),
+        workspace_crates: Vec::new(),
     };
     for excluded in &scan.excluded_files {
         report
             .skipped_with_reason
             .push((excluded.clone(), "excluded_by_config".to_string()));
+    }
+
+    let ws_mode = cfg.effective_workspace_mode(workspace_cli);
+    if ws_mode == crate::config::WorkspaceMode::Multi {
+        if opts.files_only {
+            return Err(SafetyError::new(
+                "safety block: --workspace cannot be combined with --files-only",
+            ));
+        }
+        if let Some(ws) = scan.workspace.clone() {
+            if !ws.members.is_empty() {
+                return run_port_workspace(
+                    opts,
+                    fw,
+                    cfg,
+                    &scan,
+                    &out_root,
+                    &ws,
+                    report,
+                    cli_framework_explicit,
+                );
+            }
+        }
+        report.warnings.push(
+            "workspace mode requested, but no monorepo workspace manifest (package.json workspaces or pnpm-workspace.yaml) with members was detected; falling back to single-crate scaffold."
+                .to_string(),
+        );
     }
     // One cumulative byte budget across converted sources and copied
     // assets, matching the documented --max-bytes contract.
@@ -455,6 +541,7 @@ pub fn run_port_with_only(
     };
 
     let native_gui_target = crate::gui_emit::NativeGuiTarget::from_framework_id(fw.id);
+    let is_slint = native_gui_target == Some(crate::gui_emit::NativeGuiTarget::Slint);
     let mut lowering_losses = crate::tailwind::LoweringLossCollector::new();
     let custom_tokens = if native_gui_target.is_some() {
         let mut config_candidates: Vec<String> = Vec::new();
@@ -495,19 +582,12 @@ pub fn run_port_with_only(
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "page".to_string());
                 let candidate = peek_mod_name(&safety::sanitize_ident(&stem), &used_mods);
-                if let Some(was_converted) = state.done_kind(rel_html, &candidate) {
-                    let target = out_root
-                        .join("src/converted")
-                        .join(format!("{candidate}.rs"));
-                    let present = fs::symlink_metadata(&target)
-                        .map(|m| m.is_file() && !m.file_type().is_symlink())
-                        .unwrap_or(false);
+                if let Some(was_converted) = state.done_kind(rel_html, &candidate, is_slint) {
+                    let mod_rel = converted_module_rel(&candidate, is_slint);
+                    let present = is_safe_regular_target(&out_root, &mod_rel);
                     if present {
                         used_mods.push(candidate.clone());
-                        module_sources.push((
-                            format!("src/converted/{candidate}.rs"),
-                            rel_html.clone(),
-                        ));
+                        module_sources.push((mod_rel, rel_html.clone()));
                         if was_converted {
                             module_infos.push(ModuleInfo {
                                 mod_name: candidate.clone(),
@@ -591,7 +671,11 @@ pub fn run_port_with_only(
             let mod_name = peek_mod_name(&safety::sanitize_ident(&stem), &used_mods);
             used_mods.push(mod_name.clone());
 
-            let component_name = to_pascal_case(&mod_name);
+            let component_name = if is_slint {
+                mod_name.clone()
+            } else {
+                to_pascal_case(&mod_name)
+            };
             let converted = if let Some(gui_target) = native_gui_target {
                 let doc = match kind {
                     ConvertKind::Html => crate::gui_ir::lower_html(
@@ -658,12 +742,13 @@ pub fn run_port_with_only(
         }
     }
 
-    // --files-only stops after writing standalone .rs files (no Cargo.toml, assets, manifest, or plan).
+    // --files-only stops after writing standalone module files (no Cargo.toml, assets, manifest, or plan).
     if opts.files_only {
         write_planned_modules(
             &out_root,
             planned_modules,
             true,
+            is_slint,
             &styles,
             &[],
             &opts.limits,
@@ -714,7 +799,7 @@ pub fn run_port_with_only(
         };
         for module in &planned_modules {
             for (_, asset) in &module.asset_refs {
-                note_ref(asset, format!("src/converted/{}.rs", module.mod_name));
+                note_ref(asset, converted_module_rel(&module.mod_name, is_slint));
             }
         }
         let mut tailwind_css_files: Vec<String> = Vec::new();
@@ -828,10 +913,12 @@ pub fn run_port_with_only(
 
     // 4. Write converted modules (headers name copied stylesheets), then
     // resolve which modules use each stylesheet.
+    let before_planned_written = report.written_files.len();
     write_planned_modules(
         &out_root,
         planned_modules,
         false,
+        is_slint,
         &styles,
         &asset_rewrites,
         &opts.limits,
@@ -841,16 +928,18 @@ pub fn run_port_with_only(
         &mut module_sources,
         &mut module_infos,
     )?;
+    let slint_modules_written = is_slint && report.written_files.len() > before_planned_written;
+    let conv_prefix = if is_slint { "ui/converted/" } else { "src/converted/" };
     for asset in &mut report.assets {
         asset.referenced_by.retain(|referrer| {
-            !referrer.starts_with("src/converted/")
+            !referrer.starts_with(conv_prefix)
                 || converted_mods
                     .iter()
-                    .any(|m| referrer == &format!("src/converted/{m}.rs"))
+                    .any(|m| referrer == &converted_module_rel(m, is_slint))
         });
     }
     let all_mods: Vec<&String> = converted_mods.iter().chain(preexisting_mods.iter()).collect();
-    if !all_mods.is_empty() {
+    if !is_slint && !all_mods.is_empty() {
         let mut mod_rs = String::from("// Auto-generated converted HTML/JSX/SFC modules.\n");
         for m in &all_mods {
             mod_rs.push_str(&format!("pub mod {m};\n"));
@@ -867,7 +956,7 @@ pub fn run_port_with_only(
         style.used_by = module_infos
             .iter()
             .filter(|info| info.has_class && style_applies(&style.source, &info.rel_source))
-            .map(|info| format!("src/converted/{}.rs", info.mod_name))
+            .map(|info| converted_module_rel(&info.mod_name, is_slint))
             .collect();
     }
 
@@ -960,7 +1049,7 @@ pub fn run_port_with_only(
     };
 
     let mut main_mod_list = Vec::new();
-    if !all_mods.is_empty() {
+    if !is_slint && !all_mods.is_empty() {
         main_mod_list.push("converted".to_string());
     }
     if router_stub.is_some() {
@@ -991,11 +1080,12 @@ pub fn run_port_with_only(
     write_guarded(
         &out_root,
         Path::new("Cargo.toml"),
-        crate::templates::cargo_toml_with_options(
+        crate::templates::cargo_toml_with_edition(
             fw.id,
             &pkg_name,
             router_stub.is_some(),
             leptos_tw_path,
+            cfg.effective_edition(),
         )
         .as_bytes(),
         &opts.limits,
@@ -1040,6 +1130,31 @@ pub fn run_port_with_only(
         if ui_hints_written && main_skipped {
             report.warnings.push(
                 "src/ui_hints.rs was generated during --resume while existing src/main.rs was preserved; re-run with --force or wire `pub mod ui_hints;` manually."
+                    .to_string(),
+            );
+        }
+    }
+    if is_slint {
+        write_guarded(
+            &out_root,
+            Path::new("build.rs"),
+            crate::templates::slint_build_rs().as_bytes(),
+            &opts.limits,
+            &mut report,
+        )?;
+        let slint_mods: Vec<String> = all_mods.iter().map(|m| (*m).clone()).collect();
+        let before_app_slint_skip = report.skipped_files.len();
+        write_guarded(
+            &out_root,
+            Path::new("ui/app.slint"),
+            crate::templates::slint_app_file(&scan.project_name, &slint_mods).as_bytes(),
+            &opts.limits,
+            &mut report,
+        )?;
+        let app_slint_skipped = report.skipped_files.len() > before_app_slint_skip;
+        if opts.resume && !opts.limits.allow_overwrite && slint_modules_written && app_slint_skipped {
+            report.warnings.push(
+                "New ui/converted/*.slint modules were generated during --resume while existing ui/app.slint was preserved; re-run with --force or import the new components in ui/app.slint manually."
                     .to_string(),
             );
         }
@@ -1185,11 +1300,59 @@ pub fn run_port_with_only(
     Ok(report)
 }
 
+fn converted_module_rel(mod_name: &str, is_slint: bool) -> String {
+    if is_slint {
+        format!("ui/converted/{mod_name}.slint")
+    } else {
+        format!("src/converted/{mod_name}.rs")
+    }
+}
+
+#[cfg(windows)]
+fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+/// Verify every ancestor component is a non-symlink directory and the leaf is a
+/// non-symlink regular file before trusting a `--resume` target.
+fn is_safe_regular_target(out_root: &Path, rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return false;
+    }
+    let mut cur = out_root.to_path_buf();
+    for (idx, part) in parts.iter().enumerate() {
+        cur.push(part);
+        let Ok(meta) = fs::symlink_metadata(&cur) else {
+            return false;
+        };
+        if is_reparse_or_symlink(&meta) {
+            return false;
+        }
+        if idx + 1 < parts.len() {
+            if !meta.is_dir() {
+                return false;
+            }
+        } else if !meta.is_file() {
+            return false;
+        }
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_planned_modules(
     out_root: &Path,
     planned: Vec<PlannedModule>,
     files_only: bool,
+    is_slint: bool,
     styles: &[StyleMapping],
     asset_rewrites: &[(String, String)],
     limits: &SafetyLimits,
@@ -1201,7 +1364,13 @@ fn write_planned_modules(
 ) -> Result<(), SafetyError> {
     for module in planned {
         let rel_target = if files_only {
-            PathBuf::from(format!("{}.rs", module.mod_name))
+            if is_slint {
+                PathBuf::from(format!("{}.slint", module.mod_name))
+            } else {
+                PathBuf::from(format!("{}.rs", module.mod_name))
+            }
+        } else if is_slint {
+            PathBuf::from("ui/converted").join(format!("{}.slint", module.mod_name))
         } else {
             PathBuf::from("src/converted").join(format!("{}.rs", module.mod_name))
         };
@@ -1220,9 +1389,17 @@ fn write_planned_modules(
         let mut body = module.text.clone();
         const MAX_ASSET_REWRITES: usize = 512;
         for (original, copied_to) in asset_rewrites.iter().take(MAX_ASSET_REWRITES) {
-            let quoted_orig = format!("\"{}\"", safety::escape_rust_str(original));
+            let quoted_orig = if is_slint {
+                format!("\"{}\"", crate::gui_emit::escape_slint_string(original))
+            } else {
+                format!("\"{}\"", safety::escape_rust_str(original))
+            };
             if body.contains(&quoted_orig) {
-                let quoted_new = format!("\"{}\"", safety::escape_rust_str(copied_to));
+                let quoted_new = if is_slint {
+                    format!("\"{}\"", crate::gui_emit::escape_slint_string(copied_to))
+                } else {
+                    format!("\"{}\"", safety::escape_rust_str(copied_to))
+                };
                 body = body.replace(&quoted_orig, &quoted_new);
             }
         }
@@ -1235,7 +1412,7 @@ fn write_planned_modules(
             }
             report.newly_converted += 1;
             module_sources.push((
-                format!("src/converted/{}.rs", module.mod_name),
+                converted_module_rel(&module.mod_name, is_slint),
                 module.rel_source.clone(),
             ));
             module_infos.push(ModuleInfo {
@@ -1246,7 +1423,7 @@ fn write_planned_modules(
             converted_mods.push(module.mod_name);
         } else {
             module_sources.push((
-                format!("src/converted/{}.rs", module.mod_name),
+                converted_module_rel(&module.mod_name, is_slint),
                 module.rel_source,
             ));
             preexisting_mods.push(module.mod_name);
@@ -1327,4 +1504,399 @@ fn peek_mod_name(base: &str, used_mods: &[String]) -> String {
         i += 1;
     }
     format!("{base}_{i}")
+}
+
+/// Sanitize an arbitrary candidate into a valid Cargo crate slug (lowercase ASCII,
+/// `[a-z0-9_]`, starting with an ASCII letter or `_`, max 64 chars, never a Rust
+/// keyword or Windows reserved name).
+fn sanitize_workspace_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_us = false;
+    for ch in raw.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            out.push(lower);
+            prev_us = false;
+        } else if !prev_us && !out.is_empty() {
+            out.push('_');
+            prev_us = true;
+        }
+        if out.len() >= 56 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('_').to_string();
+    let mut slug = if trimmed.is_empty() {
+        "member".to_string()
+    } else if trimmed
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_digit())
+    {
+        format!("pkg_{trimmed}")
+    } else {
+        trimmed
+    };
+    if crate::config::validate_crate_name(&slug).is_err() {
+        slug.push_str("_pkg");
+    }
+    slug
+}
+
+/// Derive deterministic, collision-resistant, case-insensitively unique Cargo
+/// crate slugs for all discovered workspace members.
+pub(crate) fn derive_workspace_crate_slugs(
+    members: &[scanner::WorkspaceMember],
+    cfg: &crate::config::Config,
+) -> Vec<String> {
+    use std::collections::{HashMap, HashSet};
+
+    // Precompute candidate short/qualified forms per member.
+    struct Candidate {
+        explicit: Option<String>,
+        short: String,
+        scoped_qualified: Option<String>,
+        path_qualified: String,
+        basename_lower: String,
+    }
+
+    let mut shared_crate_used = false;
+    let shared_override = cfg
+        .workspace
+        .as_ref()
+        .and_then(|w| w.shared_crate.as_deref());
+
+    let normalize_explicit = |raw: &str| -> String {
+        let trimmed = raw.trim_matches(|c| c == '_' || c == '-').to_ascii_lowercase();
+        if !trimmed.is_empty() && crate::config::validate_crate_name(&trimmed).is_ok() {
+            trimmed
+        } else {
+            sanitize_workspace_slug(raw)
+        }
+    };
+
+    let mut cands = Vec::with_capacity(members.len());
+    for m in members {
+        let explicit = cfg.effective_crate_name(&m.rel_path).map(normalize_explicit).or_else(|| {
+            if !shared_crate_used && m.role == scanner::MemberRole::SharedLib {
+                if let Some(sc) = shared_override {
+                    shared_crate_used = true;
+                    return Some(normalize_explicit(sc));
+                }
+            }
+            None
+        });
+        let basename = m.rel_path.rsplit('/').next().unwrap_or(&m.rel_path);
+        let basename_lower = sanitize_workspace_slug(basename);
+        let path_qualified = sanitize_workspace_slug(&m.rel_path.replace('/', "_"));
+        let (short, scoped_qualified) = match m.package_name.as_deref() {
+            Some(pkg) if pkg.starts_with('@') && pkg.contains('/') => {
+                let mut parts = pkg[1..].splitn(2, '/');
+                let scope = parts.next().unwrap_or("");
+                let name = parts.next().unwrap_or(basename);
+                (
+                    sanitize_workspace_slug(name),
+                    Some(sanitize_workspace_slug(&format!("{scope}_{name}"))),
+                )
+            }
+            Some(pkg) => (sanitize_workspace_slug(pkg), None),
+            None => (basename_lower.clone(), None),
+        };
+        cands.push(Candidate {
+            explicit,
+            short,
+            scoped_qualified,
+            path_qualified,
+            basename_lower,
+        });
+    }
+
+    let norm_crate_key = |s: &str| s.to_ascii_lowercase().replace('-', "_");
+    let mut short_counts: HashMap<String, usize> = HashMap::new();
+    let mut base_counts: HashMap<String, usize> = HashMap::new();
+    let mut scoped_counts: HashMap<String, usize> = HashMap::new();
+    for c in &cands {
+        *short_counts.entry(norm_crate_key(&c.short)).or_insert(0) += 1;
+        *base_counts.entry(norm_crate_key(&c.basename_lower)).or_insert(0) += 1;
+        if let Some(sq) = &c.scoped_qualified {
+            *scoped_counts.entry(norm_crate_key(sq)).or_insert(0) += 1;
+        }
+    }
+
+    let mut used_lower: HashSet<String> = HashSet::new();
+    let mut slugs = Vec::with_capacity(cands.len());
+    for c in cands {
+        let base = if let Some(exp) = c.explicit {
+            exp
+        } else {
+            let short_collides = short_counts
+                .get(&norm_crate_key(&c.short))
+                .copied()
+                .unwrap_or(0)
+                > 1;
+            let base_collides = base_counts
+                .get(&norm_crate_key(&c.basename_lower))
+                .copied()
+                .unwrap_or(0)
+                > 1;
+            if short_collides || base_collides {
+                if let Some(sq) = &c.scoped_qualified {
+                    if scoped_counts.get(&norm_crate_key(sq)).copied().unwrap_or(0) == 1 {
+                        sq.clone()
+                    } else {
+                        c.path_qualified.clone()
+                    }
+                } else {
+                    c.path_qualified.clone()
+                }
+            } else {
+                c.short
+            }
+        };
+
+        let mut unique = base.clone();
+        let mut suffix = 2usize;
+        while !used_lower.insert(norm_crate_key(&unique)) {
+            let suffix_str = format!("_{suffix}");
+            let max_stem = 64usize.saturating_sub(suffix_str.len());
+            let stem = if base.len() > max_stem {
+                base[..max_stem].trim_end_matches(['_', '-'])
+            } else {
+                base.as_str()
+            };
+            let stem = if stem.is_empty() { "member" } else { stem };
+            unique = format!("{stem}{suffix_str}");
+            suffix += 1;
+        }
+        slugs.push(unique);
+    }
+    slugs
+}
+
+fn resolve_member_framework<'a>(
+    member: &scanner::WorkspaceMember,
+    default_fw: &'a FrameworkInfo,
+    cfg: &crate::config::Config,
+    cli_framework_explicit: bool,
+) -> Result<Option<&'a FrameworkInfo>, SafetyError> {
+    // Precedence: role-compatible CLI --framework > [workspace.members."<rel_path>"] > role/root defaults.
+    let cli_matches_role = match member.role {
+        scanner::MemberRole::WebFrontend => matches!(default_fw.id, "dioxus" | "leptos" | "yew"),
+        scanner::MemberRole::DesktopShell => {
+            matches!(default_fw.id, "tauri" | "egui" | "iced" | "slint")
+        }
+        scanner::MemberRole::BackendApi => default_fw.id == "axum",
+        scanner::MemberRole::SharedLib => false,
+    };
+    if cli_framework_explicit && cli_matches_role {
+        return Ok(Some(default_fw));
+    }
+    if let Some(override_id) = cfg
+        .workspace_members
+        .get(&member.rel_path)
+        .and_then(|m| m.framework.as_deref())
+    {
+        let info = crate::frameworks::find(override_id).ok_or_else(|| {
+            SafetyError::new(format!(
+                "config error: unknown framework '{override_id}' for workspace member '{}'",
+                member.rel_path
+            ))
+        })?;
+        return Ok(Some(info));
+    }
+    match member.role {
+        scanner::MemberRole::SharedLib => Ok(None),
+        scanner::MemberRole::BackendApi => Ok(crate::frameworks::find("axum")),
+        scanner::MemberRole::WebFrontend => {
+            if matches!(default_fw.id, "dioxus" | "leptos" | "yew") {
+                Ok(Some(crate::frameworks::find(default_fw.id).unwrap_or(default_fw)))
+            } else {
+                Ok(crate::frameworks::find("dioxus"))
+            }
+        }
+        scanner::MemberRole::DesktopShell => {
+            if matches!(default_fw.id, "tauri" | "egui" | "iced" | "slint") {
+                Ok(Some(crate::frameworks::find(default_fw.id).unwrap_or(default_fw)))
+            } else {
+                Ok(crate::frameworks::find("tauri"))
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_port_workspace(
+    opts: &PortOptions,
+    fw: &FrameworkInfo,
+    cfg: &crate::config::Config,
+    scan: &ProjectScan,
+    out_root: &Path,
+    ws: &scanner::WorkspaceMetadata,
+    mut report: PortReport,
+    cli_framework_explicit: bool,
+) -> Result<PortReport, SafetyError> {
+    use std::collections::{hash_map::Entry, HashMap};
+
+    let slugs = derive_workspace_crate_slugs(&ws.members, cfg);
+    let mut pkg_to_slug: HashMap<String, String> = HashMap::new();
+    for (member, slug) in ws.members.iter().zip(slugs.iter()) {
+        if let Some(pkg) = &member.package_name {
+            match pkg_to_slug.entry(pkg.clone()) {
+                Entry::Vacant(slot) => {
+                    slot.insert(slug.clone());
+                }
+                Entry::Occupied(existing) => {
+                    report.warnings.push(format!(
+                        "duplicate workspace package name '{pkg}' at '{}' (keeping '{}' mapped to crate '{}')",
+                        member.rel_path,
+                        pkg,
+                        existing.get()
+                    ));
+                }
+            }
+        }
+    }
+
+    // Validate all member framework overrides up front before writing any file.
+    let mut member_fws: Vec<Option<&FrameworkInfo>> = Vec::with_capacity(ws.members.len());
+    for member in &ws.members {
+        member_fws.push(resolve_member_framework(
+            member,
+            fw,
+            cfg,
+            cli_framework_explicit,
+        )?);
+    }
+
+    let edition = cfg.effective_edition();
+    let owned_limits = SafetyLimits {
+        allow_overwrite: true,
+        ..opts.limits.clone()
+    };
+
+    // 1. Write root [workspace] Cargo.toml
+    let root_cargo = crate::templates::cargo_workspace_root_toml(&slugs);
+    write_guarded(
+        out_root,
+        Path::new("Cargo.toml"),
+        root_cargo.as_bytes(),
+        &opts.limits,
+        &mut report,
+    )?;
+
+    // 2. Write each member crate under crates/<slug>/
+    for ((member, slug), member_fw) in ws.members.iter().zip(slugs.iter()).zip(member_fws.iter()) {
+        let mut sibling_deps: Vec<String> = member
+            .internal_deps
+            .iter()
+            .filter_map(|dep_pkg| pkg_to_slug.get(dep_pkg).cloned())
+            .filter(|dep_slug| dep_slug != slug)
+            .collect();
+        sibling_deps.sort();
+        sibling_deps.dedup();
+
+        let crate_dir = format!("crates/{slug}");
+        let fw_id_opt = member_fw.map(|info| info.id);
+        let cargo_toml = crate::templates::workspace_member_cargo_toml(
+            fw_id_opt,
+            slug,
+            edition,
+            &sibling_deps,
+        );
+        write_guarded(
+            out_root,
+            &PathBuf::from(&crate_dir).join("Cargo.toml"),
+            cargo_toml.as_bytes(),
+            &opts.limits,
+            &mut report,
+        )?;
+
+        match member_fw {
+            None => {
+                let lib_rs = crate::templates::workspace_shared_lib_rs(slug, &member.rel_path);
+                write_guarded(
+                    out_root,
+                    &PathBuf::from(&crate_dir).join("src/lib.rs"),
+                    lib_rs.as_bytes(),
+                    &opts.limits,
+                    &mut report,
+                )?;
+            }
+            Some(mfw) => {
+                let main_rs = crate::templates::main_rs_with_styles(mfw.id, slug, &[], &[]);
+                write_guarded(
+                    out_root,
+                    &PathBuf::from(&crate_dir).join("src/main.rs"),
+                    main_rs.as_bytes(),
+                    &opts.limits,
+                    &mut report,
+                )?;
+                if mfw.id == "slint" {
+                    write_guarded(
+                        out_root,
+                        &PathBuf::from(&crate_dir).join("build.rs"),
+                        crate::templates::slint_build_rs().as_bytes(),
+                        &opts.limits,
+                        &mut report,
+                    )?;
+                    write_guarded(
+                        out_root,
+                        &PathBuf::from(&crate_dir).join("ui/app.slint"),
+                        crate::templates::slint_app_file(slug, &[]).as_bytes(),
+                        &opts.limits,
+                        &mut report,
+                    )?;
+                }
+                if let Some(html) = crate::templates::index_html(mfw.id, slug, &[]) {
+                    write_guarded(
+                        out_root,
+                        &PathBuf::from(&crate_dir).join("index.html"),
+                        html.as_bytes(),
+                        &opts.limits,
+                        &mut report,
+                    )?;
+                }
+            }
+        }
+
+        report.workspace_crates.push(WorkspaceCrateMapping {
+            rel_path: member.rel_path.clone(),
+            package_name: member.package_name.clone(),
+            crate_name: slug.clone(),
+            crate_dir,
+            role: member.role.as_str().to_string(),
+            framework: fw_id_opt.map(|s| s.to_string()),
+            sibling_deps,
+        });
+    }
+
+    // 3. Write PORTING_MANIFEST.json, PORTING_STATE.json, PORTING_PLAN.md
+    let manifest_json = build_porting_manifest(scan, fw, &report, &crate::tailwind::LoweringLossCollector::default());
+    write_guarded(
+        out_root,
+        Path::new("PORTING_MANIFEST.json"),
+        manifest_json.as_bytes(),
+        &owned_limits,
+        &mut report,
+    )?;
+
+    let state_json = build_porting_state(fw, scan, &[], &[], &[], &[], &report);
+    write_guarded(
+        out_root,
+        Path::new("PORTING_STATE.json"),
+        state_json.as_bytes(),
+        &owned_limits,
+        &mut report,
+    )?;
+
+    let plan_md = build_porting_plan(scan, fw, &[], &[], &[], &[], &[], &[], &[], &report);
+    write_guarded(
+        out_root,
+        Path::new("PORTING_PLAN.md"),
+        plan_md.as_bytes(),
+        &owned_limits,
+        &mut report,
+    )?;
+
+    Ok(report)
 }

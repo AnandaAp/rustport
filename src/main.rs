@@ -44,13 +44,14 @@ USAGE:
   rustport convert-jsx [--input <FILE>] --target <dioxus|leptos|yew> [--component <NAME>]
   rustport convert-sfc [--input <FILE>] --target <dioxus|leptos|yew> [--format <vue|svelte|astro>] [--component <NAME>]
   rustport port --source <DIR> --output <DIR> [--framework <ID>]
+                [--workspace | --no-workspace]
                 [--only <GLOB>] [--file <PATH>] [--files-only] [--copy-assets] [--no-copy-assets] [--resume]
                 [--dry-run] [--force] [--max-files N] [--max-bytes N]
                 [--no-config] [--json]
   rustport status --output <DIR> [--limit N] [--json]
   rustport verify --output <DIR> [--limit N] [--strict] [--json]
   rustport update [--latest <VERSION>] [--release-json <FILE|->] [--no-prompt] [--json]
-  rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--copy|--symlink] [--refresh] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]
+  rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--copy|--symlink] [--refresh [--update-local-plugins]] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]
   rustport completions <bash|zsh|fish|powershell>
   rustport doctor [--json]
   rustport mcp   (MCP server over stdio for coding agents)
@@ -378,6 +379,9 @@ fn cmd_port(args: &[String]) -> ExitCode {
     let mut output: Option<PathBuf> = None;
     let mut fw_id: Option<String> = None;
     let mut copy_assets_cli: Option<bool> = None;
+    let mut workspace_cli: Option<bool> = None;
+    let mut saw_workspace = false;
+    let mut saw_no_workspace = false;
     let mut max_files_cli: Option<usize> = None;
     let mut no_config = false;
     let mut files_only = false;
@@ -414,6 +418,14 @@ fn cmd_port(args: &[String]) -> ExitCode {
             },
             "--copy-assets" => copy_assets_cli = Some(true),
             "--no-copy-assets" => copy_assets_cli = Some(false),
+            "--workspace" => {
+                saw_workspace = true;
+                workspace_cli = Some(true);
+            }
+            "--no-workspace" => {
+                saw_no_workspace = true;
+                workspace_cli = Some(false);
+            }
             "--files-only" => files_only = true,
             "--resume" => resume = true,
             "--dry-run" => limits.dry_run = true,
@@ -456,6 +468,7 @@ fn cmd_port(args: &[String]) -> ExitCode {
     if let Err(e) = limits.validate() {
         return handle_err(&e);
     }
+    let cli_framework_explicit = fw_id.is_some();
     let fw_id = fw_id.or_else(|| cfg.framework.clone());
     let mut wizard_preview_only = false;
     let fw = match fw_id {
@@ -497,6 +510,12 @@ fn cmd_port(args: &[String]) -> ExitCode {
     if files_only && resume {
         return usage_err("--files-only cannot be combined with --resume");
     }
+    if saw_workspace && saw_no_workspace {
+        return usage_err("--workspace cannot be combined with --no-workspace");
+    }
+    if files_only && cfg.effective_workspace_mode(workspace_cli) == config::WorkspaceMode::Multi {
+        return usage_err("--workspace cannot be combined with --files-only");
+    }
 
     let opts = PortOptions {
         source,
@@ -514,10 +533,24 @@ fn cmd_port(args: &[String]) -> ExitCode {
         as_json,
     );
     progress.start(&opts.source.display().to_string());
-    let res = porter::run_port_with_only(&opts, fw, &only);
+    let res = porter::run_port_with_config(&opts, fw, &only, &cfg, workspace_cli, cli_framework_explicit);
     progress.finish();
     match res {
         Ok(report) => {
+            if cfg.effective_workspace_mode(workspace_cli) == config::WorkspaceMode::Single
+                && !saw_no_workspace
+                && !files_only
+            {
+                if let Some(ws) = &report.scan.workspace {
+                    if ws.members.len() >= 2 {
+                        eprintln!(
+                            "note: detected {} monorepo workspace members ({}); pass --workspace or set [workspace] mode = \"multi\" in rustport.toml to scaffold a multi-crate Cargo workspace.",
+                            ws.members.len(),
+                            ws.kind.as_str()
+                        );
+                    }
+                }
+            }
             if as_json {
                 return write_stdout(&format!("{}\n", report.to_json()));
             }
@@ -534,7 +567,7 @@ fn cmd_port(args: &[String]) -> ExitCode {
                     write_opts.limits.dry_run = false;
                     let write_progress = ui::ProgressCounter::new("porting", false);
                     write_progress.start(&write_opts.source.display().to_string());
-                    let write_res = porter::run_port_with_only(&write_opts, fw, &only);
+                    let write_res = porter::run_port_with_config(&write_opts, fw, &only, &cfg, workspace_cli, cli_framework_explicit);
                     write_progress.finish();
                     match write_res {
                         Ok(final_report) => write_stdout(&ui::highlight_human_output(
@@ -836,6 +869,44 @@ fn cmd_update(args: &[String]) -> ExitCode {
                                 if outcome.refresh_succeeded {
                                     out.push_str("\nAutomatic post-upgrade refresh (`rustport setup --refresh`):\n");
                                     out.push_str(&outcome.refresh_output);
+                                    if !no_prompt
+                                        && !as_json
+                                        && io::stdin().is_terminal()
+                                        && io::stderr().is_terminal()
+                                        && update::has_actionable_external_outdated(
+                                            &outcome.installed_exe,
+                                        )
+                                    {
+                                        // Flush refresh summary BEFORE prompting on stderr so the user
+                                        // sees which bundles are external_outdated before confirming.
+                                        let _ = write_stdout(&ui::highlight_human_output(&out, ui::Style::stdout()));
+                                        out.clear();
+                                        match update::prompt_confirm_local_plugin_refresh() {
+                                            Ok(true) => {
+                                                let (_, ok, local_out) =
+                                                    update::run_post_upgrade_local_plugin_refresh(
+                                                        &outcome.installed_exe,
+                                                    );
+                                                if ok {
+                                                    out.push_str("\nLocal plugin bundle refresh (`rustport setup --refresh --update-local-plugins`):\n");
+                                                    out.push_str(&local_out);
+                                                } else {
+                                                    let detail = if local_out.trim().is_empty() {
+                                                        "exited with an error"
+                                                    } else {
+                                                        local_out.trim()
+                                                    };
+                                                    out.push_str(&format!(
+                                                        "\nwarning: local plugin refresh did not complete: {detail}\n"
+                                                    ));
+                                                }
+                                            }
+                                            Ok(false) => {}
+                                            Err(e) => {
+                                                eprintln!("warning: local plugin refresh skipped: {e}");
+                                            }
+                                        }
+                                    }
                                 } else {
                                     let reason = if outcome.refresh_ran {
                                         "exited with an error"
@@ -853,7 +924,11 @@ fn cmd_update(args: &[String]) -> ExitCode {
                                     }
                                     out.push_str("  Run `rustport setup --refresh` manually to sync installed agent plugins and MCP snippets.\n");
                                 }
-                                write_stdout(&ui::highlight_human_output(&out, ui::Style::stdout()))
+                                if out.is_empty() {
+                                    ExitCode::SUCCESS
+                                } else {
+                                    write_stdout(&ui::highlight_human_output(&out, ui::Style::stdout()))
+                                }
                             }
                             Err(e) => handle_err(&e),
                         }
@@ -1023,6 +1098,7 @@ fn cmd_setup(args: &[String]) -> ExitCode {
     let mut opt_copy = false;
     let mut opt_symlink = false;
     let mut refresh = false;
+    let mut update_local_plugins = false;
     let mut explicit_global = false;
     let mut list_only = false;
     let mut assume_yes = false;
@@ -1051,6 +1127,7 @@ fn cmd_setup(args: &[String]) -> ExitCode {
             "--copy" => opt_copy = true,
             "--symlink" => opt_symlink = true,
             "--refresh" => refresh = true,
+            "--update-local-plugins" => update_local_plugins = true,
             "-l" | "--list" => list_only = true,
             "-y" | "--yes" => assume_yes = true,
             "--no-prompt" => no_prompt = true,
@@ -1080,6 +1157,9 @@ fn cmd_setup(args: &[String]) -> ExitCode {
         setup::SkillInstallMode::Copy
     };
 
+    if update_local_plugins && !refresh {
+        return usage_err("--update-local-plugins requires --refresh");
+    }
     if refresh && list_only {
         return usage_err(
             "--refresh scans already-installed plugins/MCP snippets and cannot be combined with --list, --copy, --symlink, --all, or --agent",
@@ -1127,7 +1207,12 @@ fn cmd_setup(args: &[String]) -> ExitCode {
         } else {
             &[setup::SetupScope::Project, setup::SetupScope::Global]
         };
-        return match setup::run_setup_refresh(scopes, components, dry_run) {
+        return match setup::run_setup_refresh_with_options(
+            scopes,
+            components,
+            dry_run,
+            update_local_plugins,
+        ) {
             Ok(report) => {
                 if as_json {
                     write_stdout(&report.to_json())

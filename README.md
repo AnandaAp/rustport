@@ -4,7 +4,7 @@
 
 <h1 align="center">rustport</h1>
 
-> **Agent-safe, pure Rust CLI + MCP server** that scans **Web, Desktop & Backend** projects (React, Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Node.js, Python, Go, C/C++, C#/.NET, static HTML), converts HTML/JSX/SFC UI to Dioxus `rsx!`, Leptos `view!` or Yew `html!`, and scaffolds guarded, resumable ports into 8 Rust frameworks (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum`) → **zero external dependencies** (standard library only). Non-UI code is inventoried as pending port, never silently dropped.
+> **Agent-safe, pure Rust CLI + MCP server** that scans **Web, Desktop & Backend** projects (React, Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Node.js, Python, Go, C/C++, C#/.NET, static HTML), converts HTML/JSX/SFC UI to Dioxus `rsx!`, Leptos `view!`, Yew `html!`, `egui` (`eframe 0.31`), `iced` (`0.13`), or `Slint` (`1.9`), and scaffolds guarded, resumable ports into 8 Rust frameworks (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum`) → **zero external dependencies** (standard library only). Non-UI code is inventoried as pending port, never silently dropped.
 
 [![Rust](https://img.shields.io/badge/rust-100%25%20std-orange?logo=rust)](https://www.rust-lang.org/)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](#why-zero-dependencies)
@@ -25,7 +25,7 @@ rustport port --source ./my-react-app --output ./my-dioxus-app --framework dioxu
 rustport verify --output ./my-dioxus-app --strict   # audit output drift, orphans, and {{rustport:...}} placeholders
 ```
 
-Note: MSRV `1.70` applies to the `rustport` CLI binary itself; generated desktop scaffolds pin upstream crate versions (`eframe = "0.31"` for `egui`, `iced = "0.13"`) that follow their respective crate MSRVs.
+Note: MSRV `1.70` applies to the `rustport` CLI binary itself; generated desktop scaffolds pin upstream crate versions (`eframe = "0.31"` for `egui`, `iced = "0.13"`, `slint = "1.9"` for `slint`) that follow their respective crate MSRVs.
 
 Or let your coding agent drive it over MCP: `rustport mcp` exposes scan, convert
 and port as native tools, with writes gated behind an explicit confirm.
@@ -136,7 +136,7 @@ For **Web, Desktop & Backend** apps, `rustport` provides a **deterministic, insp
 1. **Read-only project discovery** (`scan`) → detects stacks (React, Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Python Qt/Tk/FastAPI/Flask, Go, C/C++, C#), skips generated/dependency dirs (e.g., `.git`, `node_modules`, `target`), and recommends Rust targets.
 2. **Framework selector with trade-offs** (`frameworks`) → every supported Rust target includes a description, **pros**, **cons**, targets, and maturity.
 3. **Pure-Rust HTML/JSX/SFC → Rust UI conversion** (`convert-html`, `convert-jsx`, `convert-sfc`) → converts HTML markup, JSX/TSX components, and Vue/Svelte/Astro single-file components into `Dioxus rsx!`, `Leptos view!`, or `Yew html!`. Common JSX patterns (`useState`, `useEffect`, `useRef`, event handlers, `.map` lists, `&&`/ternary conditionals, `{children}`, spread props, conditional classes) map to target idioms; other expressions become clearly-marked placeholders and business logic is ported separately.
-4. **Non-destructive project scaffolding & verification** (`port`, `verify`, `setup --refresh`, `update`) → generates `Cargo.toml`, `src/main.rs`, converted UI modules, native GUI layout/widget hints (`src/ui_hints.rs` for `egui`/`iced`/`slint` from HTML/JSX/SFC/Qt/Tkinter/Tcl-Tk), copied static assets (optional), `PORTING_MANIFEST.json`, `PORTING_STATE.json`, and `PORTING_PLAN.md` into an isolated `--output` directory, with post-port drift verification (`verify --strict`) and safe interactive self-upgrade (`update` + automatic `setup --refresh`).
+4. **Non-destructive project scaffolding & verification** (`port`, `verify`, `setup --refresh`, `update`) → generates `Cargo.toml`, `src/main.rs`, converted UI modules (`src/converted/*.rs` for `dioxus`/`leptos`/`yew`/`egui`/`iced` with interactive state/`onClick` lowering, and `ui/converted/*.slint` + `build.rs` + `ui/app.slint` for `slint`), native GUI layout/widget hints (`src/ui_hints.rs`), optional multi-crate monorepo Cargo workspaces (`--workspace`), copied static assets (optional), `PORTING_MANIFEST.json`, `PORTING_STATE.json`, and `PORTING_PLAN.md` into an isolated `--output` directory, with post-port drift verification (`verify --strict`) and safe interactive self-upgrade (`update` + automatic `setup --refresh` + opt-in `--update-local-plugins`).
 
 ### How `rustport` Compares
 
@@ -144,7 +144,7 @@ For **Web, Desktop & Backend** apps, `rustport` provides a **deterministic, insp
 |---|---|---|---|
 | **C → Rust transpilers & de-unsafing** (`Corrode`, `C2Rust`, `Laertes`, `Crown`, `CRustS`, `DARPA TRACTOR`) | Low-level C codebases | Automated C-to-Rust translation (safety/de-unsafing passes follow separately) | Targets low-level C, not Web/Desktop frameworks |
 | **LLM-only migration** | Arbitrary codebases via prompts | Ad-hoc generated code | Non-deterministic; risks silent overwrites, missed files, or hallucinated structure |
-| **`rustport`** | **Web, Desktop & Backend → 8 Rust frameworks** | Deterministic scaffold, converted HTML/JSX/SFC UI (`rsx!`/`view!`/`html!`), `PORTING_MANIFEST.json`, `PORTING_STATE.json`, `PORTING_PLAN.md` | **Agent-safe** (read-only `--source`, `--dry-run`, no silent overwrites, zero external deps) → built as the starting point for humans and AI agents |
+| **`rustport`** | **Web, Desktop & Backend → 8 Rust frameworks** | Deterministic scaffold (single-crate or `--workspace` monorepo), converted HTML/JSX/SFC UI (`rsx!`/`view!`/`html!`/`egui`/`iced`/`.slint`), `PORTING_MANIFEST.json`, `PORTING_STATE.json`, `PORTING_PLAN.md` | **Agent-safe** (read-only `--source`, `--dry-run`, no silent overwrites, zero external deps) → built as the starting point for humans and AI agents |
 
 ---
 
@@ -183,7 +183,7 @@ Commands enforce the following filesystem and CLI guardrails (see [AGENTS.md](./
 | `yew` | **Yew** | Web SPA | Web WASM, SSR | Yes (`html!`) |
 | `egui` | **egui (eframe 0.31)** | Immediate Mode GUI | Desktop, Web WASM | Yes (Two-Tier GUI IR + Tailwind -> `src/converted/*.rs` + `src/ui_hints.rs`) |
 | `iced` | **iced (0.13)** | Elm-like GUI | Desktop, Web WASM | Yes (Two-Tier GUI IR + Tailwind -> `src/converted/*.rs` + `src/ui_hints.rs`) |
-| `slint` | **Slint** | Declarative GUI | Desktop, Embedded, Web WASM | Manual (auto `src/ui_hints.rs` hints) |
+| `slint` | **Slint (1.9)** | Declarative GUI | Desktop, Embedded, Web WASM | Yes (Two-Tier GUI IR + Tailwind -> `ui/converted/*.slint` + `build.rs` + `ui/app.slint` + `src/ui_hints.rs`) |
 | `tauri` | **Tauri v2** | Hybrid Desktop | Desktop, Mobile (Rust + Web UI) | Keeps Web UI |
 | `axum` | **Axum** | Backend / API | Server, API, SSR | Keeps Web UI |
 
@@ -298,19 +298,34 @@ rustport status --output ./my-app-rust --limit 10 --json
 # Verify output integrity (missing files, orphans, manifest drift, {{rustport:...}} placeholders)
 rustport verify --output ./my-app-rust --strict --json
 
+# Scaffold an explicit multi-crate Cargo workspace for a detected monorepo
+# (default remains single-crate with a stderr hint; pass --no-workspace to silence)
+rustport port --source ./my-monorepo --output ./my-workspace-rust \
+  --workspace --dry-run --json
+
 # Resume a previous port: leave converted modules untouched, retry skipped
 # files under current limits, pick up new sources
 rustport port --source ./my-app --output ./my-app-rust \
   --framework dioxus --copy-assets --resume --json
 ```
 
-Optional `rustport.toml` in the source root (or current directory) sets defaults; CLI flags override it and `--no-config` disables lookup:
+Optional `rustport.toml` (v1 or backward-compatible v2) in the source root (or current directory) sets defaults; precedence is `CLI flags > [workspace.members."<rel_path>"] > [workspace] > root v2 > root v1 > defaults`, and `--no-config` disables lookup. `scan` also performs bounded read-only monorepo workspace discovery (`package.json` `"workspaces"` and `pnpm-workspace.yaml`, up to `64` members):
 
 ```toml
+config_version = 2
 framework = "dioxus"
+edition = "2021" # or "2024" for generated target crates (requires rustc >= 1.85)
 copy_assets = true
 max_files = 5000
 exclude = ["dist/**", "*.log", "src/generated"]
+
+[workspace]
+mode = "multi" # or "single" (default)
+shared_crate = "shared"
+
+[workspace.members."apps/web"]
+framework = "leptos"
+crate_name = "web_app"
 ```
 
 Unknown keys warn in scan/port output, malformed config exits `2`, and excluded files are reported (`excluded_files`), never silently dropped. With `--copy-assets`, images/fonts/media referenced from converted files (and from copied CSS `url(...)`) are copied under `assets/` with relative structure preserved, references in generated code are rewritten where they are simple string matches, and every mapping is recorded in `PORTING_STATE.json` under `assets` with `referenced_by`. Unreferenced public assets are copied as before. See the committed example: [examples/ported-react-app](./examples/ported-react-app/README.md) (hand-written React source plus the generated Dioxus scaffold; excluded from the crates.io package).
@@ -325,6 +340,7 @@ rustport doctor --json
 rustport update            # interactive TTY: live HTTPS check + [y/N] cargo auto-upgrade + auto setup --refresh
 rustport update --json     # offline-safe SemVer check (--latest / --release-json - / --no-prompt / /update)
 rustport setup --refresh   # update only already-installed SKILL.md & MCP snippets after upgrading
+rustport setup --refresh --update-local-plugins   # also refresh eligible unmanaged local Antigravity plugin bundles
 rustport setup --list      # show supported harnesses & detected status (default: project scope; add -g for global)
 rustport setup -a claude -a cursor --mcp --dry-run
 rustport setup -a antigravity --plugin -g --yes
@@ -340,7 +356,7 @@ Because `cargo install` does not execute interactive post-install hooks, running
 
 `rustport mcp` runs a Model Context Protocol server over stdio (JSON-RPC 2.0,
 zero dependencies), exposing 10 native tools (`scan`, `frameworks`, `doctor`,
-`convert_html`, `convert_jsx`, `convert_sfc`, `port` with `only`/`file`,
+`convert_html`, `convert_jsx`, `convert_sfc`, `port` with `only`/`file`/`workspace`,
 `status`, `verify`, and strictly offline `update`) plus built-in MCP `prompts` (`prompts/list`,
 `prompts/get` with `port-project` and `continue-port` workflows). `port` is
 dry-run by default; a real write requires `dry_run: false` together with
@@ -368,12 +384,14 @@ Client configuration example (Claude Code / Muse / other MCP clients):
 ```text
 <output>/
 ├── Cargo.toml
+├── build.rs                  # Auto-generated for slint (slint_build::compile("ui/app.slint"))
+├── ui/                       # Auto-generated for slint (app.slint + converted/<page>.slint)
 ├── src/
 │   ├── main.rs
 │   ├── ui_hints.rs           # Native GUI layout & widget hints (egui / iced / slint)
 │   ├── routes.rs             # Starter router stubs (routed web apps / axum)
 │   ├── commands.rs           # Starter #[tauri::command] stubs (tauri)
-│   └── converted/            # Auto-generated when targeting dioxus / leptos / yew
+│   └── converted/            # Auto-generated for dioxus / leptos / yew / egui / iced
 │       ├── mod.rs
 │       └── <page>.rs
 ├── assets/                   # Copied CSS & static files (when --copy-assets is passed)
@@ -386,7 +404,7 @@ Client configuration example (Claude Code / Muse / other MCP clients):
 
 ## Testing & Evidence
 
-`cargo test --locked` runs **301 tests** (**239** library unit tests, **1** binary unit test, and **61** integration & E2E tests across [tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), [tests/fixture_corpus.rs](./tests/fixture_corpus.rs), and [tests/real_world_cases.rs](./tests/real_world_cases.rs)) covering the 12 scaffold matrix fixtures, an **8-project** real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site, Express -> Axum 0.8, and Electron -> Tauri v2), **10** seeded-LCG mutation fuzz suites (HTML, JSX, SFC, backend routes, Tauri IPC, native GUI hints, glob/exclude ReDoS, `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization), semantic JSX/SFC conversion, Two-Tier native GUI lowering (`egui`/`iced`), pure-`std` Tailwind v3/v4 compiler, bounded React hooks (`hook_todo_count`), MCP 32 KiB output cap, native GUI layout & widget hints (`slint`), two medium-scale real-world examples, `rustport verify` CLI & MCP drift/placeholder checks, stable JSON `schema_version: 1` key-set snapshots (including `verify --json`, `setup --json`, `setup --list --json`, and `setup --refresh --json`), `rustport setup` (`--refresh`, `--copy` vs `--symlink` canonical `.agents/skills/rustport` store, Windows `1314` copy fallback, NTFS reparse-point & symlink guards, interactive onboarding & `CI`/`RUSTPORT_NO_ONBOARD` env guards), `rustport update` interactive live check / safe auto-upgrade & terminal escape sanitization, `rustport status`, selective `--only`/`--file`, MCP server tools & prompts, CSS/Tailwind/asset pipelines, `--files-only`, `--resume`, `doctor`, and `completions`.
+`cargo test --locked` runs **343 tests** (**273** library unit tests, **1** binary unit test, and **69** integration & E2E tests across [tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), [tests/fixture_corpus.rs](./tests/fixture_corpus.rs), and [tests/real_world_cases.rs](./tests/real_world_cases.rs)) covering the 12 scaffold matrix fixtures, an **8-project** real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site, Express -> Axum 0.8, and Electron -> Tauri v2), **10** seeded-LCG mutation fuzz suites (HTML, JSX, SFC, backend routes, Tauri IPC, native GUI hints, glob/exclude ReDoS, `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization), semantic JSX/SFC conversion, Two-Tier native GUI interactive state/`onClick` lowering (`egui`/`iced`) and Slint `1.9` emission (`ui/converted/*.slint` + `build.rs` + `ui/app.slint` + pure-`std` `verify` audit), pure-`std` Tailwind v3/v4 compiler, bounded React hooks (`hook_todo_count`), monorepo workspace discovery (`package.json` / `pnpm-workspace.yaml`) + explicit `--workspace` multi-crate Cargo scaffolding + `rustport.toml` v2 (`config_version = 2`, `edition = "2021"|"2024"`), MCP 32 KiB output cap & `port.workspace`, two medium-scale real-world examples, `rustport verify` CLI & MCP drift/placeholder checks, stable JSON `schema_version: 1` key-set snapshots, `rustport setup` (`--refresh`, opt-in `--update-local-plugins` with fail-closed marketplace/git/symlink/lock gates, `--copy` vs `--symlink` canonical store, Windows `1314` fallback, interactive onboarding & `CI`/`RUSTPORT_NO_ONBOARD` guards), `rustport update` interactive live check / safe auto-upgrade / post-upgrade local plugin refresh prompt, `rustport status`, selective `--only`/`--file`, MCP server tools & prompts, CSS/Tailwind/asset pipelines, `--files-only`, `--resume`, `doctor`, and `completions`.
 
 | Stack / Language | Recommended Target | Scaffold Test |
 |---|---|---|
@@ -421,7 +439,7 @@ cargo test --test porting_matrix    # language/stack matrix only
 - [skills/rustport/SKILL.md](./skills/rustport/SKILL.md) → Reusable agent skill for porting projects with the `rustport` CLI.
 - [CHANGELOG.md](./CHANGELOG.md) → Release history (Keep a Changelog format).
 - [SECURITY.md](./SECURITY.md) → Vulnerability reporting policy.
-- [docs/SECURITY_AUDIT.md](./docs/SECURITY_AUDIT.md) → `v0.1.2`-`v0.3.2` security audit scope, findings, hardening, and residual risks.
+- [docs/SECURITY_AUDIT.md](./docs/SECURITY_AUDIT.md) → `v0.1.2`-`v0.3.3` security audit scope, findings, hardening, and residual risks.
 - [docs/ROADMAP.md](./docs/ROADMAP.md) → `v0.2.x` -> `v0.4.x` milestone plan and standing invariants.
 - [examples/README.md](./examples/README.md) → Committed `source/` + `ported/` examples and previews for all 8 target frameworks (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum 0.8`).
 - [examples/ported-react-app](./examples/ported-react-app/README.md) → Hand-written React source plus committed generated Dioxus scaffold.

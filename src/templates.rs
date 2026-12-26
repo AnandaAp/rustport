@@ -90,6 +90,19 @@ pub fn cargo_toml_with_options(
     has_routes: bool,
     tailwind_css_path: Option<&str>,
 ) -> String {
+    cargo_toml_with_edition(framework_id, package_name, has_routes, tailwind_css_path, "2021")
+}
+
+/// Generate a target-crate `Cargo.toml` with explicit Rust edition (`"2021"` or `"2024"`).
+/// Any unrecognized edition falls back to `"2021"`.
+pub fn cargo_toml_with_edition(
+    framework_id: &str,
+    package_name: &str,
+    has_routes: bool,
+    tailwind_css_path: Option<&str>,
+    edition: &str,
+) -> String {
+    let edition = if edition == "2024" { "2024" } else { "2021" };
     let package_name = sanitize_cargo_pkg_name(package_name);
     match framework_id {
         "dioxus" => {
@@ -102,7 +115,7 @@ pub fn cargo_toml_with_options(
                 r#"[package]
 name = "{package_name}"
 version = "0.1.0"
-edition = "2021"
+edition = "{edition}"
 
 [dependencies]
 dioxus = {{ version = "0.6", features = {features} }}
@@ -129,7 +142,7 @@ dioxus = {{ version = "0.6", features = {features} }}
                 r#"[package]
 name = "{package_name}"
 version = "0.1.0"
-edition = "2021"
+edition = "{edition}"
 
 [dependencies]
 leptos = {{ version = "0.7", features = ["csr"] }}
@@ -147,7 +160,7 @@ leptos = {{ version = "0.7", features = ["csr"] }}
                 r#"[package]
 name = "{package_name}"
 version = "0.1.0"
-edition = "2021"
+edition = "{edition}"
 
 [dependencies]
 yew = {{ version = "0.21", features = ["csr"] }}
@@ -158,7 +171,7 @@ yew = {{ version = "0.21", features = ["csr"] }}
             r#"[package]
 name = "{package_name}"
 version = "0.1.0"
-edition = "2021"
+edition = "{edition}"
 
 [dependencies]
 eframe = "0.31"
@@ -168,7 +181,7 @@ eframe = "0.31"
             r#"[package]
 name = "{package_name}"
 version = "0.1.0"
-edition = "2021"
+edition = "{edition}"
 
 [dependencies]
 iced = "0.13"
@@ -178,17 +191,20 @@ iced = "0.13"
             r#"[package]
 name = "{package_name}"
 version = "0.1.0"
-edition = "2021"
+edition = "{edition}"
 
 [dependencies]
 slint = "1.9"
+
+[build-dependencies]
+slint-build = "1.9"
 "#
         ),
         "tauri" => format!(
             r#"[package]
 name = "{package_name}"
 version = "0.1.0"
-edition = "2021"
+edition = "{edition}"
 
 [dependencies]
 serde = {{ version = "1", features = ["derive"] }}
@@ -203,7 +219,7 @@ tauri-build = "2"
             r#"[package]
 name = "{package_name}"
 version = "0.1.0"
-edition = "2021"
+edition = "{edition}"
 
 [dependencies]
 axum = "0.8"
@@ -212,6 +228,73 @@ tokio = {{ version = "1", features = ["rt-multi-thread", "macros", "net"] }}
         ),
         _ => unreachable!("unknown framework id"),
     }
+}
+
+/// Generate a root Cargo `[workspace]` `Cargo.toml` referencing `crates/<slug>` members.
+pub fn cargo_workspace_root_toml(member_slugs: &[String]) -> String {
+    let mut out = String::from("[workspace]\nresolver = \"2\"\nmembers = [\n");
+    for slug in member_slugs {
+        let safe = sanitize_cargo_pkg_name(slug);
+        out.push_str(&format!("  \"crates/{safe}\",\n"));
+    }
+    out.push_str("]\n");
+    out
+}
+
+/// Generate a workspace member crate `Cargo.toml` with optional framework dependencies,
+/// target-crate `edition`, and internal sibling `{ path = "../<slug>" }` dependencies.
+pub fn workspace_member_cargo_toml(
+    framework_id: Option<&str>,
+    package_name: &str,
+    edition: &str,
+    sibling_deps: &[String],
+) -> String {
+    let edition = if edition == "2024" { "2024" } else { "2021" };
+    let safe_pkg = sanitize_cargo_pkg_name(package_name);
+    let mut base = match framework_id {
+        Some(fw_id) => cargo_toml_with_edition(fw_id, &safe_pkg, false, None, edition),
+        None => format!(
+            "[package]\nname = \"{safe_pkg}\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n\n[dependencies]\n"
+        ),
+    };
+    if sibling_deps.is_empty() {
+        return base;
+    }
+    let mut dep_lines = String::new();
+    for dep in sibling_deps {
+        let safe_dep = sanitize_cargo_pkg_name(dep);
+        if safe_dep == safe_pkg {
+            continue;
+        }
+        dep_lines.push_str(&format!("{safe_dep} = {{ path = \"../{safe_dep}\" }}\n"));
+    }
+    if dep_lines.is_empty() {
+        return base;
+    }
+    if let Some(idx) = base.find("\n[build-dependencies]") {
+        base.insert_str(idx, &format!("\n{dep_lines}"));
+    } else if let Some(idx) = base.find("\n[package.metadata.") {
+        base.insert_str(idx, &format!("\n{dep_lines}"));
+    } else {
+        if !base.ends_with('\n') {
+            base.push('\n');
+        }
+        base.push_str(&dep_lines);
+    }
+    base
+}
+
+/// Generate a starter `src/lib.rs` for a `SharedLib` workspace member crate.
+pub fn workspace_shared_lib_rs(crate_name: &str, source_rel: &str) -> String {
+    let safe_name = sanitize_cargo_pkg_name(crate_name);
+    let safe_rel = safety::escape_rust_str(&strip_control_and_bidi(source_rel));
+    format!(
+        "// Shared library crate `{safe_name}` ported from `{safe_rel}`.\n\
+// TODO(rustport): move shared types, domain models, and utilities here.\n\n\
+pub fn crate_banner() -> &'static str {{\n\
+    \"{safe_name}\"\n\
+}}\n"
+    )
 }
 
 /// Generate a config-only Tailwind CSS v3 config scanning Rust UI sources (`./src/**/*.rs`).
@@ -631,18 +714,7 @@ pub fn main() -> iced::Result {{
                 ""
             };
             format!(
-                r#"{ui_hints_mod}slint::slint! {{
-    export component AppWindow inherits Window {{
-        title: "{safe_title}";
-        width: 640px;
-        height: 400px;
-        VerticalLayout {{
-            padding: 24px;
-            Text {{ text: "{safe_title}"; font-size: 24px; }}
-            Text {{ text: "Ported scaffold generated by rustport (Slint)."; }}
-        }}
-    }}
-}}
+                r#"{ui_hints_mod}slint::include_modules!();
 
 fn main() -> Result<(), slint::PlatformError> {{
     let app = AppWindow::new()?;
@@ -765,6 +837,83 @@ fn format_index_html_style_note(styles: &[WiredStylesheet]) -> String {
     format!("// Stylesheets wired in index.html: {list}\n")
 }
 
+/// Standard `build.rs` for Slint 1.9 (`slint-build = "1.9"`).
+pub fn slint_build_rs() -> &'static str {
+    "fn main() {\n    slint_build::compile(\"ui/app.slint\").unwrap();\n}\n"
+}
+
+/// Standard `ui/app.slint` entrypoint importing converted components with sorted POSIX `/` paths.
+/// Rejects unsafe module names and aliases colliding PascalCase component identifiers.
+pub fn slint_app_file(app_title: &str, converted_mods: &[String]) -> String {
+    let safe_title = crate::gui_emit::escape_slint_string(app_title);
+    let mut sorted_mods: Vec<&str> = converted_mods
+        .iter()
+        .map(String::as_str)
+        .filter(|m| {
+            !m.is_empty()
+                && m.len() <= 128
+                && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !crate::paths::is_windows_reserved(m)
+        })
+        .collect();
+    sorted_mods.sort_unstable();
+    sorted_mods.dedup();
+
+    let mut used_aliases: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut resolved: Vec<(&str, String, String)> = Vec::with_capacity(sorted_mods.len());
+    for m in &sorted_mods {
+        let comp = crate::gui_emit::slint_component_ident(m);
+        let mut local_name = comp.clone();
+        if !used_aliases.insert(local_name.to_ascii_lowercase()) {
+            let mut idx = 2usize;
+            loop {
+                let candidate = format!("{comp}{idx}");
+                if used_aliases.insert(candidate.to_ascii_lowercase()) {
+                    local_name = candidate;
+                    break;
+                }
+                idx += 1;
+            }
+        }
+        resolved.push((m, comp, local_name));
+    }
+
+    let mut out = String::from("// Auto-generated by rustport (slint 1.9).\n");
+    for (m, comp, local_name) in &resolved {
+        if comp == local_name {
+            out.push_str(&format!(
+                "import {{ {comp} }} from \"./converted/{m}.slint\";\n"
+            ));
+        } else {
+            out.push_str(&format!(
+                "import {{ {comp} as {local_name} }} from \"./converted/{m}.slint\";\n"
+            ));
+        }
+    }
+    if !resolved.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "export component AppWindow inherits Window {{\n\
+         \x20\x20\x20\x20title: \"{safe_title}\";\n\
+         \x20\x20\x20\x20width: 800px;\n\
+         \x20\x20\x20\x20height: 600px;\n\
+         \x20\x20\x20\x20VerticalLayout {{\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20padding: 24px;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20spacing: 12px;\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20Text {{ text: \"{safe_title}\"; font-size: 24px; }}\n"
+    ));
+    if resolved.is_empty() {
+        out.push_str("        Text { text: \"Ported scaffold generated by rustport (Slint).\"; }\n");
+    } else {
+        for (_, _, local_name) in &resolved {
+            out.push_str(&format!("        {local_name} {{ }}\n"));
+        }
+    }
+    out.push_str("    }\n}\n");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -792,6 +941,22 @@ mod tests {
             assert!(toml.contains(dep), "{id}: {toml}");
         }
         assert!(cargo_toml("tauri", "demo_app").contains("[build-dependencies]"));
+        let slint_toml = cargo_toml("slint", "demo_app");
+        assert!(slint_toml.contains("[build-dependencies]"), "{slint_toml}");
+        assert!(slint_toml.contains("slint-build = \"1.9\""), "{slint_toml}");
+        let slint_main = main_rs("slint", "Demo", &[]);
+        assert!(slint_main.contains("slint::include_modules!();"), "{slint_main}");
+        assert!(!slint_main.contains("slint::slint!"), "{slint_main}");
+        assert!(slint_build_rs().contains("slint_build::compile(\"ui/app.slint\")"));
+        let app_slint = slint_app_file(
+            "Demo \\{x}",
+            &["z_card".to_string(), "a_header".to_string(), "app_window".to_string()],
+        );
+        let a_pos = app_slint.find("import { AHeader } from \"./converted/a_header.slint\";").expect("a");
+        let z_pos = app_slint.find("import { ZCard } from \"./converted/z_card.slint\";").expect("z");
+        assert!(a_pos < z_pos, "imports must be sorted: {app_slint}");
+        assert!(app_slint.contains("import { AppWindowComponent } from \"./converted/app_window.slint\";"), "{app_slint}");
+        assert!(!app_slint.contains("\\{x}"), "title interpolation leaked: {app_slint}");
     }
 
     #[test]
@@ -958,4 +1123,25 @@ mod tests {
             "{iced_main}"
         );
     }
+
+    #[test]
+    fn slint_app_file_validates_mods_and_aliases_collisions() {
+        let slint = slint_app_file(
+            "App",
+            &[
+                "../evil\"".to_string(),
+                "con".to_string(),
+                "a_b".to_string(),
+                "ab".to_string(),
+            ],
+        );
+        assert!(!slint.contains("evil"), "unsafe module leaked: {slint}");
+        assert!(!slint.contains("con.slint"), "Windows reserved mod leaked: {slint}");
+        assert!(slint.contains("import { AB } from \"./converted/a_b.slint\";"), "{slint}");
+        assert!(slint.contains("import { Ab as AB2 } from \"./converted/ab.slint\";")
+            || slint.contains("import { AB as AB2 } from \"./converted/ab.slint\";")
+            || slint.contains("as Ab2")
+            || slint.contains("as AB2"), "{slint}");
+    }
+
 }

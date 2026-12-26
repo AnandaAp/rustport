@@ -33,8 +33,8 @@ If `rustport` is not on `PATH`, download the archive for this OS from
 ```bash
 $BIN frameworks --json                              # trade-offs per target
 $BIN scan --source <SRC> --json                     # read-only; check detected_stacks and recommended_frameworks
-$BIN port --source <SRC> --output <OUT> --framework <id> --copy-assets --dry-run --json
-$BIN port --source <SRC> --output <OUT> --framework <id> --copy-assets --json
+$BIN port --source <SRC> --output <OUT> --framework <id> [--workspace | --no-workspace] --copy-assets --dry-run --json
+$BIN port --source <SRC> --output <OUT> --framework <id> [--workspace | --no-workspace] --copy-assets --json
 ```
 
 Follow the safety rules and exit-code contract in [AGENTS.md](../../AGENTS.md) sections 2 and 4.
@@ -47,7 +47,7 @@ Follow the safety rules and exit-code contract in [AGENTS.md](../../AGENTS.md) s
 2. Port logic, state, routing, and API calls module by module.
 3. Run `cargo check` and `cargo test` inside `<OUT>` and fix what breaks.
 
-Web targets (`dioxus`, `leptos`, `yew`) and native GUI targets (`egui` / `eframe 0.31`, `iced` / `0.13`) get HTML/JSX/SFC converted automatically into `src/converted/*.rs` (with pure-`std` Tailwind v3/v4 wiring or native lowering + `lowering_losses` in `PORTING_MANIFEST.json`), while `slint` receives layout & widget mapping hints in `PORTING_PLAN.md` and `src/ui_hints.rs` (`egui`/`iced` also retain diagnostic `src/ui_hints.rs`). For one file:
+Web targets (`dioxus`, `leptos`, `yew`) and native GUI targets (`egui` / `eframe 0.31`, `iced` / `0.13`, `slint` / `1.9`) get HTML/JSX/SFC converted automatically (`src/converted/*.rs` with interactive state/`onClick` lowering for `egui`/`iced`; `ui/converted/*.slint` + `build.rs` + `ui/app.slint` for `slint`; plus pure-`std` Tailwind v3/v4 wiring or native lowering + `lowering_losses` in `PORTING_MANIFEST.json` and diagnostic `src/ui_hints.rs`). For one file:
 `$BIN convert-html --input page.html --target dioxus --component Page`,
 `$BIN convert-jsx --input App.tsx --target dioxus --component App`, or
 `$BIN convert-sfc --input App.vue --target dioxus --component App` (directives/expressions become placeholders; stdin needs `--format <vue|svelte|astro>`).
@@ -55,12 +55,12 @@ Check read-only progress and next batch suggestions with `$BIN status --output <
 Audit an output directory for drift, orphaned files, and remaining `{{rustport: ...}}` placeholders with `$BIN verify --output <OUT> [--limit N] [--strict] [--json]` (`--strict` exits `1` on drift; MCP `verify` returns `passed: false` with `isError: false`).
 To port selectively in small batches, pass repeatable `--only <GLOB>` or `--file <PATH>` (non-matching UI files are recorded as `filtered_by_only`).
 To continue a previous port without touching converted modules, re-run `port` with `--resume` and check `already_done`/`retried`/`newly_converted` in the JSON.
-Self-check with `$BIN doctor --json`; shell completions via `$BIN completions <bash|zsh|fish|powershell>`; configure optional MCP snippets and/or `SKILL.md` plugin files non-destructively via `$BIN setup [--refresh] [-a|--agent <ID|all>]... [-g|--global] [--mcp|--skip-mcp] [--plugin|--skip-plugin] [--copy|--symlink] [-l|--list] [-y|--yes] [--dry-run] [--json]` (8 harnesses incl. Hermes Agent, with read-only native MCP/plugin bundle detection; default project scope; suppress first-run TTY onboarding with `--no-prompt`, `CI=true`, or `RUSTPORT_NO_ONBOARD=1`).
+Self-check with `$BIN doctor --json`; shell completions via `$BIN completions <bash|zsh|fish|powershell>`; configure optional MCP snippets and/or `SKILL.md` plugin files non-destructively via `$BIN setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--copy|--symlink] [--refresh [--update-local-plugins]] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]` (8 harnesses incl. Hermes Agent, with read-only native MCP/plugin bundle detection; `--update-local-plugins` requires `--refresh` and atomically refreshes only eligible unmanaged global Antigravity bundles with fail-closed `marketplace_managed`/`remote_sync_managed`/`git_checkout`/`symlink_or_reparse_point`/`write_locked` gates; default project scope; suppress first-run TTY onboarding with `--no-prompt`, `CI=true`, or `RUSTPORT_NO_ONBOARD=1`).
 MCP clients can run `$BIN mcp` (stdio JSON-RPC) for native `scan`/`frameworks`/`doctor`/`convert_html`/`convert_jsx`/`convert_sfc`/`port`/`status`/`verify`/`update` tools plus `prompts/list` & `prompts/get` (`port-project`, `continue-port`); MCP `port` is dry-run by default and writes only with `dry_run: false` plus `confirm: true`.
 For standalone `.rs` file(s) from a folder (no `Cargo.toml`, `assets/`, manifest, state, or plan):
-`$BIN port --source <SRC> --output <OUT> --framework <id> --files-only --json` (cannot combine with `--copy-assets` or `--resume`).
+`$BIN port --source <SRC> --output <OUT> --framework <id> --files-only --json` (cannot combine with `--copy-assets`, `--resume`, or `--workspace`). Pass `--workspace` (or `workspace: true` in MCP `port`) to scaffold a multi-crate Cargo workspace for detected monorepos (default stays single-crate; `--workspace` and `--no-workspace` are mutually exclusive).
 
-Optional `rustport.toml` in the source root or cwd sets `framework`, `copy_assets`, `max_files`, and `exclude` patterns; CLI flags override it, `--no-config` disables it, unknown keys warn in the output, and excluded files are reported (`excluded_files`), never silently dropped.
+Optional `rustport.toml` (v1 or v2 with `config_version = 2`, target-crate `edition = "2021"|"2024"`, `[workspace]`, and `[workspace.members."<rel_path>"]`) in the source root or cwd sets defaults; CLI flags override it, `--no-config` disables it, unknown keys warn in the output, and excluded files are reported (`excluded_files`), never silently dropped.
 
 ## 4. Self-awareness & evolution
 
@@ -69,10 +69,10 @@ release versions**, update the matching docs/manifests in the same change before
 
 1. Module added/removed/changed → update [CONTEXT.md](../../CONTEXT.md) (`Modules` & `Change Impact`).
 2. Framework, CLI flag, safety rule, or core rule changed → update [AGENTS.md](../../AGENTS.md) and [README.md](../../README.md).
-3. `Cargo.toml` version bumped → sync `"version"` in `Cargo.lock`, `plugin.json`, `gemini-extension.json`, `server.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, and `.muse-plugin/plugin.json`, plus literal version strings in `README.md` and `docs/TEST_EVIDENCE.md` (help text reads the Cargo version via a const).
+3. `Cargo.toml` version bumped → sync `"version"` in `Cargo.lock`, `plugin.json`, `gemini-extension.json`, `server.json` (top-level and `packages[0].version`), `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, and `.muse-plugin/plugin.json`, plus literal version strings in `README.md` and `docs/TEST_EVIDENCE.md` (help text reads the Cargo version via a const).
 4. Porting workflow or agent contract changed → update this `SKILL.md` (keep facts pointed at `AGENTS.md`, never copied).
 5. Run `python3 _tools/sync_check.py` (also enforced in CI). If it fails, fix the drift before committing.
 
 ## Checking for Updates (`/update`)
 
-Use the `/update` slash command (or call the `update` MCP tool / `rustport update --json`) to inspect `current_version` and `releases_api_url`, fetch the latest release JSON, and pipe it into `rustport update --release-json - --json` (use `curl.exe` on Windows PowerShell). When `update_available` is `true`, explicitly ask the user to confirm whether to update (Yes / No) before running `cargo install rustport --locked --force` (or downloading a prebuilt archive with `SHA256SUMS.txt` verification), running `rustport setup --refresh` to update installed plugin/MCP files (interactive TTY `rustport update` runs the live check, safe `cargo` auto-upgrade, and `setup --refresh` automatically), and verifying `rustport --version`.
+Use the `/update` slash command (or call the `update` MCP tool / `rustport update --json`) to inspect `current_version` and `releases_api_url`, fetch the latest release JSON, and pipe it into `rustport update --release-json - --json` (use `curl.exe` on Windows PowerShell). When `update_available` is `true`, explicitly ask the user to confirm whether to update (Yes / No) before running `cargo install rustport --locked --force` (or downloading a prebuilt archive with `SHA256SUMS.txt` verification), running `rustport setup --refresh` to update installed plugin/MCP files — and if an unblocked `external_outdated` local unmanaged Antigravity bundle is reported, asking before running `rustport setup --refresh --update-local-plugins` (interactive TTY `rustport update` runs the live check, safe `cargo` auto-upgrade, `setup --refresh`, and a `--dry-run --json` probe + `[y/N]` prompt unless `--no-prompt`), and verifying `rustport --version`.

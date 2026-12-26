@@ -59,7 +59,7 @@ relative to the source root with `/` separators unless noted.
 | `already_done` | number | Modules converted in a previous run, left untouched. |
 | `retried` | number | Previously skipped files processed again. |
 | `newly_converted` | number | Modules converted (or planned) by this run. |
-| `written_files` | string[] | Files written, or planned in dry-run (relative to output; includes `src/converted/*.rs` for `dioxus`/`leptos`/`yew`/`egui`/`iced`, `src/ui_hints.rs` for `egui`/`iced`/`slint` when hints are extracted, `src/routes.rs` for routed web/Axum targets, and `src/commands.rs` for Tauri). |
+| `written_files` | string[] | Files written, or planned in dry-run (relative to output; includes `src/converted/*.rs` for `dioxus`/`leptos`/`yew`/`egui`/`iced`, `build.rs`, `ui/app.slint`, and `ui/converted/*.slint` for `slint`, `src/ui_hints.rs` for `egui`/`iced`/`slint` when hints are extracted, `src/routes.rs` for routed web/Axum targets, and `src/commands.rs` for Tauri). |
 | `skipped_files` | string[] | Files not written because they already exist (no `--force`). |
 | `skipped_with_reason` | object[] | `{path, reason}` for every scanned file not converted/copied; nothing is dropped silently. |
 | `excluded_files` | string[] | Same as scan (also present in `skipped_with_reason` as `excluded_by_config`, `filtered_by_only`). |
@@ -91,9 +91,9 @@ Each entry: `id`, `name`, `category` (strings), `targets` (string[]),
 
 ## PORTING_MANIFEST.json / PORTING_STATE.json
 
-Both carry `schema_version: 1` and `tool: "rustport"`. Note that MSRV `1.70` applies to the `rustport` CLI binary itself; generated desktop scaffolds pin upstream crates (`eframe = "0.31"`, `iced = "0.13"`) that follow their own crate MSRVs. The manifest lists
+Both carry `schema_version: 1` and `tool: "rustport"`. Note that MSRV `1.70` applies to the `rustport` CLI binary itself; generated desktop scaffolds pin upstream crates (`eframe = "0.31"`, `iced = "0.13"`, `slint = "1.9"` / `slint-build = "1.9"`) that follow their own crate MSRVs. The manifest lists
 `source_root`, the full `framework` object (same shape as one
-`frameworks --json` entry), `target_crate_version` (pinned minor version string such as `"0.31"` for `egui`/`eframe` or `"0.13"` for `iced`, or `null` when not pinned), `tailwind_version` (`"v3"`, `"v4"`, or `null` when no Tailwind markers are detected), `detected_stacks`, the scanned
+`frameworks --json` entry), `target_crate_version` (pinned minor version string such as `"0.31"` for `egui`/`eframe`, `"0.13"` for `iced`, or `"1.9"` for `slint`, or `null` when not pinned), `tailwind_version` (`"v3"`, `"v4"`, or `null` when no Tailwind markers are detected), `detected_stacks`, the scanned
 `html_files`/`jsx_files`/`sfc_files`/`css_files`/`asset_files`,
 `code_files_pending_port`, `excluded_files`, `warnings`, `lowering_loss_totals` (per-category totals always emitting all four canonical keys `{cosmetic_breakpoint, css_effect, inline_style, unmapped_token}`, populated by native GUI lowering), and `lowering_losses` (bounded array of at most `64` unique `{category, token, occurrences}` sample entries per project; per-file generated comments are separately capped at `12` unique tokens plus `+K more`). The state file lists `framework` (id),
 `truncated`, `converted_modules`, `preexisting_modules`,
@@ -141,7 +141,7 @@ Safely reads `<output>/PORTING_STATE.json` (read-only, symlink-safe, 16 MiB cap)
 
 ## `verify --json`
 
-Read-only, symlink-safe output auditor (`rustport verify --output <DIR> [--limit N] [--strict] [--json]` and MCP `verify` tool). Compares `<DIR>` against `PORTING_STATE.json` and `PORTING_MANIFEST.json`, detecting missing modules/assets, orphaned `.rs` files in `src/converted/`, manifest/state drift, symlink/reparse violations, and remaining `{{rustport: ...}}` placeholders.
+Read-only, symlink-safe output auditor (`rustport verify --output <DIR> [--limit N] [--strict] [--json]` and MCP `verify` tool). Compares `<DIR>` against `PORTING_STATE.json` and `PORTING_MANIFEST.json`, detecting missing modules/assets, orphaned `.rs` files in `src/converted/` (and orphaned `.slint` files in `ui/converted/` plus `build.rs`, `ui/app.slint`, and `ui/**/*.slint` delimiter/interpolation checks for `slint`), manifest/state drift, symlink/reparse violations, and remaining `{{rustport: ...}}` placeholders.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -155,7 +155,7 @@ Read-only, symlink-safe output auditor (`rustport verify --output <DIR> [--limit
 | `expected_modules_count` | number | Unique modules recorded in `PORTING_STATE.json` (`converted_modules` + `preexisting_modules`). |
 | `missing_modules_count` | number | Expected modules missing on disk. |
 | `missing_assets_count` | number | Expected assets missing on disk. |
-| `orphaned_modules_count` | number | `.rs` files in `src/converted/` (excluding `mod.rs`) absent from `PORTING_STATE.json`. |
+| `orphaned_modules_count` | number | `.rs` files in `src/converted/` (excluding `mod.rs`) or `.slint` files in `ui/converted/` (for `slint`) absent from `PORTING_STATE.json`. |
 | `manifest_drift_count` | number | Framework, field, or `module_sources` mismatches between state and manifest. |
 | `symlink_violations_count` | number | Deduplicated symlink/reparse or non-regular-file violations. |
 | `placeholder_total` | number | Total `{{rustport:` occurrences scanned across `src/` (plus unresolved `TODO(rustport)` placeholders in present `src/routes.rs`, `src/commands.rs`, and `src/ui_hints.rs`). |
@@ -178,11 +178,11 @@ Std-only, offline-safe version check and SemVer 2.0.0 comparator (`rustport upda
 {
   "schema_version": 1,
   "tool": "rustport",
-  "current_version": "0.2.1",
-  "latest_version": "0.2.2",
+  "current_version": "0.3.2",
+  "latest_version": "0.3.3",
   "status": "update_available",
   "update_available": true,
-  "release_url": "<releases_page_url>/tag/v0.2.2",
+  "release_url": "<releases_page_url>/tag/v0.3.3",
   "releases_api_url": "<github_releases_latest_api>",
   "crates_io_api_url": "<crates_io_crate_api>",
   "check_command": "curl --proto '=https' --tlsv1.2 -fsSL <github_releases_latest_api> | rustport update --release-json - --json",
@@ -195,7 +195,7 @@ Std-only, offline-safe version check and SemVer 2.0.0 comparator (`rustport upda
 
 ## `setup --json`
 
-Non-destructive standalone MCP config snippet and optional `SKILL.md` installer (`rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--copy|--symlink] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]`). Defaults to **project-level** scope (global with `-g`/`--global`). Never modifies existing user agent configuration files directly.
+Non-destructive standalone MCP config snippet and optional `SKILL.md` installer (`rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--copy|--symlink] [--refresh [--update-local-plugins]] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]`). Defaults to **project-level** scope (global with `-g`/`--global`). Never modifies existing user agent configuration files directly.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -227,9 +227,77 @@ Scans already-installed `SKILL.md` files (canonical `.agents/skills/rustport/SKI
 | `dry_run` | boolean | True when no files were modified. |
 | `mcp` | boolean | Whether standalone MCP snippets were included in the refresh scan. |
 | `plugin` | boolean | Whether installed `SKILL.md` plugin files were included in the refresh scan. |
-| `updated_count` | number | Count of outdated files updated (or planned in `--dry-run`). |
-| `up_to_date_count` | number | Count of items already current or satisfied without modification (`up_to_date`, `symlink_ok`, `external_plugin`, or `native_mcp_ok`). |
-| `items` | object[] | `{scope, agent, label, kind, path, action}` per discovered installation across primary/alternate skill directories, standalone snippets, and read-only harness plugin bundles or native MCP configs (`kind` is `"mcp"` or `"plugin"`, `action` is `"updated"`, `"would_update"`, `"up_to_date"`, `"symlink_ok"`, `"external_plugin"`, or `"native_mcp_ok"`). |
+| `updated_count` | number | Count of outdated files updated (or planned in `--dry-run`). Eligible local plugin bundles refreshed via `--update-local-plugins` transition from `external_outdated` to `updated` (or `would_update` in `--dry-run`) and increment `updated_count`. |
+| `up_to_date_count` | number | Count of unblocked items already current or satisfied without modification (`up_to_date`, `symlink_ok`, `external_plugin`, or `native_mcp_ok` with no `blocked_reason`). Malformed or identity-mismatched manifests (`blocked_reason` present) are excluded. |
+| `outdated_external_count` | number | Count of detected external harness plugin bundles whose `plugin.json` version is strictly older than the running binary (`action: "external_outdated"`). Excluded from `up_to_date_count`. |
+| `items` | object[] | `{scope, agent, label, kind, path, action, blocked_reason?}` per discovered installation (`kind` is `"mcp"` or `"plugin"`; `action` is `"updated"`, `"would_update"`, `"up_to_date"`, `"symlink_ok"`, `"external_plugin"`, `"external_outdated"`, or `"native_mcp_ok"`). Optional `blocked_reason` is emitted when a read-only check or `--update-local-plugins` safety gate blocks mutation (`"marketplace_managed"`, `"remote_sync_managed"`, `"git_checkout"`, `"symlink_or_reparse_point"`, `"identity_mismatch"`, `"malformed_manifest"`, or `"write_locked"`). |
+
+Example (`setup --refresh --update-local-plugins --dry-run --json` with a marketplace-managed block):
+
+```json
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "command": "setup",
+  "mode": "refresh",
+  "scopes": ["project", "global"],
+  "dry_run": true,
+  "mcp": true,
+  "plugin": true,
+  "updated_count": 0,
+  "up_to_date_count": 1,
+  "outdated_external_count": 1,
+  "items": [
+    {"scope": "global", "agent": "antigravity", "label": "Antigravity", "kind": "plugin", "path": "/home/user/.gemini/config/plugins/rustport/plugin.json", "action": "external_outdated", "blocked_reason": "marketplace_managed"},
+    {"scope": "global", "agent": "antigravity", "label": "Antigravity", "kind": "mcp", "path": "/home/user/.gemini/config/plugins/rustport/mcp_config.json", "action": "native_mcp_ok"}
+  ]
+}
+```
+
+## Monorepo workspace fields (`v0.3.3`, additive under `schema_version: 1`)
+
+- **`scan --json`**: When a root `package.json` `"workspaces"` field or `pnpm-workspace.yaml` is discovered, an additive `"workspace"` object is emitted (omitted on single-project repositories so existing key sets remain unchanged):
+  ```json
+  "workspace": {
+    "kind": "pnpm",
+    "orchestrator": "turbo",
+    "truncated": false,
+    "members": [
+      {
+        "rel_path": "apps/web",
+        "package_name": "@acme/web",
+        "role": "WebFrontend",
+        "detected_stacks": ["React (Web)"],
+        "internal_deps": ["@acme/shared"]
+      }
+    ]
+  }
+  ```
+  - `kind`: `"npm"` or `"pnpm"`.
+  - `orchestrator`: `"turbo"`, `"nx"`, or `null` (read-only marker only).
+  - `truncated`: `true` when more than `64` (`MAX_WORKSPACE_MEMBERS`) members matched and discovery truncated deterministically in lexicographical order.
+  - `role`: `"WebFrontend"`, `"BackendApi"`, `"DesktopShell"`, or `"SharedLib"`.
+- **`port --json` & MCP `port` (`workspace: Option<bool>`)**: Default `rustport port` remains single-crate (printing a concise `stderr` hint when `>= 2` workspace members are detected and `--no-workspace` is not set). When `--workspace` or `[workspace] mode = "multi"` in `rustport.toml` v2 is active, multi-crate mode scaffolds each member crate layout (`Cargo.toml`, starter entry file, and internal sibling dependency wiring under `crates/<slug>/`) without per-member source file lowering, and emits an additive `"workspace_crates"` array:
+  ```json
+  "workspace_crates": [
+    {
+      "rel_path": "apps/web",
+      "package_name": "@acme/web",
+      "crate_name": "web",
+      "crate_dir": "crates/web",
+      "role": "WebFrontend",
+      "framework": "dioxus",
+      "sibling_deps": ["shared"]
+    }
+  ]
+  ```
+  - `rel_path` (string): POSIX `/` workspace member path.
+  - `package_name` (string | null): Discovered `package.json` `"name"`.
+  - `crate_name` (string): Collision-safe, case-insensitive & `-`/`_`-unique Cargo package slug (`<= 64` bytes).
+  - `crate_dir` (string): Relative scaffold directory (`crates/<crate_name>`).
+  - `role` (string): `"WebFrontend"`, `"BackendApi"`, `"DesktopShell"`, or `"SharedLib"`.
+  - `framework` (string | null): Resolved target framework (`null` for `SharedLib`).
+  - `sibling_deps` (string[]): Sorted internal sibling crate names wired via `{ path = "../<dep>" }`.
 
 ## MCP structuredContent
 

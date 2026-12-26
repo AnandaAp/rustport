@@ -1,7 +1,9 @@
-//! Native GUI code emitters for `egui` (`eframe = "0.31"`) and `iced` (`iced = "0.13"`).
+//! Native GUI code emitters for `egui` (`eframe = "0.31"`), `iced` (`iced = "0.13"`),
+//! and `slint` (`slint = "1.9"`).
 //!
 //! Consumes the framework-agnostic [`crate::gui_ir::GuiDocument`] and emits
-//! self-contained Rust modules under `src/converted/<mod>.rs`.
+//! self-contained Rust modules under `src/converted/<mod>.rs` (`egui`/`iced`)
+//! or `.slint` component modules under `ui/converted/<mod>.slint` (`slint`).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -10,11 +12,12 @@ use crate::gui_ir::{Axis, GuiDocument, LayoutNode, LeafKind, NodeMeta, MAX_GUI_I
 use crate::safety::{self, MAX_NESTING_DEPTH};
 use crate::tailwind::{Edges, Rgba, StyleFrame};
 
-/// Supported native GUI emission targets in `v0.3.1`.
+/// Supported native GUI emission targets (`egui`, `iced`, `slint`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeGuiTarget {
     Egui,
     Iced,
+    Slint,
 }
 
 impl NativeGuiTarget {
@@ -22,16 +25,18 @@ impl NativeGuiTarget {
         match id {
             "egui" => Some(Self::Egui),
             "iced" => Some(Self::Iced),
+            "slint" => Some(Self::Slint),
             _ => None,
         }
     }
 }
 
-/// Emit a complete Rust module for `doc` targeting `egui` (`eframe 0.31`) or `iced` (`0.13`).
+/// Emit a complete module for `doc` targeting `egui` (`eframe 0.31`), `iced` (`0.13`), or `slint` (`1.9`).
 pub fn emit_gui_module(doc: &GuiDocument, target: NativeGuiTarget) -> String {
     match target {
         NativeGuiTarget::Egui => emit_egui(doc),
         NativeGuiTarget::Iced => emit_iced(doc),
+        NativeGuiTarget::Slint => emit_slint(doc),
     }
 }
 
@@ -393,21 +398,53 @@ fn emit_egui_node_inner(
                             "{ind}if response.hovered() {{ ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }}"
                         );
                     }
-                    let comment = action_id
+                    let action_opt = action_id
                         .as_deref()
-                        .and_then(|id| doc.contract.actions.iter().find(|a| a.ident == id))
-                        .map(|a| {
-                            format!(
-                                "{}: {}",
-                                sanitize_comment(&a.source_event),
-                                sanitize_comment(&a.comment_summary)
-                            )
-                        })
-                        .unwrap_or_else(|| "handle button click".to_string());
-                    let _ = writeln!(
-                        out,
-                        "{ind}if response.clicked() {{ // TODO(rustport): {comment}\n{ind}}}"
-                    );
+                        .and_then(|id| doc.contract.actions.iter().find(|a| a.ident == id));
+                    let valid_effect = action_opt
+                        .and_then(|a| a.deterministic_effect.as_ref())
+                        .filter(|eff| {
+                            let target_slot = match eff {
+                                crate::gui_ir::DeterministicEffect::SetLiteral { slot_ident, .. }
+                                | crate::gui_ir::DeterministicEffect::ToggleBool { slot_ident } => {
+                                    slot_ident.as_str()
+                                }
+                            };
+                            doc.contract.state_slots.iter().any(|s| s.ident == target_slot)
+                        });
+                    if meta.is_disabled {
+                        // Statically disabled button: click handler is unreachable.
+                    } else if let Some(effect) = valid_effect {
+                        match effect {
+                            crate::gui_ir::DeterministicEffect::SetLiteral { slot_ident, value } => {
+                                let _ = writeln!(
+                                    out,
+                                    "{ind}if response.clicked() {{\n{ind}    self.{slot_ident} = {};\n{ind}}}",
+                                    value.to_rust_expr()
+                                );
+                            }
+                            crate::gui_ir::DeterministicEffect::ToggleBool { slot_ident } => {
+                                let _ = writeln!(
+                                    out,
+                                    "{ind}if response.clicked() {{\n{ind}    self.{slot_ident} = !self.{slot_ident};\n{ind}}}"
+                                );
+                            }
+                        }
+                    } else {
+                        let comment = action_opt
+                            .map(|a| {
+                                format!(
+                                    "{}: {}",
+                                    sanitize_comment(&a.source_event),
+                                    sanitize_comment(&a.comment_summary)
+                                )
+                            })
+                            .unwrap_or_else(|| "handle button click".to_string());
+                        let _ = writeln!(
+                            out,
+                            "{ind}if response.clicked() {{ // TODO(rustport): {comment}\n{ind}}}"
+                        );
+                    }
                 }
                 LeafKind::Input => {
                     let enabled = !meta.is_disabled;
@@ -450,7 +487,7 @@ fn emit_egui_node_inner(
                 LeafKind::ImagePlaceholder => {
                     let _ = writeln!(
                         out,
-                        "{ind}ui.label(\"[image: {escaped_label}]\"); // TODO(rustport): load texture"
+                        "{ind}ui.label(\"[image: {escaped_label}]\"); // TODO(rustport): load texture via egui_extras::install_image_loaders or ctx.load_texture (TextureHandle)"
                     );
                 }
             }
@@ -644,12 +681,38 @@ fn emit_iced(doc: &GuiDocument) -> String {
     out.push_str("        match message {\n");
     for action in &doc.contract.actions {
         if let Some(variant) = variants.actions.get(&action.ident) {
-            let _ = writeln!(
-                out,
-                "            Message::{variant} => {{ // TODO(rustport): {}: {}\n            }}",
-                sanitize_comment(&action.source_event),
-                sanitize_comment(&action.comment_summary)
-            );
+            let valid_effect = action.deterministic_effect.as_ref().filter(|eff| {
+                let target_slot = match eff {
+                    crate::gui_ir::DeterministicEffect::SetLiteral { slot_ident, .. }
+                    | crate::gui_ir::DeterministicEffect::ToggleBool { slot_ident } => {
+                        slot_ident.as_str()
+                    }
+                };
+                doc.contract.state_slots.iter().any(|s| s.ident == target_slot)
+            });
+            match valid_effect {
+                Some(crate::gui_ir::DeterministicEffect::SetLiteral { slot_ident, value }) => {
+                    let _ = writeln!(
+                        out,
+                        "            Message::{variant} => {{ self.{slot_ident} = {}; }}",
+                        value.to_rust_expr()
+                    );
+                }
+                Some(crate::gui_ir::DeterministicEffect::ToggleBool { slot_ident }) => {
+                    let _ = writeln!(
+                        out,
+                        "            Message::{variant} => {{ self.{slot_ident} = !self.{slot_ident}; }}"
+                    );
+                }
+                None => {
+                    let _ = writeln!(
+                        out,
+                        "            Message::{variant} => {{ // TODO(rustport): {}: {}\n            }}",
+                        sanitize_comment(&action.source_event),
+                        sanitize_comment(&action.comment_summary)
+                    );
+                }
+            }
         }
     }
     for slot in &doc.contract.state_slots {
@@ -1022,6 +1085,510 @@ fn node_meta(node: &LayoutNode) -> &NodeMeta {
     }
 }
 
+// =========================================================================
+// Slint 1.9 emitter (`ui/converted/<mod>.slint`)
+// =========================================================================
+
+const SLINT_RESERVED_KEYWORDS: &[&str] = &[
+    "angle", "animate", "as", "at", "bool", "brush", "callback", "changed", "color",
+    "component", "default", "duration", "easing", "else", "enum", "export", "false",
+    "float", "for", "from", "function", "global", "if", "image", "import", "in",
+    "in-out", "in_out", "inherits", "init", "int", "length", "menu", "model", "out",
+    "parent", "percent", "physical-length", "physical_length", "popup", "private",
+    "property", "protected", "public", "pure", "relative-font-size", "relative_font_size",
+    "return", "root", "self", "states", "string", "struct", "transitions", "true", "window",
+];
+
+const SLINT_BUILTIN_ELEMENTS: &[&str] = &[
+    "AppWindow", "Button", "CheckBox", "Flickable", "FocusScope", "GridLayout",
+    "HorizontalBox", "HorizontalLayout", "Image", "LineEdit", "Path", "PopupWindow",
+    "Rectangle", "Row", "ScrollView", "StandardButton", "Text", "TextInput",
+    "TouchArea", "VerticalBox", "VerticalLayout", "Window",
+];
+
+/// Built-in `Rectangle` and common Slint element properties (normalized with `_`)
+/// that would collide if re-declared inside `export component ... inherits Rectangle`.
+const SLINT_COMMON_PROPERTIES: &[&str] = &[
+    "x", "y", "z", "width", "height", "min_width", "max_width", "min_height", "max_height",
+    "preferred_width", "preferred_height", "horizontal_stretch", "vertical_stretch",
+    "col", "row", "colspan", "rowspan", "background", "border_color", "border_width",
+    "border_radius", "clip", "opacity", "visible", "padding", "padding_left", "padding_right",
+    "padding_top", "padding_bottom", "drop_shadow_blur", "drop_shadow_color",
+    "drop_shadow_offset_x", "drop_shadow_offset_y", "inner_shadow_blur", "inner_shadow_color",
+    "inner_shadow_offset_x", "inner_shadow_offset_y", "backdrop_blur", "transform_rotation",
+    "transform_scale", "transform_scale_x", "transform_scale_y", "transform_origin",
+    "accessible_role", "accessible_label", "accessible_description", "accessible_value",
+    "accessible_checkable", "accessible_checked", "accessible_enabled",
+    "accessible_placeholder_text", "accessible_read_only", "cache_rendering_hint",
+    "dialog_button_role", "forward_focus",
+];
+
+/// Single-pass Slint string-literal escaper.
+/// Per Slint's string literal grammar, only `\"`, `\\`, `\n`, `\u{x}`, and `\{expr}`
+/// are valid escapes (`\r` and `\t` are invalid in Slint), so `\r`, `\t`, `\0`,
+/// control/BiDi/zero-width chars, and `{` are emitted as `\u{XXXX}`.
+pub fn escape_slint_string(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\u{000D}"),
+            '\t' => out.push_str("\\u{0009}"),
+            '{' => out.push_str("\\u{007B}"),
+            '\0' => out.push_str("\\u{0000}"),
+            c if c.is_control()
+                || matches!(
+                    c,
+                    '\u{061C}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{2028}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{FEFF}'
+                ) =>
+            {
+                let _ = write!(out, "\\u{{{:04X}}}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Sanitize a Slint property or callback identifier, handling leading digits,
+/// Slint reserved keywords, and Slint's `-`/`_` equivalence rule during deduplication.
+pub fn sanitize_slint_ident(raw: &str, used_canonical: &mut HashSet<String>) -> String {
+    let mut base = String::with_capacity(raw.len() + 4);
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            base.push(if ch == '-' { '_' } else { ch.to_ascii_lowercase() });
+        } else if !base.ends_with('_') {
+            base.push('_');
+        }
+    }
+    let trimmed = base.trim_matches('_').to_string();
+    let mut ident = if trimmed.is_empty() {
+        "field".to_string()
+    } else if trimmed.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+        format!("n_{trimmed}")
+    } else {
+        trimmed
+    };
+    if SLINT_RESERVED_KEYWORDS.contains(&ident.as_str())
+        || SLINT_COMMON_PROPERTIES.contains(&ident.as_str())
+    {
+        ident = format!("{ident}_val");
+    }
+    let canonical_base = ident.replace('-', "_");
+    if used_canonical.insert(canonical_base) {
+        return ident;
+    }
+    let mut idx = 2usize;
+    loop {
+        let candidate = format!("{ident}_{idx}");
+        if used_canonical.insert(candidate.replace('-', "_")) {
+            return candidate;
+        }
+        idx += 1;
+    }
+}
+
+/// Deterministic PascalCase Slint component name that never collides with
+/// `AppWindow` or built-in Slint elements.
+pub fn slint_component_ident(raw: &str) -> String {
+    let base = pascal_ident(raw);
+    if SLINT_BUILTIN_ELEMENTS.contains(&base.as_str()) {
+        format!("{base}Component")
+    } else {
+        base
+    }
+}
+
+fn slint_color_expr(c: Rgba) -> String {
+    format!("#{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a)
+}
+
+fn slint_literal_expr(lit: &crate::gui_ir::StateLiteral) -> String {
+    match lit {
+        crate::gui_ir::StateLiteral::Bool(b) => b.to_string(),
+        crate::gui_ir::StateLiteral::Int(n) => n.to_string(),
+        crate::gui_ir::StateLiteral::Float(f) => {
+            if f.is_finite() {
+                if f.fract() == 0.0 { format!("{f:.1}") } else { format!("{f}") }
+            } else {
+                "0.0".to_string()
+            }
+        }
+        crate::gui_ir::StateLiteral::String(s) => format!("\"{}\"", escape_slint_string(s)),
+    }
+}
+
+fn slint_initial_value(value_type: crate::gui_ir::StateValueType, rust_lit: &str) -> String {
+    let trimmed = rust_lit.trim();
+    match value_type {
+        crate::gui_ir::StateValueType::Bool => {
+            if trimmed == "true" { "true".to_string() } else { "false".to_string() }
+        }
+        crate::gui_ir::StateValueType::Int => {
+            let clean = trimmed.strip_suffix("_i64").unwrap_or(trimmed);
+            if clean.parse::<i64>().is_ok() { clean.to_string() } else { "0".to_string() }
+        }
+        crate::gui_ir::StateValueType::Float => {
+            let clean = trimmed.strip_suffix("_f64").unwrap_or(trimmed);
+            match clean.parse::<f64>() {
+                Ok(f) if f.is_finite() => {
+                    if f.fract() == 0.0 { format!("{f:.1}") } else { format!("{f}") }
+                }
+                _ => "0.0".to_string(),
+            }
+        }
+        crate::gui_ir::StateValueType::String => {
+            if trimmed == "String::new()" || trimmed == "\"\"" || trimmed == "\"\".to_string()" {
+                return "\"\"".to_string();
+            }
+            let inner = trimmed
+                .strip_suffix(".to_string()")
+                .unwrap_or(trimmed)
+                .trim();
+            if let Some(body) = inner.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                // Re-unescape basic Rust string escapes then re-escape for Slint so `{` is safe.
+                let mut unescaped = String::with_capacity(body.len());
+                let mut chars = body.chars();
+                while let Some(c) = chars.next() {
+                    if c == '\\' {
+                        match chars.next() {
+                            Some('n') => unescaped.push('\n'),
+                            Some('r') => unescaped.push('\r'),
+                            Some('t') => unescaped.push('\t'),
+                            Some('\\') => unescaped.push('\\'),
+                            Some('"') => unescaped.push('"'),
+                            Some('\'') => unescaped.push('\''),
+                            Some('0') => unescaped.push('\0'),
+                            Some('u') => {
+                                let mut hex = String::new();
+                                let mut parsed = None;
+                                let mut opened = false;
+                                let mut closed = false;
+                                let mut overflow = false;
+                                if chars.clone().next() == Some('{') {
+                                    let _ = chars.next();
+                                    opened = true;
+                                    for hc in chars.by_ref() {
+                                        if hc == '}' {
+                                            closed = true;
+                                            break;
+                                        }
+                                        if hex.len() < 6 {
+                                            hex.push(hc);
+                                        } else {
+                                            overflow = true;
+                                            if hex.len() < 32 {
+                                                hex.push(hc);
+                                            }
+                                        }
+                                    }
+                                    if closed && !overflow && !hex.is_empty() {
+                                        parsed = u32::from_str_radix(&hex, 16)
+                                            .ok()
+                                            .and_then(char::from_u32);
+                                    }
+                                }
+                                if let Some(decoded) = parsed {
+                                    unescaped.push(decoded);
+                                } else {
+                                    unescaped.push_str("\\u");
+                                    if opened {
+                                        unescaped.push('{');
+                                        unescaped.push_str(&hex);
+                                        if closed {
+                                            unescaped.push('}');
+                                        }
+                                    }
+                                }
+                            }
+                            Some(other) => {
+                                unescaped.push('\\');
+                                unescaped.push(other);
+                            }
+                            None => {}
+                        }
+                    } else {
+                        unescaped.push(c);
+                    }
+                }
+                format!("\"{}\"", escape_slint_string(&unescaped))
+            } else {
+                "\"\"".to_string()
+            }
+        }
+    }
+}
+
+fn emit_slint(doc: &GuiDocument) -> String {
+    let mut out = String::with_capacity(2048);
+    emit_header_comments(&mut out, doc, "slint 1.9");
+    let _ = writeln!(
+        out,
+        "import {{ Button, CheckBox, LineEdit, ScrollView }} from \"std-widgets.slint\";\n"
+    );
+
+    let comp_name = slint_component_ident(&doc.component_name);
+    let mut used_idents: HashSet<String> = HashSet::new();
+    let mut state_idents: HashMap<String, String> = HashMap::new();
+    let mut action_idents: HashMap<String, String> = HashMap::new();
+
+    let _ = writeln!(out, "export component {comp_name} inherits Rectangle {{");
+
+    for slot in &doc.contract.state_slots {
+        let ident = sanitize_slint_ident(&slot.ident, &mut used_idents);
+        state_idents.insert(slot.ident.clone(), ident.clone());
+        let ty = match slot.value_type {
+            crate::gui_ir::StateValueType::Bool => "bool",
+            crate::gui_ir::StateValueType::Int => "int",
+            crate::gui_ir::StateValueType::Float => "float",
+            crate::gui_ir::StateValueType::String => "string",
+        };
+        let init = slint_initial_value(slot.value_type, &slot.initial_literal);
+        let _ = writeln!(out, "    in-out property <{ty}> {ident}: {init};");
+    }
+
+    for action in &doc.contract.actions {
+        if action.deterministic_effect.is_none() {
+            let ident = sanitize_slint_ident(&action.ident, &mut used_idents);
+            action_idents.insert(action.ident.clone(), ident.clone());
+            let _ = writeln!(out, "    callback {ident}();");
+        }
+    }
+
+    let action_effects: HashMap<&str, &crate::gui_ir::DeterministicEffect> = doc
+        .contract
+        .actions
+        .iter()
+        .filter_map(|a| a.deterministic_effect.as_ref().map(|e| (a.ident.as_str(), e)))
+        .collect();
+
+    if !doc.contract.state_slots.is_empty() || !action_idents.is_empty() {
+        out.push('\n');
+    }
+
+    let _ = writeln!(out, "    VerticalLayout {{");
+    let _ = writeln!(out, "        spacing: 8px;");
+    emit_slint_node(&mut out, &doc.root, &state_idents, &action_idents, &action_effects, 2, 0);
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "}}");
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_slint_node(
+    out: &mut String,
+    node: &LayoutNode,
+    state_idents: &HashMap<String, String>,
+    action_idents: &HashMap<String, String>,
+    action_effects: &HashMap<&str, &crate::gui_ir::DeterministicEffect>,
+    indent: usize,
+    depth: usize,
+) {
+    let pad = "    ".repeat(indent);
+    if depth >= MAX_GUI_IR_DEPTH || depth >= MAX_NESTING_DEPTH {
+        let _ = writeln!(out, "{pad}// TODO(rustport): nesting depth cap reached");
+        return;
+    }
+
+    match node {
+        LayoutNode::Container { axis, meta, gap, children, .. } => {
+            if meta.hidden {
+                return;
+            }
+            let has_box = meta.style.bg.is_some()
+                || meta.style.border_color.is_some()
+                || meta.style.border_radius.is_some();
+            let layout_elem = match axis {
+                Axis::Horizontal => "HorizontalLayout",
+                Axis::Vertical => "VerticalLayout",
+            };
+            if has_box {
+                let _ = writeln!(out, "{pad}Rectangle {{");
+                let ip = "    ".repeat(indent + 1);
+                if let Some(bg) = meta.style.bg {
+                    let _ = writeln!(out, "{ip}background: {};", slint_color_expr(bg));
+                }
+                if let Some(bc) = meta.style.border_color {
+                    let _ = writeln!(out, "{ip}border-color: {};", slint_color_expr(bc));
+                    let bw = finite_f32(meta.style.border_width.unwrap_or(1.0));
+                    let _ = writeln!(out, "{ip}border-width: {bw:.1}px;");
+                }
+                if let Some(r) = meta.style.border_radius {
+                    let _ = writeln!(out, "{ip}border-radius: {:.1}px;", finite_f32(r));
+                }
+                let _ = writeln!(out, "{ip}{layout_elem} {{");
+                emit_slint_layout_props(out, meta, *gap, indent + 2);
+                for ch in children {
+                    emit_slint_node(out, ch, state_idents, action_idents, action_effects, indent + 2, depth + 1);
+                }
+                let _ = writeln!(out, "{ip}}}");
+                let _ = writeln!(out, "{pad}}}");
+            } else {
+                let _ = writeln!(out, "{pad}{layout_elem} {{");
+                emit_slint_layout_props(out, meta, *gap, indent + 1);
+                for ch in children {
+                    emit_slint_node(out, ch, state_idents, action_idents, action_effects, indent + 1, depth + 1);
+                }
+                let _ = writeln!(out, "{pad}}}");
+            }
+        }
+        LayoutNode::Grid { cols, meta, gap, children, .. } => {
+            if meta.hidden {
+                return;
+            }
+            let col_count = (*cols).max(1) as usize;
+            let _ = writeln!(out, "{pad}GridLayout {{");
+            emit_slint_layout_props(out, meta, *gap, indent + 1);
+            let rp = "    ".repeat(indent + 1);
+            for chunk in children.chunks(col_count) {
+                let _ = writeln!(out, "{rp}Row {{");
+                for ch in chunk {
+                    emit_slint_node(out, ch, state_idents, action_idents, action_effects, indent + 2, depth + 1);
+                }
+                let _ = writeln!(out, "{rp}}}");
+            }
+            let _ = writeln!(out, "{pad}}}");
+        }
+        LayoutNode::Scroll { meta, child, .. } => {
+            if meta.hidden {
+                return;
+            }
+            let _ = writeln!(out, "{pad}ScrollView {{");
+            let ip = "    ".repeat(indent + 1);
+            let _ = writeln!(out, "{ip}VerticalLayout {{");
+            emit_slint_layout_props(out, meta, None, indent + 2);
+            emit_slint_node(out, child, state_idents, action_idents, action_effects, indent + 2, depth + 1);
+            let _ = writeln!(out, "{ip}}}");
+            let _ = writeln!(out, "{pad}}}");
+        }
+        LayoutNode::Leaf {
+            meta,
+            kind,
+            label,
+            placeholder,
+            action_id,
+            state_slot_id,
+        } => {
+            if meta.hidden {
+                return;
+            }
+            match kind {
+                LeafKind::Text | LeafKind::Heading => {
+                    let _ = writeln!(out, "{pad}Text {{");
+                    let ip = "    ".repeat(indent + 1);
+                    let _ = writeln!(out, "{ip}text: \"{}\";", escape_slint_string(label));
+                    let sz = meta.style.font_size.or(if matches!(kind, LeafKind::Heading) {
+                        Some(24.0)
+                    } else {
+                        None
+                    });
+                    if let Some(sz) = sz {
+                        let _ = writeln!(out, "{ip}font-size: {:.1}px;", finite_f32(sz));
+                    }
+                    if let Some(fg) = meta.style.text_color {
+                        let _ = writeln!(out, "{ip}color: {};", slint_color_expr(fg));
+                    }
+                    let _ = writeln!(out, "{pad}}}");
+                }
+                LeafKind::Button => {
+                    let _ = writeln!(out, "{pad}Button {{");
+                    let ip = "    ".repeat(indent + 1);
+                    let _ = writeln!(out, "{ip}text: \"{}\";", escape_slint_string(label));
+                    if meta.is_disabled {
+                        let _ = writeln!(out, "{ip}enabled: false;");
+                    }
+                    if let Some(act) = action_id {
+                        if let Some(eff) = action_effects.get(act.as_str()) {
+                            match eff {
+                                crate::gui_ir::DeterministicEffect::SetLiteral { slot_ident, value } => {
+                                    if let Some(prop) = state_idents.get(slot_ident) {
+                                        let _ = writeln!(
+                                            out,
+                                            "{ip}clicked => {{ root.{prop} = {}; }}",
+                                            slint_literal_expr(value)
+                                        );
+                                    }
+                                }
+                                crate::gui_ir::DeterministicEffect::ToggleBool { slot_ident } => {
+                                    if let Some(prop) = state_idents.get(slot_ident) {
+                                        let _ = writeln!(
+                                            out,
+                                            "{ip}clicked => {{ root.{prop} = !root.{prop}; }}"
+                                        );
+                                    }
+                                }
+                            }
+                        } else if let Some(cb) = action_idents.get(act) {
+                            let _ = writeln!(out, "{ip}clicked => {{ root.{cb}(); }}");
+                        }
+                    }
+                    let _ = writeln!(out, "{pad}}}");
+                }
+                LeafKind::Input => {
+                    let _ = writeln!(out, "{pad}LineEdit {{");
+                    let ip = "    ".repeat(indent + 1);
+                    if let Some(slot) = state_slot_id {
+                        if let Some(prop) = state_idents.get(slot) {
+                            let _ = writeln!(out, "{ip}text <=> root.{prop};");
+                        }
+                    }
+                    if let Some(ph) = placeholder {
+                        if !ph.is_empty() {
+                            let _ = writeln!(out, "{ip}placeholder-text: \"{}\";", escape_slint_string(ph));
+                        }
+                    }
+                    let _ = writeln!(out, "{pad}}}");
+                }
+                LeafKind::Checkbox => {
+                    let _ = writeln!(out, "{pad}CheckBox {{");
+                    let ip = "    ".repeat(indent + 1);
+                    let _ = writeln!(out, "{ip}text: \"{}\";", escape_slint_string(label));
+                    if let Some(slot) = state_slot_id {
+                        if let Some(prop) = state_idents.get(slot) {
+                            let _ = writeln!(out, "{ip}checked <=> root.{prop};");
+                        }
+                    }
+                    let _ = writeln!(out, "{pad}}}");
+                }
+                LeafKind::ImagePlaceholder => {
+                    let _ = writeln!(
+                        out,
+                        "{pad}// TODO(rustport): wire @image-url(\"{}\") for Slint Image element",
+                        sanitize_comment(label)
+                    );
+                    let _ = writeln!(out, "{pad}Text {{ text: \"[image: {}]\"; }}", escape_slint_string(label));
+                }
+            }
+        }
+    }
+}
+
+fn emit_slint_layout_props(out: &mut String, meta: &NodeMeta, gap: Option<f32>, indent: usize) {
+    let pad = "    ".repeat(indent);
+    if let Some(g) = gap {
+        if g > 0.0 {
+            let _ = writeln!(out, "{pad}spacing: {:.1}px;", finite_f32(g));
+        }
+    }
+    if meta.padding != Edges::default() {
+        let p = meta.padding;
+        if (p.top - p.right).abs() < 0.01 && (p.top - p.bottom).abs() < 0.01 && (p.top - p.left).abs() < 0.01 {
+            let _ = writeln!(out, "{pad}padding: {:.1}px;", finite_f32(p.top));
+        } else {
+            let _ = writeln!(out, "{pad}padding-top: {:.1}px;", finite_f32(p.top));
+            let _ = writeln!(out, "{pad}padding-right: {:.1}px;", finite_f32(p.right));
+            let _ = writeln!(out, "{pad}padding-bottom: {:.1}px;", finite_f32(p.bottom));
+            let _ = writeln!(out, "{pad}padding-left: {:.1}px;", finite_f32(p.left));
+        }
+    }
+}
+
 #[allow(dead_code)]
 fn _assert_style_frame_used(_: &StyleFrame) {}
 
@@ -1173,4 +1740,154 @@ mod tests {
         assert!(iced_code.contains("VisibleA") && iced_code.contains("VisibleB"), "{iced_code}");
     }
 
+    #[test]
+    fn emits_runnable_deterministic_effects_omits_disabled_todo_and_adds_egui_image_hint() {
+        let jsx = r#"
+export function Controls() {
+  const [open, setOpen] = useState(false);
+  const [score, setScore] = useState(1.5);
+  return (
+    <div>
+      <img src="/logo.png" alt="Logo" />
+      <button onClick={() => setOpen(!open)}>Toggle</button>
+      <button onClick={() => setScore(9.5)}>Boost</button>
+      <button disabled>DisabledOnly</button>
+    </div>
+  );
+}
+"#;
+        let doc = crate::gui_ir::lower_jsx(jsx, "Controls.tsx", "Controls", &CustomTokenMap::default());
+        let egui_code = emit_gui_module(&doc, NativeGuiTarget::Egui);
+        assert!(egui_code.contains("pub score: f64,"), "{egui_code}");
+        assert!(egui_code.contains("self.open = !self.open;"), "{egui_code}");
+        assert!(egui_code.contains("self.score = 9.5_f64;"), "{egui_code}");
+        assert!(egui_code.contains("egui_extras::install_image_loaders"), "{egui_code}");
+        assert!(egui_code.contains("TextureHandle"), "{egui_code}");
+        assert!(!egui_code.contains("TODO(rustport): onclick: button clicked"), "{egui_code}");
+
+        let iced_code = emit_gui_module(&doc, NativeGuiTarget::Iced);
+        assert!(iced_code.contains("pub score: f64,"), "{iced_code}");
+        assert!(iced_code.contains("self.open = !self.open;"), "{iced_code}");
+        assert!(iced_code.contains("self.score = 9.5_f64;"), "{iced_code}");
+        assert!(iced_code.contains("Task::none()"), "{iced_code}");
+        assert!(!iced_code.contains("OnDisabledOnly"), "{iced_code}");
+    }
+
+    #[test]
+    fn slint_escape_blocks_interpolation_and_bidi() {
+        let raw = "Hello \\{secret} and \\\\{nested} \"quoted\"\n\0\u{202E}rtl";
+        let esc = escape_slint_string(raw);
+        assert!(!esc.contains("\\{"), "unescaped Slint interpolation leaked: {esc}");
+        assert!(esc.contains("\\u{007B}"), "brace must be unicode-escaped: {esc}");
+        assert!(esc.contains("\\u{0000}"), "NUL must be escaped: {esc}");
+        assert!(esc.contains("\\u{202E}"), "BiDi must be escaped: {esc}");
+        assert!(esc.contains("\\\""), "quote must be escaped: {esc}");
+    }
+
+    #[test]
+    fn slint_ident_sanitizes_keywords_digits_and_hyphen_underscore_equivalence() {
+        let mut used = HashSet::new();
+        assert_eq!(sanitize_slint_ident("component", &mut used), "component_val");
+        assert_eq!(sanitize_slint_ident("123count", &mut used), "n_123count");
+        let first = sanitize_slint_ident("my-flag", &mut used);
+        let second = sanitize_slint_ident("my_flag", &mut used);
+        assert_eq!(first, "my_flag");
+        assert_eq!(second, "my_flag_2");
+        assert_eq!(slint_component_ident("app_window"), "AppWindowComponent");
+        assert_eq!(slint_component_ident("button"), "ButtonComponent");
+    }
+
+    #[test]
+    fn emits_slint_component_with_interactive_state_and_disabled_button() {
+        let src = r#"
+export function Counter() {
+    const [count, setCount] = useState(0);
+    const [open, setOpen] = useState(false);
+    return (
+        <div className="flex flex-col gap-2 p-4">
+            <p>Value \{evil} and \\{also_evil}</p>
+            <button onClick={() => setCount(42)}>Set 42</button>
+            <button onClick={() => setOpen(!open)}>Toggle</button>
+            <button disabled>Locked</button>
+        </div>
+    );
+}
+"#;
+        let doc = gui_ir::lower_jsx(src, "src/Counter.tsx", "Counter", &CustomTokenMap::default());
+        let slint = emit_gui_module(&doc, NativeGuiTarget::Slint);
+        assert!(slint.contains("export component Counter inherits Rectangle"), "{slint}");
+        assert!(slint.contains("in-out property <int> count: 0;"), "{slint}");
+        assert!(slint.contains("in-out property <bool> open: false;"), "{slint}");
+        assert!(slint.contains("clicked => { root.count = 42; }"), "{slint}");
+        assert!(slint.contains("clicked => { root.open = !root.open; }"), "{slint}");
+        assert!(slint.contains("enabled: false;"), "{slint}");
+        assert!(!slint.contains("\\{evil}"), "interpolation leaked: {slint}");
+        assert!(!slint.contains("\\{also_evil}"), "double-backslash interpolation leaked: {slint}");
+    }
+
+    #[test]
+    fn slint_initial_value_rejects_overlong_and_unclosed_unicode_escapes() {
+        let overlong = slint_initial_value(
+            crate::gui_ir::StateValueType::String,
+            "\"\\u{000000419}\".to_string()",
+        );
+        assert_ne!(overlong, "\"A\"", "overlong hex escape must not silently truncate to A");
+        assert!(overlong.contains("000000419"), "got: {overlong}");
+
+        let unclosed = slint_initial_value(
+            crate::gui_ir::StateValueType::String,
+            "\"\\u{41\".to_string()",
+        );
+        assert_eq!(
+            unclosed,
+            "\"\\\\u\\u{007B}41\"",
+            "unclosed escape must preserve open brace without synthesizing close brace"
+        );
+
+        let empty = slint_initial_value(
+            crate::gui_ir::StateValueType::String,
+            "\"\\u{}\".to_string()",
+        );
+        assert!(empty.contains("\\u{007B}}"), "empty braces should be preserved: {empty}");
+    }
+
+    #[test]
+    fn goldfish_audit_slint_escapes_common_props_and_disabled_egui() {
+        let esc = escape_slint_string("a\rb\tc\nd{e}\\f");
+        assert!(!esc.contains("\\r"), "raw \\r is invalid in Slint: {esc}");
+        assert!(!esc.contains("\\t"), "raw \\t is invalid in Slint: {esc}");
+        assert!(esc.contains("\\u{000D}") && esc.contains("\\u{0009}") && esc.contains("\\n"), "{esc}");
+        assert!(esc.contains("\\u{007B}"), "{esc}");
+
+        // BiDi unicode escape round-trip in slint_initial_value
+        let rust_bidi = "\"hi\\u{202E}ok\".to_string()";
+        let slint_bidi = slint_initial_value(crate::gui_ir::StateValueType::String, rust_bidi);
+        assert_eq!(slint_bidi, "\"hi\\u{202E}ok\"");
+
+        // Built-in Rectangle/common property collisions and `-`/`_` dedupe
+        let mut used = HashSet::new();
+        assert_eq!(sanitize_slint_ident("width", &mut used), "width_val");
+        assert_eq!(sanitize_slint_ident("border-radius", &mut used), "border_radius_val");
+        assert_eq!(sanitize_slint_ident("foo-bar", &mut used), "foo_bar");
+        assert_eq!(sanitize_slint_ident("foo_bar", &mut used), "foo_bar_2");
+
+        // Statically disabled egui button with deterministic effect omits unreachable click branch
+        let jsx = r#"
+export function Dis() {
+    const [count, setCount] = useState(0);
+    return <button disabled onClick={() => setCount(5)}>Locked</button>;
+}
+"#;
+        let doc = gui_ir::lower_jsx(jsx, "src/Dis.tsx", "Dis", &CustomTokenMap::default());
+        let egui_code = emit_gui_module(&doc, NativeGuiTarget::Egui);
+        assert!(egui_code.contains("ui.add_enabled(false, egui::Button::new(\"Locked\"))"), "{egui_code}");
+        assert!(!egui_code.contains("response.clicked()"), "disabled button must not emit click branch: {egui_code}");
+    }
+
+
+#[test]
+    fn slint_initial_value_unescapes_single_quotes_without_extra_backslash() {
+        let rendered = slint_initial_value(crate::gui_ir::StateValueType::String, r#""it\'s fine""#);
+        assert_eq!(rendered, r#""it's fine""#);
+    }
 }

@@ -3,11 +3,11 @@
   "tool": "rustport",
   "framework": "slint",
   "truncated": false,
-  "converted_modules": [],
+  "converted_modules": ["ui/converted/login.slint"],
   "preexisting_modules": [],
-  "module_sources": [],
+  "module_sources": [{"module": "ui/converted/login.slint", "source": "login.html"}],
   "styles": [],
   "assets": [],
   "warnings": [],
-  "pending": [{"path": "ui/LoginWindow.qml", "status": "unclassified"}, {"path": "login.html", "status": "skipped", "reason": "framework_no_html_target"}, {"path": "styles/kiosk.css", "status": "skipped", "reason": "copy_assets_not_requested"}]
+  "pending": [{"path": "ui/LoginWindow.qml", "status": "unclassified"}, {"path": "styles/kiosk.css", "status": "skipped", "reason": "copy_assets_not_requested"}]
 }

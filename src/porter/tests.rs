@@ -1294,4 +1294,37 @@ fn tauri_port_without_ipc_keeps_default_greet_main_rs() {
     assert!(!main_rs.contains("pub mod commands;"), "{main_rs}");
     assert!(main_rs.contains("fn greet(name: &str)"), "{main_rs}");
     let _ = fs::remove_dir_all(&base);
+
+}
+
+#[test]
+fn derive_workspace_crate_slugs_dedupes_hyphen_vs_underscore_collisions() {
+    let members = vec![
+        scanner::WorkspaceMember {
+            rel_path: "packages/a".to_string(),
+            package_name: Some("a".to_string()),
+            role: scanner::MemberRole::SharedLib,
+            detected_stacks: vec![],
+            internal_deps: vec![],
+        },
+        scanner::WorkspaceMember {
+            rel_path: "packages/b".to_string(),
+            package_name: Some("b".to_string()),
+            role: scanner::MemberRole::SharedLib,
+            detected_stacks: vec![],
+            internal_deps: vec![],
+        },
+    ];
+    let cfg = crate::config::parse_config(
+        "config_version = 2\n[workspace.members.\"packages/a\"]\ncrate_name = \"core-lib\"\n[workspace.members.\"packages/b\"]\ncrate_name = \"core_lib\"\n",
+    )
+    .unwrap();
+    let slugs = super::derive_workspace_crate_slugs(&members, &cfg);
+    assert_eq!(slugs.len(), 2);
+    assert_ne!(
+        slugs[0].to_ascii_lowercase().replace('-', "_"),
+        slugs[1].to_ascii_lowercase().replace('-', "_"),
+        "slugs collided after Cargo -/_ normalization: {:?}",
+        slugs
+    );
 }

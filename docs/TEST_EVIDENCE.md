@@ -357,3 +357,19 @@ Verification of the `v0.3.2` Setup Detection Hotfix & Hermes Agent release (`src
 - **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (`version=0.3.2, 12 manifests, 33 modules, 8 frameworks`).
 - **Security & hygiene invariants (`src_rs_files=33`):** **0** `unsafe` blocks in `src/`, **1** package only in `Cargo.lock` (`rustport`, zero external crates), and `std::process::Command` strictly isolated to `src/update.rs`.
 - Release porting benchmarks ([`docs/BENCHMARKS.md`](BENCHMARKS.md), [`docs/benchmarks-chart.png`](benchmarks-chart.png)): **22 / 22 runs `verify` PASS** across all 18 committed examples (8 new Login Portal examples + 8 starters + 2 medium-scale multi-target apps); median `port` latency `1.15 ms – 4.94 ms`, median `scan -> port -> verify` latency `2.91 ms – 7.22 ms`.
+
+## v0.3.3 Verification Summary
+
+Verification of the `v0.3.3` Interactive Native GUI Lowering, Slint `1.9` Emitter, Monorepo Workspaces + `rustport.toml` v2, and Hybrid External Plugin Refresh milestone (`src/setup.rs`, `src/update.rs`, `src/gui_ir.rs`, `src/gui_emit.rs`, `src/templates.rs`, `src/verify.rs`, `src/scanner.rs`, `src/config.rs`, `src/porter/`, `src/mcp.rs`, `src/main.rs`), hardened via independent parallel `@egm` Goldfish security and documentation drift audits on `feat/v0.3.3-beta01` / `beta02`:
+
+- **Test totals (`cargo test --locked`):** **343 passed, 0 failed** (**273** lib + **1** bin + **69** integration/E2E)
+  - `src/lib.rs` unit tests: **272 passed** (adds 33 unit tests covering `external_outdated` semver checks, `--update-local-plugins` fail-closed marketplace/git/symlink/reparse/lock gates, structured `--dry-run --json` probe, `DeterministicEffect` state/`onClick` lowering & slot-type safety, Slint `escape_slint_string` / `sanitize_slint_ident` / delimiter-stack verification, bounded `package.json` & `pnpm-workspace.yaml` discovery + exclude filtering, `rustport.toml` v2 parsing/precedence/Windows reserved-name checks, and `-`/`_`-normalized crate slug collision deduplication)
+  - `src/main.rs` unit tests: **1 passed**
+  - `tests/cli_instrumentation.rs`: **32 passed** (adds `--update-local-plugins` without `--refresh` exit-2, `--workspace`/`--no-workspace` mutual exclusion, and updated JSON snapshots)
+  - `tests/fixture_corpus.rs`: **8 passed** (adds Slint `1.9` balanced-syntax corpus verification)
+  - `tests/porting_matrix.rs`: **8 passed** (adds monorepo workspace multi-crate scaffolding matrix verification)
+  - `tests/real_world_cases.rs`: **21 passed** (adds hybrid local plugin refresh E2E, Slint `1.9` E2E + `verify`, and monorepo workspace + `rustport.toml` v2 E2E)
+- **Lint & MSRV (`1.70`):** `cargo clippy --all-targets -- -D warnings` -> **0 warnings, 0 errors**.
+- **Rustdoc:** `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked` -> **0 warnings, 0 errors**.
+- **Manifest & doc sync:** `python3 _tools/sync_check.py` -> `OK` (`12 manifests, 33 modules, 8 frameworks`).
+- **Security & hygiene invariants (`src_rs_files=33`):** **0** `unsafe` blocks in `src/`, **1** package only in `Cargo.lock` (`rustport`, zero external crates), and `std::process::Command` strictly isolated to `src/update.rs`.

@@ -679,12 +679,186 @@ pub fn prompt_confirm_update(current: &str, latest: &str) -> Result<bool, Safety
     run_confirm_update_io(&mut reader, &mut stderr, current, latest)
 }
 
+fn run_confirm_local_plugin_refresh_io<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+) -> Result<bool, SafetyError> {
+    write!(
+        writer,
+        "Outdated local plugin bundle detected. Update eligible local unmanaged plugin files now? [y/N]: "
+    )
+    .map_err(|e| SafetyError::runtime(format!("failed to write confirmation prompt: {e}")))?;
+    writer
+        .flush()
+        .map_err(|e| SafetyError::runtime(format!("failed to flush confirmation prompt: {e}")))?;
+    let mut buf = Vec::new();
+    let n = io::Read::take(reader, MAX_UPDATE_PROMPT_BYTES as u64 + 1)
+        .read_until(b'\n', &mut buf)
+        .map_err(|e| SafetyError::runtime(format!("failed to read confirmation: {e}")))?;
+    if n == 0 {
+        let _ = writeln!(writer);
+        return Ok(false);
+    }
+    if buf.len() > MAX_UPDATE_PROMPT_BYTES {
+        return Err(SafetyError::new(format!(
+            "input line exceeds {MAX_UPDATE_PROMPT_BYTES}-byte limit"
+        )));
+    }
+    let raw_str = String::from_utf8_lossy(&buf);
+    let trimmed = raw_str.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "" | "n" | "no" => Ok(false),
+        "y" | "yes" => Ok(true),
+        _ => {
+            let safe = sanitize_terminal_echo(trimmed);
+            Err(SafetyError::new(format!(
+                "invalid yes/no response: '{safe}' (expected y or n)"
+            )))
+        }
+    }
+}
+
+/// Prompt the user on an interactive TTY (`stderr`) to opt into refreshing
+/// eligible local unmanaged plugin bundles after `rustport update`.
+/// Returns `Ok(false)` safely on non-TTY or EOF (never hangs, stays read-only).
+pub fn prompt_confirm_local_plugin_refresh() -> Result<bool, SafetyError> {
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Ok(false);
+    }
+    let stdin = io::stdin();
+    let mut reader = stdin.lock();
+    let mut stderr = io::stderr().lock();
+    run_confirm_local_plugin_refresh_io(&mut reader, &mut stderr)
+}
+
+/// Invoke the newly upgraded binary by its verified absolute path with
+/// Inspect structured JSON from `setup --refresh --update-local-plugins --dry-run --json`
+/// and return true only when at least one unblocked plugin bundle is eligible (`would_update`).
+pub(crate) fn json_has_actionable_local_plugin_refresh(json_text: &str) -> bool {
+    let Ok(val) = crate::json::parse(json_text) else {
+        return false;
+    };
+    let Some(crate::json::Value::Array(items)) = val.get("items") else {
+        return false;
+    };
+    items.iter().any(|item| {
+        item.get("kind").and_then(|v| v.as_str()) == Some("plugin")
+            && item.get("action").and_then(|v| v.as_str()) == Some("would_update")
+            && item.get("blocked_reason").is_none()
+    })
+}
+
+/// Probe the newly installed binary with `--dry-run --json` to verify whether any
+/// unblocked `external_outdated` local plugin bundle can be refreshed before prompting.
+pub fn has_actionable_external_outdated(new_exe: &Path) -> bool {
+    let valid = fs::symlink_metadata(new_exe)
+        .map(|m| is_plain_regular_file(&m))
+        .unwrap_or(false);
+    if !valid {
+        return false;
+    }
+    let Ok(mut child) = Command::new(new_exe)
+        .args(["setup", "--refresh", "--update-local-plugins", "--dry-run", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let mut out_bytes = Vec::new();
+    let read_ok = if let Some(stdout) = child.stdout.take() {
+        stdout
+            .take(MAX_REFRESH_OUTPUT_BYTES as u64 + 1)
+            .read_to_end(&mut out_bytes)
+            .is_ok()
+    } else {
+        true
+    };
+    if !read_ok || out_bytes.len() > MAX_REFRESH_OUTPUT_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        return false;
+    }
+    match child.wait() {
+        Ok(status) if status.success() => {
+            json_has_actionable_local_plugin_refresh(&String::from_utf8_lossy(&out_bytes))
+        }
+        _ => false,
+    }
+}
+
+/// `setup --refresh --update-local-plugins` (bounded 64 KiB output).
+pub fn run_post_upgrade_local_plugin_refresh(new_exe: &Path) -> (bool, bool, String) {
+    let valid = fs::symlink_metadata(new_exe)
+        .map(|m| is_plain_regular_file(&m))
+        .unwrap_or(false);
+    if !valid {
+        return (
+            false,
+            false,
+            format!(
+                "newly installed binary not found as a plain file at '{}'; run `rustport setup --refresh --update-local-plugins` manually",
+                new_exe.display()
+            ),
+        );
+    }
+    match Command::new(new_exe)
+        .args(["setup", "--refresh", "--update-local-plugins"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(mut child) => {
+            let mut out_bytes = Vec::new();
+            let read_ok = if let Some(stdout) = child.stdout.take() {
+                stdout
+                    .take(MAX_REFRESH_OUTPUT_BYTES as u64 + 1)
+                    .read_to_end(&mut out_bytes)
+                    .is_ok()
+            } else {
+                true
+            };
+            if !read_ok || out_bytes.len() > MAX_REFRESH_OUTPUT_BYTES {
+                let _ = child.kill();
+                let _ = child.wait();
+                (
+                    true,
+                    false,
+                    "post-upgrade `rustport setup --refresh --update-local-plugins` output exceeded 64 KiB cap"
+                        .to_string(),
+                )
+            } else {
+                match child.wait() {
+                    Ok(status) => (
+                        true,
+                        status.success(),
+                        String::from_utf8_lossy(&out_bytes).into_owned(),
+                    ),
+                    Err(e) => (
+                        true,
+                        false,
+                        format!("failed waiting for `rustport setup --refresh --update-local-plugins`: {e}"),
+                    ),
+                }
+            }
+        }
+        Err(e) => (
+            false,
+            false,
+            format!("failed to invoke `rustport setup --refresh --update-local-plugins`: {e}"),
+        ),
+    }
+}
+
 
 /// Outcome of an interactive safe auto-upgrade (`cargo install` + automatic
 /// post-upgrade `rustport setup --refresh`).
 #[derive(Debug, Clone)]
 pub struct AutoUpgradeOutcome {
     pub upgraded_to: String,
+    pub installed_exe: PathBuf,
     pub refresh_ran: bool,
     pub refresh_succeeded: bool,
     pub refresh_output: String,
@@ -1014,6 +1188,7 @@ pub fn execute_safe_auto_upgrade(target_version: &str) -> Result<AutoUpgradeOutc
 
     Ok(AutoUpgradeOutcome {
         upgraded_to: ver_str,
+        installed_exe: current_exe,
         refresh_ran,
         refresh_succeeded,
         refresh_output,
@@ -1255,4 +1430,29 @@ mod tests {
         assert!(!is_cargo_managed_exe(&outside, &cargo_bin));
     }
 
+
+    #[test]
+    fn confirm_local_plugin_refresh_prompt_handles_yes_no_eof_and_sanitization() {
+        let mut out = Vec::new();
+        let mut r_yes = io::Cursor::new(&b"y\n"[..]);
+        assert!(run_confirm_local_plugin_refresh_io(&mut r_yes, &mut out).unwrap());
+        let mut r_no = io::Cursor::new(&b"\n"[..]);
+        assert!(!run_confirm_local_plugin_refresh_io(&mut r_no, &mut out).unwrap());
+        let mut r_eof = io::Cursor::new(&b""[..]);
+        assert!(!run_confirm_local_plugin_refresh_io(&mut r_eof, &mut out).unwrap());
+        let mut r_bad = io::Cursor::new(&b"maybe\x1b[31m\n"[..]);
+        let err = run_confirm_local_plugin_refresh_io(&mut r_bad, &mut out).unwrap_err();
+        assert!(err.to_string().contains("invalid yes/no response"));
+        assert!(!err.to_string().contains('\x1b'));
+    }
+
+#[test]
+    fn json_actionable_local_plugin_refresh_ignores_blocked_and_path_substrings() {
+        let blocked = r#"{"items":[{"kind":"plugin","path":"/tmp/external_outdated/plugin.json","action":"external_outdated","blocked_reason":"marketplace_managed"}]}"#;
+        assert!(!json_has_actionable_local_plugin_refresh(blocked));
+        let no_match = r#"{"items":[{"kind":"mcp","path":"/tmp/external_outdated/mcp.json","action":"would_update"}]}"#;
+        assert!(!json_has_actionable_local_plugin_refresh(no_match));
+        let actionable = r#"{"items":[{"kind":"plugin","path":"/home/u/.gemini/config/plugins/rustport/plugin.json","action":"would_update"}]}"#;
+        assert!(json_has_actionable_local_plugin_refresh(actionable));
+    }
 }

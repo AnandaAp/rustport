@@ -1,6 +1,6 @@
 # Porting Plan: source -> Slint
 
-- **Source (read-only):** `\\?\examples\ported-login-slint\source`
+- **Source (read-only):** `examples/ported-login-slint/source`
 - **Detected stack:** Static HTML/CSS/JS (Web)
 - **Target framework:** **Slint** (`slint`) -> Desktop + Embedded + Web WASM
 - **Targets:** desktop, embedded, web-wasm
@@ -16,10 +16,9 @@
 - Commercial licensing terms should be reviewed (GPL / Royalty-free)
 
 ## Converted HTML/JSX/SFC Modules
-- _(none -> convert/design UI manually for this framework)_
+- `src/converted/login.rs`
 
 ## Skipped With Reason
-- `login.html` (framework_no_html_target)
 - `styles/kiosk.css` (copy_assets_not_requested)
 
 ## Native GUI Layout & Widget Mapping Hints

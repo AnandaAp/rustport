@@ -4,6 +4,23 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] - 2026-12-27
+
+### Added
+- **Hybrid External Plugin Refresh (`src/setup.rs`, `src/update.rs`, `src/main.rs`, `src/completions.rs`)**: Added read-only SemVer inspection of external Antigravity plugin bundles (`external_outdated` + additive `outdated_external_count` in `setup --refresh --json`) and opt-in `--update-local-plugins` (paired with `--refresh`) plus an interactive TTY `[y/N]` post-upgrade prompt during `rustport update` (gated by a structured `--dry-run --json` probe and `--no-prompt`) to atomically refresh eligible unmanaged local plugin bundles while keeping `mcp_config.json` strictly read-only.
+- **Interactive Native GUI State & `onClick` Lowering (`src/gui_ir.rs`, `src/gui_emit.rs`)**: Added bounded `O(n)` top-level React `useState` / Vue `ref` literal extraction into typed `*State` fields (`bool`, `i64`, `f64`, `String`) and type-checked deterministic literal/toggle `onClick` lowering (`SetLiteral`, `ToggleBool`) for `egui` (`eframe 0.31`) and `iced` (`0.13`, deduplicated `PascalCase` `Message` + `Task::none()`), omitted redundant click TODOs on statically `disabled` buttons, and added single-line escaped `egui_extras` / `TextureHandle` hints for `<img>`.
+- **Slint `1.9` Native GUI Emitter & Pure-`std` `verify` Audit (`src/gui_emit.rs`, `src/templates.rs`, `src/porter/`, `src/verify.rs`)**: Added `NativeGuiTarget::Slint` emitting a single standard Slint layout (`build.rs` + `ui/app.slint` + `slint = "1.9"` / `slint-build = "1.9"` + `slint::include_modules!()` + optional `ui/converted/*.slint`), single-pass `escape_slint_string()` interpolation/BiDi escaping, `sanitize_slint_ident()` keyword & `-`/`_` equivalence dedupe, and pure-`std` `ui/**/*.slint` delimiter-stack & interpolation auditing in `rustport verify`.
+- **Monorepo Workspace Discovery, Multi-Crate Scaffolding & `rustport.toml` v2 (`src/scanner.rs`, `src/config.rs`, `src/porter/`, `src/templates.rs`, `src/mcp.rs`)**: Added bounded read-only workspace discovery for `package.json` `"workspaces"` and `pnpm-workspace.yaml` (`turbo.json`/`nx.json` orchestrator markers, `MAX_WORKSPACE_MEMBERS = 64`), backward-compatible `rustport.toml` v2 (`config_version = 2`, target-crate `edition = "2021" | "2024"`, `[workspace]`, `[workspace.members."<rel_path>"]`), explicit `--workspace` / `--no-workspace` CLI flags and MCP `port.workspace` bool (default single-crate + `stderr` hint), collision-safe case-insensitive & `-`/`_`-unique crate slugs, and sibling `{ path = "../<slug>" }` wiring.
+
+### Fixed
+- **MCP `scan`/`port` schema parity & Slint example refresh (`src/mcp.rs`, `examples/ported-login-slint/ported/`, `examples/ported-slint-app/ported/`)**: Moved `only` and `file` properties from `scan.inputSchema` to `port.inputSchema` with a 1-to-1 `tool_schemas_match_allowed_arguments` regression test, and regenerated both checked-in Slint examples to the `v0.3.3` Slint `1.9` layout (`build.rs`, `ui/app.slint`, `ui/converted/*.slint`) so all 22/22 checked-in examples pass `rustport verify --strict`.
+
+### Security
+- **Fail-closed local plugin refresh, Slint, config v2 & workspace hardening (`src/setup.rs`, `src/update.rs`, `src/gui_emit.rs`, `src/verify.rs`, `src/config.rs`, `src/scanner.rs`, `src/porter/mod.rs`)**: Enforced canonical path validation, Windows reparse-point checks across ancestors and bundle roots, `marketplace_managed` / `remote_sync_managed` / `git_checkout` / `symlink_or_reparse_point` / `identity_mismatch` / `malformed_manifest` / `write_locked` fail-closed gates, delimiter-stack nesting verification & framework-matched module extensions in `verify`, trailing-space/dot Windows reserved-name rejection in `config.rs`, exclude-aware workspace discovery & strict single-quoted YAML unquoting in `scanner.rs`, and Cargo `-`/`_`-normalized crate slug collision prevention.
+
+### Documentation
+- **Full `v0.3.3` documentation, schema & audit parity**: Updated `README.md`, `AGENTS.md`, `CONTEXT.md` (all 33 modules with live line counts), `llms.txt`, `SECURITY.md`, `skills/rustport/SKILL.md`, `commands/update.md`, `commands/update.toml`, `docs/JSON_SCHEMA.md`, `docs/ROADMAP.md`, `docs/TEST_EVIDENCE.md`, and `docs/SECURITY_AUDIT.md` (`343` passing tests, `0` clippy/rustdoc warnings).
+
 ## [0.3.2] - 2026-12-26
 
 ### Added

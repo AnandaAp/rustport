@@ -23,8 +23,17 @@ impl ResumeState {
     /// module was pre-existing, None if it was not done. Matches by exact
     /// source via `module_sources` when present; falls back to module name
     /// for state files written before that field existed.
-    pub(super) fn done_kind(&self, source_rel: &str, candidate_mod: &str) -> Option<bool> {
-        let module_rel = format!("src/converted/{candidate_mod}.rs");
+    pub(super) fn done_kind(
+        &self,
+        source_rel: &str,
+        candidate_mod: &str,
+        is_slint: bool,
+    ) -> Option<bool> {
+        let module_rel = if is_slint {
+            format!("ui/converted/{candidate_mod}.slint")
+        } else {
+            format!("src/converted/{candidate_mod}.rs")
+        };
         if let Some((module, _)) = self
             .module_sources
             .iter()
@@ -150,10 +159,11 @@ pub(super) fn parse_resume_state(text: &str, framework_id: &str) -> Result<Resum
             Some(_) => Err(state_err(&format!("{key} must be an array"))),
         }
     };
+    let is_slint = framework_id == "slint";
     let converted_modules = string_list("converted_modules")?;
     let preexisting_modules = string_list("preexisting_modules")?;
     for module in converted_modules.iter().chain(preexisting_modules.iter()) {
-        if !is_safe_module_path(module) {
+        if !is_safe_module_path(module, is_slint) {
             return Err(state_err(&format!("unsafe module path '{module}'")));
         }
     }
@@ -174,7 +184,7 @@ pub(super) fn parse_resume_state(text: &str, framework_id: &str) -> Result<Resum
             else {
                 return Err(state_err("module_sources entries need module and source strings"));
             };
-            if !is_safe_module_path(&module) || !is_safe_rel_path(&source) {
+            if !is_safe_module_path(&module, is_slint) || !is_safe_rel_path(&source) {
                 return Err(state_err("unsafe path in module_sources"));
             }
             module_sources.push((module, source));
@@ -228,18 +238,20 @@ pub(super) fn parse_resume_state(text: &str, framework_id: &str) -> Result<Resum
     })
 }
 
-/// Module paths in state must be exactly `src/converted/<ident>.rs`.
-fn is_safe_module_path(path: &str) -> bool {
-    let Some(rest) = path.strip_prefix("src/converted/") else {
-        return false;
-    };
-    let Some(stem) = rest.strip_suffix(".rs") else {
-        return false;
+/// Module paths in state must match the active framework:
+/// `ui/converted/<ident>.slint` for `slint`, or `src/converted/<ident>.rs` otherwise.
+fn is_safe_module_path(path: &str, is_slint: bool) -> bool {
+    let stem = if is_slint {
+        let Some(rest) = path.strip_prefix("ui/converted/") else { return false; };
+        let Some(stem) = rest.strip_suffix(".slint") else { return false; };
+        stem
+    } else {
+        let Some(rest) = path.strip_prefix("src/converted/") else { return false; };
+        let Some(stem) = rest.strip_suffix(".rs") else { return false; };
+        stem
     };
     !stem.is_empty()
-        && stem
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !crate::paths::is_windows_reserved(stem)
 }
 
@@ -272,14 +284,16 @@ pub(super) fn build_porting_state(
     report: &PortReport,
 ) -> String {
     // Only modules written (or planned in dry-run) by this run are claimed converted.
-    let modules: Vec<String> = converted_mods
-        .iter()
-        .map(|m| format!("src/converted/{m}.rs"))
-        .collect();
-    let preexisting: Vec<String> = preexisting_mods
-        .iter()
-        .map(|m| format!("src/converted/{m}.rs"))
-        .collect();
+    let is_slint = fw.id == "slint";
+    let fmt_mod = |m: &String| {
+        if is_slint {
+            format!("ui/converted/{m}.slint")
+        } else {
+            format!("src/converted/{m}.rs")
+        }
+    };
+    let modules: Vec<String> = converted_mods.iter().map(fmt_mod).collect();
+    let preexisting: Vec<String> = preexisting_mods.iter().map(fmt_mod).collect();
     let mut pending: Vec<String> = scan
         .code_files
         .iter()
@@ -513,8 +527,9 @@ fn parse_port_status(
     };
     let converted_modules = string_list("converted_modules")?;
     let preexisting_modules = string_list("preexisting_modules")?;
+    let is_slint = framework == "slint";
     for module in converted_modules.iter().chain(preexisting_modules.iter()) {
-        if !is_safe_module_path(module) {
+        if !is_safe_module_path(module, is_slint) {
             return Err(status_err(&format!("unsafe module path '{module}'")));
         }
     }
@@ -656,7 +671,7 @@ fn count_status_hook_todos(out_root: &Path, status: &PortStatus) -> (usize, bool
         .iter()
         .chain(status.preexisting_modules.iter())
     {
-        if !seen.insert(rel.as_str()) || !is_safe_module_path(rel) {
+        if !seen.insert(rel.as_str()) || !is_safe_module_path(rel, status.framework == "slint") {
             continue;
         }
         let remaining = MAX_TOTAL_BYTES.saturating_sub(total_bytes);
@@ -939,4 +954,15 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn parse_resume_state_rejects_cross_framework_module_paths() {
+        let egui_with_slint = r#"{"schema_version":1,"framework":"egui","converted_modules":["ui/converted/page.slint"],"preexisting_modules":[],"module_sources":[]}"#;
+        assert!(parse_resume_state(egui_with_slint, "egui").is_err());
+        let slint_with_rs = r#"{"schema_version":1,"framework":"slint","converted_modules":["src/converted/page.rs"],"preexisting_modules":[],"module_sources":[]}"#;
+        assert!(parse_resume_state(slint_with_rs, "slint").is_err());
+        let slint_ok = r#"{"schema_version":1,"framework":"slint","converted_modules":["ui/converted/page.slint"],"preexisting_modules":[],"module_sources":[]}"#;
+        assert!(parse_resume_state(slint_ok, "slint").is_ok());
+    }
+
 }

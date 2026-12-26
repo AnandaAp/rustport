@@ -493,13 +493,13 @@ fn real_world_monorepo_cross_os_portability_and_non_html_targets() {
         }
     }
 
-    // 2. Non-HTML target (slint): JSX files accounted in skipped_with_reason, never dropped
-    let fw_slint = frameworks::find("slint").expect("slint");
-    let out_slint = base.join("out-slint");
-    let report_slint = run_port(
+    // 2. Non-HTML target (axum): JSX files accounted in skipped_with_reason, never dropped
+    let fw_axum = frameworks::find("axum").expect("axum");
+    let out_axum = base.join("out-axum");
+    let report_axum = run_port(
         &PortOptions {
             source: root.clone(),
-            output: out_slint.clone(),
+            output: out_axum.clone(),
             copy_assets: false,
             files_only: false,
             resume: false,
@@ -507,12 +507,12 @@ fn real_world_monorepo_cross_os_portability_and_non_html_targets() {
             warnings: Vec::new(),
             limits: SafetyLimits::default(),
         },
-        fw_slint,
+        fw_axum,
     )
-    .expect("monorepo slint port");
+    .expect("monorepo axum port");
 
-    assert_eq!(report_slint.converted_jsx_count, 0);
-    let no_html_skips = report_slint
+    assert_eq!(report_axum.converted_jsx_count, 0);
+    let no_html_skips = report_axum
         .skipped_with_reason
         .iter()
         .filter(|(_, reason)| reason == "framework_no_html_target")
@@ -520,18 +520,18 @@ fn real_world_monorepo_cross_os_portability_and_non_html_targets() {
     assert_eq!(
         no_html_skips, 2,
         "expected 2 skipped JSX files with framework_no_html_target: {:?}",
-        report_slint.skipped_with_reason
+        report_axum.skipped_with_reason
     );
     assert!(
-        report_slint
+        report_axum
             .skipped_with_reason
             .iter()
             .any(|(f, r)| f.ends_with("debug.log") && r == "excluded_by_config"),
         "expected debug.log excluded_by_config: {:?}",
-        report_slint.skipped_with_reason
+        report_axum.skipped_with_reason
     );
-    assert!(out_slint.join("Cargo.toml").is_file());
-    assert!(out_slint.join("PORTING_STATE.json").is_file());
+    assert!(out_axum.join("Cargo.toml").is_file());
+    assert!(out_axum.join("PORTING_STATE.json").is_file());
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -2542,4 +2542,449 @@ fn v031_beta03_medium_scale_release_studio_e2e() {
             assert_eq!(sc.get("passed"), Some(&rustport::json::Value::Bool(true)));
         }
     }
+}
+
+
+#[test]
+fn v033_alpha02_slint_emitter_interpolation_resume_and_verify_e2e() {
+    let base = temp_dir("v033_alpha02_slint");
+    let src = base.join("src_app");
+    let out = base.join("out_slint");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(
+        src.join("package.json"),
+        r#"{"name":"slint-demo","dependencies":{"react":"^19.0.0"}}"#,
+    ).unwrap();
+    fs::write(
+        src.join("src/Panel.tsx"),
+        r#"
+export function Panel() {
+    const [count, setCount] = useState(1);
+    const [active, setActive] = useState(false);
+    return (
+        <div className="flex flex-col gap-2 p-4">
+            <p>Adversarial \{secret} and \\{nested_secret}</p>
+            <button onClick={() => setCount(7)}>Set Seven</button>
+            <button onClick={() => setActive(!active)}>Toggle</button>
+            <button disabled>Disabled</button>
+        </div>
+    );
+}
+"#,
+    ).unwrap();
+
+    let fw = frameworks::find("slint").expect("slint");
+    let rep = run_port(
+        &PortOptions {
+            source: src.clone(),
+            output: out.clone(),
+            copy_assets: false,
+            files_only: false,
+            resume: false,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        fw,
+    ).expect("slint port");
+    assert_eq!(rep.converted_jsx_count, 1);
+
+    let panel_slint = fs::read_to_string(out.join("ui/converted/panel.slint")).unwrap();
+    assert!(panel_slint.contains("in-out property <int> count: 1;"), "{panel_slint}");
+    assert!(panel_slint.contains("in-out property <bool> active: false;"), "{panel_slint}");
+    assert!(panel_slint.contains("clicked => { root.count = 7; }"), "{panel_slint}");
+    assert!(panel_slint.contains("clicked => { root.active = !root.active; }"), "{panel_slint}");
+    assert!(panel_slint.contains("enabled: false;"), "{panel_slint}");
+    assert!(!panel_slint.contains("\\{secret}"), "{panel_slint}");
+    assert!(!panel_slint.contains("\\{nested_secret}"), "{panel_slint}");
+
+    let app_slint = fs::read_to_string(out.join("ui/app.slint")).unwrap();
+    assert!(app_slint.contains("import { Panel } from \"./converted/panel.slint\";"), "{app_slint}");
+
+    let v_ok = rustport::verify::verify_port_output(&out, 50).unwrap();
+    assert!(v_ok.passed, "expected clean Slint verify pass: {:?}", v_ok);
+
+    // --resume preserves user-edited ui/app.slint unless --force is passed
+    let custom_app = "// custom user edit\nexport component AppWindow inherits Window { }\n";
+    fs::write(out.join("ui/app.slint"), custom_app).unwrap();
+    run_port(
+        &PortOptions {
+            source: src.clone(),
+            output: out.clone(),
+            copy_assets: false,
+            files_only: false,
+            resume: true,
+            exclude: vec![],
+            warnings: vec![],
+            limits: SafetyLimits::default(),
+        },
+        fw,
+    ).expect("slint resume");
+    assert_eq!(fs::read_to_string(out.join("ui/app.slint")).unwrap(), custom_app);
+
+    let force_limits = SafetyLimits { allow_overwrite: true, ..Default::default() };
+    run_port(
+        &PortOptions {
+            source: src.clone(),
+            output: out.clone(),
+            copy_assets: false,
+            files_only: false,
+            resume: true,
+            exclude: vec![],
+            warnings: vec![],
+            limits: force_limits,
+        },
+        fw,
+    ).expect("slint force");
+    assert!(
+        fs::read_to_string(out.join("ui/app.slint")).unwrap().contains("import { Panel }"),
+        "expected --force to regenerate ui/app.slint"
+    );
+
+    // Verify catches unescaped `\{` interpolation in ui/
+    fs::write(
+        out.join("ui/bad_interp.slint"),
+        "export component Bad inherits Rectangle { Text { text: \"\\{boom}\"; } }\n",
+    ).unwrap();
+    let v_interp = rustport::verify::verify_port_output(&out, 50).unwrap();
+    assert!(!v_interp.passed);
+    assert!(
+        v_interp.manifest_drift.iter().any(|d| d.contains("bad_interp.slint") && d.contains("interpolation")),
+        "expected interpolation drift: {:?}", v_interp.manifest_drift
+    );
+    fs::remove_file(out.join("ui/bad_interp.slint")).unwrap();
+
+    // Verify catches uppercase `.SLINT` extension
+    fs::write(
+        out.join("ui/BadCase.SLINT"),
+        "export component BadCase inherits Rectangle { }\n",
+    ).unwrap();
+    let v_case = rustport::verify::verify_port_output(&out, 50).unwrap();
+    assert!(!v_case.passed);
+    assert!(
+        v_case.manifest_drift.iter().any(|d| d.contains("BadCase.SLINT") && d.contains("non-lowercase")),
+        "expected case-sensitive extension drift: {:?}", v_case.manifest_drift
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn slint_negative_verify_and_resume_split_brain_coverage() {
+    let base = temp_dir("slint_neg");
+    let src = base.join("src_app");
+    let out = base.join("out_slint");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(src.join("package.json"), r#"{"name":"slint-neg","dependencies":{"react":"18.3.0"}}"#).unwrap();
+    fs::write(
+        src.join("src/First.tsx"),
+        "export function First() { const [n, setN] = useState(1); return <button onClick={() => setN(2)}>One</button>; }\n",
+    ).unwrap();
+
+    let fw = rustport::frameworks::find("slint").expect("slint framework");
+    let opts = PortOptions {
+        source: src.clone(),
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: vec![],
+        warnings: vec![],
+        limits: SafetyLimits::default(),
+    };
+    run_port(&opts, fw).expect("initial slint port");
+    assert!(rustport::verify::verify_port_output(&out, 50).unwrap().passed);
+
+    // 1. Resume with a new component while ui/app.slint is preserved emits split-brain warning.
+    fs::write(
+        src.join("src/Second.tsx"),
+        "export function Second() { return <div>Two</div>; }\n",
+    ).unwrap();
+    let resume_opts = PortOptions { resume: true, ..opts };
+    let r2 = run_port(&resume_opts, fw).expect("resume slint port");
+    assert!(
+        r2.warnings.iter().any(|w| w.contains("ui/app.slint")),
+        "expected split-brain warning for preserved ui/app.slint: {:?}", r2.warnings
+    );
+
+    // 2. Orphaned .slint in ui/converted/ is caught by verify.
+    fs::write(out.join("ui/converted/orphan.slint"), "export component Orphan inherits Rectangle { }\n").unwrap();
+    let v_orphan = rustport::verify::verify_port_output(&out, 50).unwrap();
+    assert!(!v_orphan.passed);
+    assert!(v_orphan.orphaned_modules.iter().any(|m| m == "ui/converted/orphan.slint"));
+    let _ = fs::remove_file(out.join("ui/converted/orphan.slint"));
+
+    // 3. Placeholder inside .slint is counted by verify.
+    let first_path = out.join("ui/converted/first.slint");
+    let orig_first = fs::read_to_string(&first_path).unwrap();
+    fs::write(&first_path, format!("{orig_first}// {{{{rustport: finish wiring}}}}\n")).unwrap();
+    let v_ph = rustport::verify::verify_port_output(&out, 50).unwrap();
+    assert!(v_ph.placeholder_total >= 1, "expected placeholder hit in .slint: {v_ph:?}");
+    fs::write(&first_path, &orig_first).unwrap();
+
+    // 4. Missing build.rs and missing ui/app.slint are caught by verify.
+    let orig_build = fs::read_to_string(out.join("build.rs")).unwrap();
+    fs::remove_file(out.join("build.rs")).unwrap();
+    let v_no_build = rustport::verify::verify_port_output(&out, 50).unwrap();
+    assert!(!v_no_build.passed);
+    assert!(v_no_build.manifest_drift.iter().any(|d| d.contains("build.rs")));
+    fs::write(out.join("build.rs"), orig_build).unwrap();
+
+    let orig_app = fs::read_to_string(out.join("ui/app.slint")).unwrap();
+    fs::remove_file(out.join("ui/app.slint")).unwrap();
+    let v_no_app = rustport::verify::verify_port_output(&out, 50).unwrap();
+    assert!(!v_no_app.passed);
+    assert!(v_no_app.manifest_drift.iter().any(|d| d.contains("ui/app.slint")));
+    fs::write(out.join("ui/app.slint"), orig_app).unwrap();
+
+    // 5. On Unix, symlinked ui/converted is caught by verify.
+    #[cfg(unix)]
+    {
+        let decoy = base.join("decoy_dir");
+        fs::create_dir_all(&decoy).unwrap();
+        let conv = out.join("ui/converted");
+        fs::remove_dir_all(&conv).unwrap();
+        std::os::unix::fs::symlink(&decoy, &conv).unwrap();
+        let v_sym = rustport::verify::verify_port_output(&out, 50).unwrap();
+        assert!(!v_sym.passed);
+        assert!(
+            v_sym.symlink_violations.iter().any(|s| s.contains("ui/converted")),
+            "expected symlink violation for ui/converted: {:?}", v_sym.symlink_violations
+        );
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn v033_alpha03_monorepo_config_v2_precedence_and_truncation_e2e() {
+    let base = temp_dir("v033_ws_e2e");
+    let src = base.join("mono");
+    let out = base.join("out");
+    fs::create_dir_all(&src).unwrap();
+
+    fs::write(
+        src.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'apps/*'\n  - 'packages/*'\n",
+    )
+    .unwrap();
+    fs::write(src.join("turbo.json"), r#"{"pipeline":{}}"#).unwrap();
+    fs::write(
+        src.join("rustport.toml"),
+        r#"
+config_version = 2
+edition = "2024"
+framework = "dioxus"
+
+[workspace]
+mode = "multi"
+shared_crate = "acme_core"
+
+[workspace.members."apps/web"]
+framework = "leptos"
+crate_name = "acme_web"
+
+[workspace.members."apps/desktop"]
+framework = "slint"
+"#,
+    )
+    .unwrap();
+
+    for (rel, pkg) in [
+        ("apps/web", r#"{"name":"@acme/web","dependencies":{"react":"19.0.0","@acme/shared":"workspace:*"}}"#),
+        ("apps/api", r#"{"name":"@acme/api","dependencies":{"express":"4.19.0","@acme/shared":"workspace:*"}}"#),
+        ("apps/desktop", r#"{"name":"@acme/desktop","dependencies":{"electron":"33.0.0","@acme/shared":"workspace:*"}}"#),
+        ("packages/shared", r#"{"name":"@acme/shared"}"#),
+    ] {
+        fs::create_dir_all(src.join(rel)).unwrap();
+        fs::write(src.join(rel).join("package.json"), pkg).unwrap();
+    }
+
+    let cfg = rustport::config::load_config(&src, false).unwrap();
+    assert_eq!(cfg.config_version, 2);
+    assert_eq!(cfg.effective_edition(), "2024");
+    assert!(cfg.warnings.iter().any(|w| w.contains("2024") && w.contains("1.85")));
+
+    let opts = PortOptions {
+        source: src.clone(),
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: cfg.exclude.clone(),
+        warnings: cfg.warnings.clone(),
+        limits: SafetyLimits::default(),
+    };
+    let fw = frameworks::find("dioxus").unwrap();
+    let report = rustport::porter::run_port_with_config(&opts, fw, &[], &cfg, None, false).unwrap();
+
+    assert_eq!(report.workspace_crates.len(), 4);
+    let root_cargo = fs::read_to_string(out.join("Cargo.toml")).unwrap();
+    assert!(root_cargo.contains("crates/acme_web"), "{root_cargo}");
+    assert!(root_cargo.contains("crates/acme_core"), "{root_cargo}");
+    assert!(root_cargo.contains("crates/api"), "{root_cargo}");
+    assert!(root_cargo.contains("crates/desktop"), "{root_cargo}");
+
+    // Member framework override: apps/web -> leptos, apps/desktop -> slint (with build.rs + ui/app.slint)
+    let web_cargo = fs::read_to_string(out.join("crates/acme_web/Cargo.toml")).unwrap();
+    assert!(web_cargo.contains("leptos = "), "{web_cargo}");
+    assert!(web_cargo.contains("edition = \"2024\""), "{web_cargo}");
+    assert!(web_cargo.contains("acme_core = { path = \"../acme_core\" }"), "{web_cargo}");
+
+    assert!(out.join("crates/desktop/build.rs").is_file());
+    assert!(out.join("crates/desktop/ui/app.slint").is_file());
+    assert!(out.join("crates/acme_core/src/lib.rs").is_file());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn workspace_reserved_keyword_member_and_cli_framework_precedence_and_hyphen_override() {
+    let dir = std::env::temp_dir().join(format!(
+        "rustport_ws_audit_fixes_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let src = dir.join("src_repo");
+    let out_cfg = dir.join("out_cfg");
+    let out_cli = dir.join("out_cli");
+
+    let long_a = format!("a_{}", "x".repeat(58));
+    let long_b = format!("b_{}", "x".repeat(58));
+    fs::create_dir_all(src.join("apps/web")).unwrap();
+    fs::create_dir_all(src.join("packages/gen")).unwrap();
+    fs::create_dir_all(src.join("packages/shared")).unwrap();
+    fs::create_dir_all(src.join(format!("packages/{long_a}"))).unwrap();
+    fs::create_dir_all(src.join(format!("packages/{long_b}"))).unwrap();
+    fs::write(
+        src.join("package.json"),
+        r#"{"name":"root","workspaces":["apps/*","packages/*"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("apps/web/package.json"),
+        r#"{"name":"@acme/web","dependencies":{"react":"18.3.0","@acme/gen":"workspace:*"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("packages/gen/package.json"),
+        r#"{"name":"@acme/gen"}"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("packages/shared/package.json"),
+        r#"{"name":"@acme/shared"}"#,
+    )
+    .unwrap();
+    // Two distinct members sharing the same 64-char package name to exercise
+    // both 64-char collision suffix capping and duplicate package_name warning.
+    let long_pkg = format!("0{}", "z".repeat(60));
+    fs::write(
+        src.join(format!("packages/{long_a}/package.json")),
+        format!(r#"{{"name":"{long_pkg}"}}"#),
+    )
+    .unwrap();
+    fs::write(
+        src.join(format!("packages/{long_b}/package.json")),
+        format!(r#"{{"name":"{long_pkg}"}}"#),
+    )
+    .unwrap();
+    fs::write(
+        src.join("rustport.toml"),
+        r#"
+config_version = 2
+framework = "dioxus"
+
+[workspace]
+mode = "multi"
+
+[workspace.members."apps/web"]
+framework = "yew"
+
+[workspace.members."packages/shared"]
+crate_name = "my-shared"
+"#,
+    )
+    .unwrap();
+
+    let cfg = rustport::config::load_config(&src, false).unwrap();
+
+    let make_opts = |out: PathBuf| PortOptions {
+        source: src.clone(),
+        output: out,
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        exclude: cfg.exclude.clone(),
+        warnings: cfg.warnings.clone(),
+        limits: SafetyLimits::default(),
+    };
+
+    // 1. Without explicit CLI --framework, member override ("yew") wins over root ("dioxus"),
+    //    reserved keyword member `gen` becomes `gen_pkg` consistently in dir & Cargo.toml,
+    //    explicit `crate_name = "my-shared"` preserves its hyphen, and colliding long slugs
+    //    stay <= 64 chars with a duplicate package name warning.
+    let fw_dioxus = rustport::frameworks::find("dioxus").unwrap();
+    let rep_cfg = rustport::porter::run_port_with_config(
+        &make_opts(out_cfg.clone()),
+        fw_dioxus,
+        &[],
+        &cfg,
+        None,
+        false,
+    )
+    .unwrap();
+
+    let root_toml = fs::read_to_string(out_cfg.join("Cargo.toml")).unwrap();
+    assert!(root_toml.contains("\"crates/gen_pkg\""), "{root_toml}");
+    assert!(out_cfg.join("crates/gen_pkg/Cargo.toml").exists());
+    assert!(root_toml.contains("\"crates/my-shared\""), "{root_toml}");
+    assert!(out_cfg.join("crates/my-shared/Cargo.toml").exists());
+
+    let web_toml = fs::read_to_string(out_cfg.join("crates/web/Cargo.toml")).unwrap();
+    assert!(
+        web_toml.contains("gen_pkg = { path = \"../gen_pkg\" }"),
+        "{web_toml}"
+    );
+    let web_entry = rep_cfg
+        .workspace_crates
+        .iter()
+        .find(|c| c.rel_path == "apps/web")
+        .unwrap();
+    assert_eq!(web_entry.framework.as_deref(), Some("yew"));
+    for wc in &rep_cfg.workspace_crates {
+        assert!(
+            wc.crate_name.len() <= 64,
+            "crate name '{}' exceeds 64 chars",
+            wc.crate_name
+        );
+    }
+    assert!(
+        rep_cfg
+            .warnings
+            .iter()
+            .any(|w| w.contains("duplicate workspace package name")),
+        "expected duplicate package name warning, got {:?}",
+        rep_cfg.warnings
+    );
+
+    // 2. With explicit CLI --framework leptos, CLI overrides member override ("yew").
+    let fw_leptos = rustport::frameworks::find("leptos").unwrap();
+    let rep_cli = rustport::porter::run_port_with_config(
+        &make_opts(out_cli.clone()),
+        fw_leptos,
+        &[],
+        &cfg,
+        Some(true),
+        true,
+    )
+    .unwrap();
+    let web_cli = rep_cli
+        .workspace_crates
+        .iter()
+        .find(|c| c.rel_path == "apps/web")
+        .unwrap();
+    assert_eq!(web_cli.framework.as_deref(), Some("leptos"));
+
+    let _ = fs::remove_dir_all(&dir);
 }

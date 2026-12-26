@@ -619,3 +619,52 @@ fn fixture_corpus_native_gui_egui_and_iced_have_balanced_syntax() {
         }
     }
 }
+
+
+#[test]
+fn fixture_corpus_native_gui_slint_layout_and_verify() {
+    let fw = frameworks::find("slint").expect("slint framework");
+    for fixture in FIXTURES {
+        let output = temp_output(&format!("native_gui_slint_{}", fixture.dir));
+        let report = run_port(
+            &PortOptions {
+                source: fixture_root(fixture.dir),
+                output: output.clone(),
+                copy_assets: false,
+                files_only: false,
+                resume: false,
+                exclude: Vec::new(),
+                warnings: Vec::new(),
+                limits: SafetyLimits::default(),
+            },
+            fw,
+        )
+        .unwrap_or_else(|e| panic!("slint port {} failed: {e}", fixture.dir));
+
+        assert!(output.join("build.rs").is_file(), "missing build.rs for {}", fixture.dir);
+        assert!(output.join("ui/app.slint").is_file(), "missing ui/app.slint for {}", fixture.dir);
+        let cargo = fs::read_to_string(output.join("Cargo.toml")).unwrap();
+        assert!(cargo.contains("slint = \"1.9\""), "{cargo}");
+        assert!(cargo.contains("slint-build = \"1.9\""), "{cargo}");
+        let main_rs = fs::read_to_string(output.join("src/main.rs")).unwrap();
+        assert!(main_rs.contains("slint::include_modules!();"), "{main_rs}");
+        assert!(!output.join("src/converted/mod.rs").exists(), "slint must not emit src/converted/mod.rs");
+
+        let slint_mods: Vec<&String> = report
+            .written_files
+            .iter()
+            .filter(|rel| rel.starts_with("ui/converted/") && rel.ends_with(".slint"))
+            .collect();
+        assert!(!slint_mods.is_empty(), "{}: expected ui/converted/*.slint modules", fixture.dir);
+
+        let verify = rustport::verify::verify_port_output(&output, 50)
+            .unwrap_or_else(|e| panic!("verify slint {} failed: {e}", fixture.dir));
+        assert!(
+            verify.passed,
+            "verify slint {} failed: drift={:?} missing={:?} orphan={:?} symlinks={:?}",
+            fixture.dir, verify.manifest_drift, verify.missing_modules,
+            verify.orphaned_modules, verify.symlink_violations
+        );
+        let _ = fs::remove_dir_all(&output);
+    }
+}

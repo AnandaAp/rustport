@@ -740,8 +740,6 @@ fn tools_list() -> Value {
                 vec![
                     ("source", "string", "Path to the source project directory"),
                     ("no_config", "boolean", "Ignore rustport.toml config (default false)"),
-                    ("only", "array", "Optional list of glob patterns to restrict UI conversion (e.g. ['src/pages/**/*.tsx'])"),
-                    ("file", "string", "Optional single relative file path to convert selectively"),
                 ],
                 &["source"],
             ),
@@ -804,8 +802,11 @@ fn tools_list() -> Value {
                     ("dry_run", "boolean", "Preview only, no writes (default true)"),
                     ("confirm", "boolean", "Must be true together with dry_run=false to write files"),
                     ("copy_assets", "boolean", "Copy CSS and static assets (default false)"),
+                    ("workspace", "boolean", "Scaffold a multi-crate Cargo workspace when monorepo members are detected (default false)"),
                     ("resume", "boolean", "Resume from existing PORTING_STATE.json (default false)"),
                     ("no_config", "boolean", "Ignore rustport.toml config (default false)"),
+                    ("only", "array", "Optional list of glob patterns to restrict UI conversion (e.g. ['src/pages/**/*.tsx'])"),
+                    ("file", "string", "Optional single relative file path to convert selectively"),
                 ],
                 &["source", "output"],
             ),
@@ -909,6 +910,32 @@ fn check_path_arg(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn allowed_args_for_tool(name: &str) -> Option<&'static [&'static str]> {
+    match name {
+        "scan" => Some(&["source", "no_config"]),
+        "frameworks" | "doctor" => Some(&[]),
+        "convert_html" | "convert_jsx" => Some(&["input", "framework", "component"]),
+        "convert_sfc" => Some(&["input", "framework", "component", "kind"]),
+        "port" => Some(&[
+            "source",
+            "output",
+            "framework",
+            "dry_run",
+            "confirm",
+            "copy_assets",
+            "workspace",
+            "resume",
+            "no_config",
+            "only",
+            "file",
+        ]),
+        "status" => Some(&["output", "limit"]),
+        "verify" => Some(&["output", "limit"]),
+        "update" => Some(&["latest_version", "release_json"]),
+        _ => None,
+    }
+}
+
 fn call_tool(params: &Value) -> Value {
     let name = match params.get("name").and_then(|n| n.as_str()) {
         Some(n) => n.to_string(),
@@ -920,19 +947,8 @@ fn call_tool(params: &Value) -> Value {
         .unwrap_or(Value::Object(vec![]));
     // Reject unknown arguments: a misspelled or injected flag-like
     // argument (force, dryrun, ...) must never be silently ignored.
-    let allowed: &[&str] = match name.as_str() {
-        "scan" => &["source", "no_config"],
-        "frameworks" | "doctor" => &[],
-        "convert_html" | "convert_jsx" => &["input", "framework", "component"],
-        "convert_sfc" => &["input", "framework", "component", "kind"],
-        "port" => &[
-            "source", "output", "framework", "dry_run", "confirm", "copy_assets",
-            "resume", "no_config", "only", "file",
-        ],
-        "status" => &["output", "limit"],
-        "verify" => &["output", "limit"],
-        "update" => &["latest_version", "release_json"],
-        other => return tool_error(format!("unknown tool '{}'", truncate_for_error(other))),
+    let Some(allowed) = allowed_args_for_tool(name.as_str()) else {
+        return tool_error(format!("unknown tool '{}'", truncate_for_error(&name)));
     };
     if let Value::Object(pairs) = &args {
         for (key, _) in pairs {
@@ -1049,6 +1065,7 @@ fn call_tool(params: &Value) -> Value {
                     .map_err(|e| e.message)?;
                 let cfg = config::load_config(&canon, opt_bool(&args, "no_config", false)?)
                     .map_err(|e| e.message)?;
+                let cli_framework_explicit = opt_str(&args, "framework")?.is_some();
                 let framework_id = match opt_str(&args, "framework")? {
                     Some(id) => id.to_string(),
                     None => cfg.framework.clone().ok_or(
@@ -1110,7 +1127,12 @@ fn call_tool(params: &Value) -> Value {
                 if let Some(f) = opt_str(&args, "file")? {
                     only.push(f.to_string());
                 }
-                let report = porter::run_port_with_only(&opts, fw, &only).map_err(|e| e.message)?;
+                let workspace_arg = match args.get("workspace") {
+                    None | Some(Value::Null) => None,
+                    _ => Some(opt_bool(&args, "workspace", false)?),
+                };
+                let report = porter::run_port_with_config(&opts, fw, &only, &cfg, workspace_arg, cli_framework_explicit)
+                    .map_err(|e| e.message)?;
                 Ok((report.to_json(), false))
             }
             other => Err(format!("unknown tool '{other}'")),
@@ -1567,4 +1589,36 @@ mod tests {
         assert_eq!(arr_sc.get("output_truncated"), Some(&Value::Bool(true)));
     }
 
+    #[test]
+    fn tool_schemas_match_allowed_arguments() {
+        let tools = match tools_list() {
+            Value::Array(items) => items,
+            other => panic!("expected tools array, got {other:?}"),
+        };
+        assert!(!tools.is_empty());
+        for t in tools {
+            let name = t
+                .get("name")
+                .and_then(Value::as_str)
+                .expect("tool name");
+            let allowed = allowed_args_for_tool(name)
+                .unwrap_or_else(|| panic!("tool '{name}' missing from allowed_args_for_tool"));
+            let props = t
+                .get("inputSchema")
+                .and_then(|s| s.get("properties"))
+                .and_then(|p| match p {
+                    Value::Object(entries) => Some(entries),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("tool '{name}' missing inputSchema.properties"));
+            let mut schema_keys: Vec<&str> = props.iter().map(|(k, _)| k.as_str()).collect();
+            let mut allowed_keys: Vec<&str> = allowed.to_vec();
+            schema_keys.sort_unstable();
+            allowed_keys.sort_unstable();
+            assert_eq!(
+                schema_keys, allowed_keys,
+                "inputSchema.properties drifted from call_tool allowed args for tool '{name}'"
+            );
+        }
+    }
 }
