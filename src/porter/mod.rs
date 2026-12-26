@@ -1271,7 +1271,9 @@ fn write_guarded(
             report.skipped_files.push(rel_str);
             return Ok(false);
         }
-        report.written_files.push(rel_str);
+        if !report.written_files.iter().any(|w| w == &rel_str) {
+            report.written_files.push(rel_str);
+        }
         return Ok(true);
     }
 
@@ -1294,7 +1296,9 @@ fn write_guarded(
         SafetyError::runtime(format!("cannot write file ({}): {e}", safe_target.display()))
     })?;
     staged.commit()?;
-    report.written_files.push(rel_str);
+    if !report.written_files.iter().any(|w| w == &rel_str) {
+        report.written_files.push(rel_str);
+    }
     Ok(true)
 }
 

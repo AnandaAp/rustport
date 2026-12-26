@@ -242,6 +242,7 @@ fn emit_egui_node_inner(
             };
             let _ = writeln!(out, "{i2}{open_line}");
             if let Some(g) = gap {
+                let g = finite_f32(*g);
                 let _ = writeln!(out, "{i3}ui.spacing_mut().item_spacing = egui::vec2({g:.1}, {g:.1});");
             }
             for child in children {
@@ -284,10 +285,10 @@ fn emit_egui_node_inner(
             };
             let _ = writeln!(out, "{i2}let grid_cols_{gid}: usize = {cols_expr};");
             let _ = writeln!(out, "{i2}let mut grid_cell_{gid}: usize = 0;");
-            let spacing = gap.unwrap_or(8.0);
+            let spacing = finite_f32(gap.unwrap_or(8.0));
             let _ = writeln!(
                 out,
-                "{i2}egui::Grid::new(\"rustport_grid_{gid}\").num_columns(grid_cols_{gid}).spacing(egui::vec2({spacing:.1}, {spacing:.1})).show(ui, |ui| {{"
+                "{i2}egui::Grid::new(\"rustport_grid_{gid}\").num_columns(grid_cols_{gid}.max(1)).spacing(egui::vec2({spacing:.1}, {spacing:.1})).show(ui, |ui| {{"
             );
             for child in children {
                 let child_meta = node_meta(child);
@@ -343,13 +344,14 @@ fn emit_egui_node_inner(
             action_id,
             state_slot_id,
         } => {
-            let escaped_label = safety::escape_rust_str(label);
+            let escaped_label = safety::escape_rust_string_literal(label);
             match kind {
                 LeafKind::Heading => {
                     let fg = resolve_egui_fg(meta);
                     if meta.style.font_size.is_some() || fg.is_some() {
                         let mut rich = format!("egui::RichText::new(\"{escaped_label}\").heading()");
                         if let Some(sz) = meta.style.font_size {
+                            let sz = finite_f32(sz);
                             let _ = write!(rich, ".size({sz:.1})");
                         }
                         if let Some(color) = fg {
@@ -363,6 +365,7 @@ fn emit_egui_node_inner(
                 LeafKind::Text => {
                     let mut rich = format!("egui::RichText::new(\"{escaped_label}\")");
                     if let Some(sz) = meta.style.font_size {
+                        let sz = finite_f32(sz);
                         let _ = write!(rich, ".size({sz:.1})");
                     }
                     if let Some(fg) = resolve_egui_fg(meta) {
@@ -402,7 +405,7 @@ fn emit_egui_node_inner(
                     let enabled = !meta.is_disabled;
                     if let Some(slot) = state_slot_id {
                         let edit = if let Some(ph) = placeholder {
-                            let esc_ph = safety::escape_rust_str(ph);
+                            let esc_ph = safety::escape_rust_string_literal(ph);
                             format!(
                                 "egui::TextEdit::singleline(&mut self.{slot}).hint_text(\"{esc_ph}\")"
                             )
@@ -478,7 +481,7 @@ fn emit_egui_frame_open(out: &mut String, meta: &NodeMeta, ind: &str) {
         let _ = write!(chain, ".corner_radius({}u8)", clamp_u8(r));
     }
     if let Some(bc) = meta.style.border_color {
-        let bw = meta.style.border_width.unwrap_or(1.0);
+        let bw = finite_f32(meta.style.border_width.unwrap_or(1.0));
         let _ = write!(chain, ".stroke(egui::Stroke::new({bw:.1}, {}))", egui_color_expr(bc));
     }
     let _ = writeln!(out, "{ind}{chain}.show(ui, |ui| {{");
@@ -521,11 +524,15 @@ fn resolve_egui_fg(meta: &NodeMeta) -> Option<String> {
 }
 
 fn clamp_i8(v: f32) -> i8 {
-    v.round().clamp(0.0, 127.0) as i8
+    finite_f32(v).round().clamp(0.0, 127.0) as i8
+}
+
+fn finite_f32(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
 }
 
 fn clamp_u8(v: f32) -> u8 {
-    v.round().clamp(0.0, 255.0) as u8
+    finite_f32(v).round().clamp(0.0, 255.0) as u8
 }
 
 // ============================================================================
@@ -568,10 +575,22 @@ impl IcedVariants {
     }
 }
 
+fn iced_struct_ident(raw: &str) -> String {
+    let base = pascal_ident(raw);
+    if matches!(
+        base.as_str(),
+        "Message" | "Background" | "Border" | "Color" | "Element" | "Padding" | "Task"
+    ) {
+        format!("Component{base}")
+    } else {
+        base
+    }
+}
+
 fn emit_iced(doc: &GuiDocument) -> String {
     let mut out = String::new();
     emit_header_comments(&mut out, doc, "iced 0.13");
-    let struct_name = pascal_ident(&doc.component_name);
+    let struct_name = iced_struct_ident(&doc.component_name);
     let variants = IcedVariants::build(doc);
 
     out.push_str(
@@ -689,9 +708,17 @@ fn build_iced_grid_expr(
     variants: &IcedVariants,
     depth: usize,
 ) -> String {
+    let spacing = finite_f32(spacing);
     let cols_usize = (cols as usize).max(1);
+    let visible: Vec<&LayoutNode> = children
+        .iter()
+        .filter(|c| {
+            let m = node_meta(c);
+            !(m.hidden && m.responsive_rules.is_empty())
+        })
+        .collect();
     let mut rows = Vec::new();
-    for chunk in children.chunks(cols_usize) {
+    for chunk in visible.chunks(cols_usize) {
         let items: Vec<String> = chunk
             .iter()
             .map(|c| emit_iced_node(c, doc, variants, depth + 1))
@@ -727,6 +754,7 @@ fn emit_iced_node_inner(
                 .collect();
             let mut body = format!("{macro_name}![{}]", child_exprs.join(", "));
             if let Some(g) = gap {
+                let g = finite_f32(*g);
                 let _ = write!(body, ".spacing({g:.1})");
             }
             wrap_iced_container(body, meta)
@@ -791,15 +819,16 @@ fn emit_iced_node_inner(
             action_id,
             state_slot_id,
         } => {
-            let esc = safety::escape_rust_str(label);
+            let esc = safety::escape_rust_string_literal(label);
             match kind {
                 LeafKind::Heading => {
-                    let sz = meta.style.font_size.unwrap_or(24.0);
+                    let sz = finite_f32(meta.style.font_size.unwrap_or(24.0));
                     format!("text(\"{esc}\").size({sz:.1}).into()")
                 }
                 LeafKind::Text => {
                     let mut expr = format!("text(\"{esc}\")");
                     if let Some(sz) = meta.style.font_size {
+                        let sz = finite_f32(sz);
                         let _ = write!(expr, ".size({sz:.1})");
                     }
                     if let Some(fg) = meta.style.text_color {
@@ -881,7 +910,7 @@ fn emit_iced_node_inner(
                     format!("{expr}.into()")
                 }
                 LeafKind::Input => {
-                    let ph = safety::escape_rust_str(placeholder.as_deref().unwrap_or(""));
+                    let ph = safety::escape_rust_string_literal(placeholder.as_deref().unwrap_or(""));
                     if let Some(slot) = state_slot_id {
                         if meta.is_disabled {
                             format!("text_input(\"{ph}\", &self.{slot}).into()")
@@ -935,7 +964,7 @@ fn wrap_iced_container(body: String, meta: &NodeMeta) -> String {
         let _ = write!(
             expr,
             ".padding(Padding {{ top: {:.1}, right: {:.1}, bottom: {:.1}, left: {:.1} }})",
-            p.top, p.right, p.bottom, p.left
+            finite_f32(p.top), finite_f32(p.right), finite_f32(p.bottom), finite_f32(p.left)
         );
     }
     let dark_bg = meta.dark.as_ref().and_then(|d| d.bg);
@@ -962,12 +991,12 @@ fn wrap_iced_container(body: String, meta: &NodeMeta) -> String {
             .border_color
             .map(iced_color_expr)
             .unwrap_or_else(|| "Color::TRANSPARENT".to_string());
-        let border_w = if meta.style.border_color.is_some() {
+        let border_w = finite_f32(if meta.style.border_color.is_some() {
             meta.style.border_width.unwrap_or(1.0)
         } else {
             meta.style.border_width.unwrap_or(0.0)
-        };
-        let radius = meta.style.border_radius.unwrap_or(0.0);
+        });
+        let radius = finite_f32(meta.style.border_radius.unwrap_or(0.0));
         let _ = write!(
             expr,
             ".style(|theme: &iced::Theme| {{ let is_dark = theme.extended_palette().is_dark; let _ = is_dark; container::Style {{ background: {bg_part}, border: Border {{ color: {border_color}, width: {border_w:.1}, radius: {radius:.1}.into() }}, ..Default::default() }} }})"
@@ -1104,4 +1133,36 @@ mod tests {
         let iced_md = iced_code.find("size.width >= 768.0").expect("iced md bp");
         assert!(iced_lg < iced_md, "iced lg must check before md:\n{iced_code}");
     }
+
+    #[test]
+    fn iced_struct_name_avoids_message_and_import_collisions_and_strips_bidi() {
+        let tokens = crate::tailwind::CustomTokenMap::default();
+        let html = "<div><p>Safe\u{202E}Text\u{200B}</p></div>";
+        for colliding in ["Message", "Task", "Element", "Color", "Border", "Padding", "Background"] {
+            let doc = crate::gui_ir::lower_html(html, "msg.html", colliding, &tokens);
+            let iced_code = emit_gui_module(&doc, NativeGuiTarget::Iced);
+            let expected = format!("pub struct Component{colliding} {{");
+            assert!(iced_code.contains(&expected), "expected {expected} in:\n{iced_code}");
+            assert!(!iced_code.contains('\u{202E}'), "BiDi char leaked in iced output");
+            assert!(!iced_code.contains('\u{200B}'), "zero-width char leaked in iced output");
+
+            let egui_code = emit_gui_module(&doc, NativeGuiTarget::Egui);
+            assert!(!egui_code.contains('\u{202E}'), "BiDi char leaked in egui output");
+            assert!(!egui_code.contains('\u{200B}'), "zero-width char leaked in egui output");
+        }
+    }
+
+    #[test]
+    fn iced_grid_skips_statically_hidden_children_and_egui_clamps_num_columns() {
+        let tokens = crate::tailwind::CustomTokenMap::default();
+        let html = r#"<div class="grid grid-cols-2 gap-4"><span class="hidden">Secret</span><p>VisibleA</p><p>VisibleB</p></div>"#;
+        let doc = crate::gui_ir::lower_html(html, "grid.html", "GridView", &tokens);
+        let egui_code = emit_gui_module(&doc, NativeGuiTarget::Egui);
+        assert!(egui_code.contains(".num_columns(grid_cols_1.max(1))"), "{egui_code}");
+
+        let iced_code = emit_gui_module(&doc, NativeGuiTarget::Iced);
+        assert!(!iced_code.contains("container(text(\"\"))"), "hidden grid child must be skipped:\n{iced_code}");
+        assert!(iced_code.contains("VisibleA") && iced_code.contains("VisibleB"), "{iced_code}");
+    }
+
 }

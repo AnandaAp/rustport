@@ -607,13 +607,21 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
                                     ));
                                 }
                             }
-                            // Additive v0.3.1 manifest fields: lowering_losses & generated_artifacts.
-                            if let Some(json::Value::Array(losses)) = mval.get("lowering_losses") {
+                            // Additive v0.3.1 manifest fields: lowering_loss_totals, lowering_losses & generated_artifacts.
+                            if let Some(json::Value::Object(totals)) = mval.get("lowering_loss_totals") {
+                                for (_, v) in totals {
+                                    if let json::Value::Number(n) = v {
+                                        if n.is_finite() && *n >= 0.0 {
+                                            lowering_loss_count = lowering_loss_count.saturating_add(*n as usize);
+                                        }
+                                    }
+                                }
+                            } else if let Some(json::Value::Array(losses)) = mval.get("lowering_losses") {
                                 for entry in losses {
                                     let occ = entry
                                         .get("occurrences")
                                         .and_then(|v| match v {
-                                            json::Value::Number(n) if *n >= 0.0 => Some(*n as usize),
+                                            json::Value::Number(n) if n.is_finite() && *n >= 0.0 => Some(*n as usize),
                                             _ => None,
                                         })
                                         .unwrap_or(1);
@@ -1407,4 +1415,27 @@ mod tests {
         assert!(!has_balanced_rust_delimiters(r##"fn f() {} let s = r#"unclosed"##));
         assert!(!has_balanced_rust_delimiters("fn f() { /* /* */ }"));
     }
+
+    #[test]
+    fn verify_prefers_lowering_loss_totals_over_capped_array() {
+        let dir = env::temp_dir().join(format!("rustport_verify_totals_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src/converted")).unwrap();
+        fs::write(dir.join("src/converted/app.rs"), "pub fn app() {}\n").unwrap();
+        fs::write(
+            dir.join("PORTING_STATE.json"),
+            r#"{"schema_version":1,"framework":"egui","converted_modules":["src/converted/app.rs"],"preexisting_modules":[],"module_sources":[{"module":"src/converted/app.rs","source":"src/App.tsx"}],"assets":[]}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("PORTING_MANIFEST.json"),
+            r#"{"schema_version":1,"framework":{"id":"egui"},"jsx_files":["src/App.tsx"],"lowering_loss_totals":{"css_effect":120,"inline_style":5,"cosmetic_breakpoint":2,"unmapped_token":13},"lowering_losses":[{"category":"css_effect","token":"blur-md","occurrences":1}]}"#,
+        )
+        .unwrap();
+        let report = verify_port_output(&dir, 50).expect("verify ok");
+        assert!(report.passed, "report failed: {report:?}");
+        assert_eq!(report.lowering_loss_count, 140);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }

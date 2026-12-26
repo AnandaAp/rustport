@@ -4,6 +4,17 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1-rc.2] - 2026-12-26
+
+### Fixed
+- **Tailwind v4 `@source` UTF-8 escape safety (`src/templates.rs`)**: Fixed byte-step escape skipping inside `@import`/`@charset` quoted strings (`ensure_tailwind_v4_source_directive`) to advance by full UTF-8 character width (`ch.len_utf8()`), preventing char-boundary panics on escaped multi-byte characters.
+- **`iced 0.13` struct name collision guard & native GUI hardening (`src/gui_emit.rs`)**: Added `iced_struct_ident` to prefix colliding component names (`Message`, `Task`, `Element`, `Color`, `Border`, `Padding`, `Background`) with `Component`, switched leaf string literals in both `egui` and `iced` emitters to `safety::escape_rust_string_literal` (stripping BiDi/zero-width control chars), filtered statically hidden children in `iced` grids to match `egui`, clamped `egui::Grid::num_columns` with `.max(1)`, and guarded all emitted floats via `finite_f32`.
+- **Deduplicated `written_files` on Tailwind v4 `@source` injection (`src/porter/mod.rs`)**: Prevented `write_guarded` from recording duplicate paths in `report.written_files` when a newly copied Tailwind v4 stylesheet is updated in-place with `@source`.
+- **Exact `lowering_loss_count` in `verify` (`src/verify.rs`)**: Preferred full per-category sums from `lowering_loss_totals` (with `is_finite()` + `saturating_add`) over the 100-entry capped `lowering_losses` array, preventing silent undercounting on large projects.
+
+### Testing
+- Expanded `cargo test --locked` to **280 passing tests** (**220** library unit tests, **1** binary unit test, and **59** integration & E2E tests) with regression coverage for multi-byte CSS `@import` escapes, `iced` struct collision & BiDi stripping, grid parity, and `lowering_loss_totals` verification.
+
 ## [0.3.1-rc.1] - 2026-12-26
 
 ### Added

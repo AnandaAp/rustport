@@ -284,7 +284,10 @@ pub fn ensure_tailwind_v4_source_directive(css: &str) -> String {
                 let b = bytes[pos];
                 if let Some(q) = in_quote {
                     if b == b'\\' {
-                        pos = (pos + 2).min(len);
+                        pos += 1;
+                        if let Some(ch) = css[pos..].chars().next() {
+                            pos += ch.len_utf8();
+                        }
                         continue;
                     }
                     if b == q {
@@ -927,6 +930,16 @@ mod tests {
     #[should_panic(expected = "unknown framework id")]
     fn unknown_framework_id_panics() {
         let _ = cargo_toml("nope", "demo_app");
+    }
+
+    #[test]
+    fn tailwind_v4_source_directive_handles_multibyte_escape_in_import() {
+        let css = "@import \"a\\\u{00e9}\";\nbody { color: red; }\n";
+        let out = ensure_tailwind_v4_source_directive(css);
+        assert!(out.contains("@source \"./src/**/*.rs\";"), "{out}");
+        let unclosed = "@import \"a\\\u{00e9}";
+        let out2 = ensure_tailwind_v4_source_directive(unclosed);
+        assert!(out2.contains("@source \"./src/**/*.rs\";"), "{out2}");
     }
 
     #[test]
