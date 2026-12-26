@@ -299,7 +299,7 @@ pub fn normalize_member_key(raw: &str) -> Result<String, String> {
     }
     let mut segs = Vec::new();
     for seg in trimmed.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.ends_with(' ') || seg.ends_with('.') {
             return Err(format!(
                 "workspace member path contains invalid segment '{seg}': '{raw}'"
             ));
@@ -315,7 +315,12 @@ pub fn normalize_member_key(raw: &str) -> Result<String, String> {
 }
 
 fn is_windows_reserved_name(seg: &str) -> bool {
-    let stem = seg.split('.').next().unwrap_or(seg).to_ascii_uppercase();
+    let stem = seg
+        .split('.')
+        .next()
+        .unwrap_or(seg)
+        .trim_end_matches([' ', '.'])
+        .to_ascii_uppercase();
     matches!(
         stem.as_str(),
         "CON"
@@ -444,7 +449,10 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
                 }
             }
             None => {
-                if line.starts_with("exclude")
+                if line
+                    .split_once('=')
+                    .map(|(k, _)| k.trim() == "exclude")
+                    .unwrap_or(false)
                     && has_unquoted_char(&line, '[')
                     && !has_unquoted_char(&line, ']')
                 {
@@ -1174,5 +1182,20 @@ exclude = [
         let cfg = parse_config(multiline).unwrap();
         assert_eq!(cfg.exclude.len(), 2);
         assert_eq!(cfg.exclude[0], "dir_with_]bracket/**");
+    }
+
+#[test]
+    fn rejects_trailing_space_windows_reserved_and_ignores_exclude_prefix_unknown() {
+        for bad in [
+            "[workspace.members.\"apps/CON \"]\nframework = \"dioxus\"",
+            "[workspace.members.\"apps/nul .\"]\nframework = \"dioxus\"",
+        ] {
+            assert!(parse_config(bad).is_err(), "expected error for: {bad}");
+        }
+        let cfg = parse_config("exclude_foo = [\"a\"]\n").unwrap();
+        assert!(cfg.exclude.is_empty());
+        assert!(cfg.warnings.iter().any(|w| w.contains("exclude_foo")));
+        let cfg2 = parse_config("exclude_foo = [\n").unwrap();
+        assert!(cfg2.warnings.iter().any(|w| w.contains("exclude_foo")));
     }
 }

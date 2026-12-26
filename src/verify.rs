@@ -210,18 +210,16 @@ impl VerifyReport {
 }
 
 fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return true;
-        }
+        meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
     }
-    false
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 /// Walk every relative path segment from `base` downward and reject any
@@ -344,18 +342,18 @@ fn is_safe_rel_path(p: &str) -> bool {
             .any(|seg| seg.is_empty() || seg == "." || seg == ".." || is_windows_reserved_segment(seg))
 }
 
-fn is_safe_module_path(p: &str) -> bool {
+fn is_safe_module_path(p: &str, is_slint: bool) -> bool {
     if p.len() > 256 || !is_safe_rel_path(p) || p.matches('/').count() != 2 {
         return false;
     }
-    let stem = if let Some(rest) = p.strip_prefix("src/converted/") {
-        let Some(stem) = rest.strip_suffix(".rs") else { return false; };
-        stem
-    } else if let Some(rest) = p.strip_prefix("ui/converted/") {
+    let stem = if is_slint {
+        let Some(rest) = p.strip_prefix("ui/converted/") else { return false; };
         let Some(stem) = rest.strip_suffix(".slint") else { return false; };
         stem
     } else {
-        return false;
+        let Some(rest) = p.strip_prefix("src/converted/") else { return false; };
+        let Some(stem) = rest.strip_suffix(".rs") else { return false; };
+        stem
     };
     !stem.is_empty()
         && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -449,8 +447,9 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
     let preexisting_modules =
         extract_string_list(state_obj, "preexisting_modules", "PORTING_STATE.json")?;
     let mut expected_modules: BTreeSet<String> = BTreeSet::new();
+    let is_slint = framework == "slint";
     for m in converted_modules.into_iter().chain(preexisting_modules) {
-        if !is_safe_module_path(&m) {
+        if !is_safe_module_path(&m, is_slint) {
             return Err(SafetyError::new(format!(
                 "safety block: unsafe module path '{}' in PORTING_STATE.json",
                 sanitize_terminal_echo(&m)
@@ -477,7 +476,7 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
                         "safety block: invalid PORTING_STATE.json (module_sources entries need module and source)",
                     ));
                 };
-                if !is_safe_module_path(module) || !is_safe_rel_path(source) {
+                if !is_safe_module_path(module, is_slint) || !is_safe_rel_path(source) {
                     return Err(SafetyError::new(
                         "safety block: unsafe path in PORTING_STATE.json module_sources",
                     ));
@@ -1233,9 +1232,7 @@ fn collect_slint_files(
 fn audit_slint_source(src: &str) -> Result<(), &'static str> {
     let bytes = src.as_bytes();
     let mut i = 0usize;
-    let mut brace_depth: i32 = 0;
-    let mut paren_depth: i32 = 0;
-    let mut bracket_depth: i32 = 0;
+    let mut stack: Vec<u8> = Vec::new();
     let mut block_comment_depth: usize = 0;
     while i < bytes.len() {
         if block_comment_depth > 0 {
@@ -1287,24 +1284,19 @@ fn audit_slint_source(src: &str) -> Result<(), &'static str> {
             continue;
         }
         match bytes[i] {
-            b'{' => brace_depth += 1,
+            b'{' | b'(' | b'[' => stack.push(bytes[i]),
             b'}' => {
-                brace_depth -= 1;
-                if brace_depth < 0 {
+                if stack.pop() != Some(b'{') {
                     return Err("unbalanced closing `}` in Slint file");
                 }
             }
-            b'(' => paren_depth += 1,
             b')' => {
-                paren_depth -= 1;
-                if paren_depth < 0 {
+                if stack.pop() != Some(b'(') {
                     return Err("unbalanced closing `)` in Slint file");
                 }
             }
-            b'[' => bracket_depth += 1,
             b']' => {
-                bracket_depth -= 1;
-                if bracket_depth < 0 {
+                if stack.pop() != Some(b'[') {
                     return Err("unbalanced closing `]` in Slint file");
                 }
             }
@@ -1315,14 +1307,12 @@ fn audit_slint_source(src: &str) -> Result<(), &'static str> {
     if block_comment_depth > 0 {
         return Err("unterminated block comment in Slint file");
     }
-    if brace_depth != 0 {
-        return Err("unbalanced `{}` braces in Slint file");
-    }
-    if paren_depth != 0 {
-        return Err("unbalanced `()` parentheses in Slint file");
-    }
-    if bracket_depth != 0 {
-        return Err("unbalanced `[]` brackets in Slint file");
+    if let Some(&open) = stack.last() {
+        return Err(match open {
+            b'{' => "unbalanced `{}` braces in Slint file",
+            b'(' => "unbalanced `()` parentheses in Slint file",
+            _ => "unbalanced `[]` brackets in Slint file",
+        });
     }
     Ok(())
 }
@@ -1829,10 +1819,10 @@ mod tests {
 
     #[test]
     fn goldfish_audit_verify_module_path_and_slint_delimiters() {
-        assert!(!is_safe_module_path("ui/converted/.slint"));
-        assert!(!is_safe_module_path("src/converted/.rs"));
-        assert!(is_safe_module_path("ui/converted/card.slint"));
-        assert!(is_safe_module_path("src/converted/card.rs"));
+        assert!(!is_safe_module_path("ui/converted/.slint", true));
+        assert!(!is_safe_module_path("src/converted/.rs", false));
+        assert!(is_safe_module_path("ui/converted/card.slint", true));
+        assert!(is_safe_module_path("src/converted/card.rs", false));
 
         assert!(audit_slint_source("export component A { callback hi(); }").is_ok());
         assert!(audit_slint_source("export component A { callback hi(; }").is_err());
@@ -1841,4 +1831,14 @@ mod tests {
         assert!(audit_slint_source("export component A { Text { text: \"\\\\{ok}\"; } }").is_ok());
     }
 
+
+#[test]
+    fn slint_audit_rejects_misnested_delimiters_and_mismatched_module_ext() {
+        assert!(audit_slint_source("export component A { ( ] ) }").is_err());
+        assert!(audit_slint_source(r#"export component A { Text { text: "ok"; } }"#).is_ok());
+        assert!(is_safe_module_path("ui/converted/app.slint", true));
+        assert!(!is_safe_module_path("src/converted/app.rs", true));
+        assert!(is_safe_module_path("src/converted/app.rs", false));
+        assert!(!is_safe_module_path("ui/converted/app.slint", false));
+    }
 }

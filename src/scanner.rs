@@ -340,7 +340,7 @@ pub fn scan_project_with_config(
     };
 
     walk_dir(&root, limits, exclude, &mut scan)?;
-    discover_workspace(&root, &mut scan);
+    discover_workspace(&root, exclude, &mut scan);
     detect_stacks(&root, &mut scan);
     let mut tw_candidates = scan.code_files.clone();
     tw_candidates.extend(scan.other_files.iter().cloned());
@@ -523,18 +523,16 @@ fn read_text_lossy_prefix(path: &Path, max_bytes: usize) -> Option<String> {
 }
 
 fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
+        meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
     }
-    false
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 fn is_real_file(path: &Path) -> bool {
@@ -1016,7 +1014,21 @@ fn unquote_yaml_scalar(raw: &str) -> Option<String> {
     }
     if let Some(rest) = s.strip_prefix('\'') {
         let inner = rest.strip_suffix('\'')?;
-        return Some(inner.replace("''", "'"));
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    let _ = chars.next();
+                    out.push('\'');
+                } else {
+                    return None;
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return Some(out);
     }
     if let Some(rest) = s.strip_prefix('"') {
         let inner = rest.strip_suffix('"')?;
@@ -1211,7 +1223,7 @@ fn classify_member_role(member_dir: &Path, stacks: &[String]) -> MemberRole {
     MemberRole::SharedLib
 }
 
-fn discover_workspace(root: &Path, scan: &mut ProjectScan) {
+fn discover_workspace(root: &Path, exclude: &[String], scan: &mut ProjectScan) {
     let pnpm_path = root.join("pnpm-workspace.yaml");
     let root_pkg_path = root.join("package.json");
 
@@ -1277,6 +1289,11 @@ fn discover_workspace(root: &Path, scan: &mut ProjectScan) {
         visited_dirs += 1;
 
         if !rel.is_empty() {
+            if config::is_excluded(&rel, exclude)
+                || config::is_excluded(&format!("{rel}/package.json"), exclude)
+            {
+                continue;
+            }
             let mut is_included = false;
             for (negated, pat) in &ordered_pats {
                 if config::glob_match(pat, &rel) {
@@ -1876,5 +1893,37 @@ packages:
         let ws = scan.workspace.as_ref().expect("workspace expected");
         assert_eq!(ws.members.len(), 1);
         assert_eq!(ws.members[0].rel_path, "packages/tmp");
+    }
+
+#[test]
+    fn workspace_discovery_respects_exclude_and_rejects_adjacent_single_quoted_yaml() {
+        assert_eq!(unquote_yaml_scalar("'a' 'b'"), None);
+        assert_eq!(unquote_yaml_scalar("'it''s'"), Some("it's".to_string()));
+
+        let dir = fixture_dir("ws_exclude_filter");
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"root","workspaces":["packages/*"]}"#,
+        )
+        .unwrap();
+        for rel in ["packages/keep", "packages/legacy"] {
+            fs::create_dir_all(dir.join(rel)).unwrap();
+            fs::write(
+                dir.join(rel).join("package.json"),
+                format!(r#"{{"name":"{}"}}"#, rel.replace('/', "_")),
+            )
+            .unwrap();
+        }
+        let scan = scan_project_with_config(
+            &dir,
+            &SafetyLimits::default(),
+            &["packages/legacy/**".to_string()],
+            &[],
+        )
+        .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        let ws = scan.workspace.as_ref().expect("workspace expected");
+        let paths: Vec<&str> = ws.members.iter().map(|m| m.rel_path.as_str()).collect();
+        assert_eq!(paths, vec!["packages/keep"]);
     }
 }

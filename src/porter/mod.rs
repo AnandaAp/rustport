@@ -1611,14 +1611,15 @@ pub(crate) fn derive_workspace_crate_slugs(
         });
     }
 
+    let norm_crate_key = |s: &str| s.to_ascii_lowercase().replace('-', "_");
     let mut short_counts: HashMap<String, usize> = HashMap::new();
     let mut base_counts: HashMap<String, usize> = HashMap::new();
     let mut scoped_counts: HashMap<String, usize> = HashMap::new();
     for c in &cands {
-        *short_counts.entry(c.short.to_ascii_lowercase()).or_insert(0) += 1;
-        *base_counts.entry(c.basename_lower.to_ascii_lowercase()).or_insert(0) += 1;
+        *short_counts.entry(norm_crate_key(&c.short)).or_insert(0) += 1;
+        *base_counts.entry(norm_crate_key(&c.basename_lower)).or_insert(0) += 1;
         if let Some(sq) = &c.scoped_qualified {
-            *scoped_counts.entry(sq.to_ascii_lowercase()).or_insert(0) += 1;
+            *scoped_counts.entry(norm_crate_key(sq)).or_insert(0) += 1;
         }
     }
 
@@ -1629,18 +1630,18 @@ pub(crate) fn derive_workspace_crate_slugs(
             exp
         } else {
             let short_collides = short_counts
-                .get(&c.short.to_ascii_lowercase())
+                .get(&norm_crate_key(&c.short))
                 .copied()
                 .unwrap_or(0)
                 > 1;
             let base_collides = base_counts
-                .get(&c.basename_lower.to_ascii_lowercase())
+                .get(&norm_crate_key(&c.basename_lower))
                 .copied()
                 .unwrap_or(0)
                 > 1;
             if short_collides || base_collides {
                 if let Some(sq) = &c.scoped_qualified {
-                    if scoped_counts.get(&sq.to_ascii_lowercase()).copied().unwrap_or(0) == 1 {
+                    if scoped_counts.get(&norm_crate_key(sq)).copied().unwrap_or(0) == 1 {
                         sq.clone()
                     } else {
                         c.path_qualified.clone()
@@ -1655,7 +1656,7 @@ pub(crate) fn derive_workspace_crate_slugs(
 
         let mut unique = base.clone();
         let mut suffix = 2usize;
-        while !used_lower.insert(unique.to_ascii_lowercase()) {
+        while !used_lower.insert(norm_crate_key(&unique)) {
             let suffix_str = format!("_{suffix}");
             let max_stem = 64usize.saturating_sub(suffix_str.len());
             let stem = if base.len() > max_stem {

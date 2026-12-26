@@ -195,7 +195,7 @@ Std-only, offline-safe version check and SemVer 2.0.0 comparator (`rustport upda
 
 ## `setup --json`
 
-Non-destructive standalone MCP config snippet and optional `SKILL.md` installer (`rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--copy|--symlink] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]`). Defaults to **project-level** scope (global with `-g`/`--global`). Never modifies existing user agent configuration files directly.
+Non-destructive standalone MCP config snippet and optional `SKILL.md` installer (`rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--copy|--symlink] [--refresh [--update-local-plugins]] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]`). Defaults to **project-level** scope (global with `-g`/`--global`). Never modifies existing user agent configuration files directly.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -248,8 +248,8 @@ Example (`setup --refresh --update-local-plugins --dry-run --json` with a market
   "up_to_date_count": 1,
   "outdated_external_count": 1,
   "items": [
-    {"scope": "global", "agent": "antigravity", "label": "Antigravity (Google Antigravity)", "kind": "plugin", "path": "/home/user/.gemini/config/plugins/rustport/plugin.json", "action": "external_outdated", "blocked_reason": "marketplace_managed"},
-    {"scope": "global", "agent": "antigravity", "label": "Antigravity (Google Antigravity)", "kind": "mcp", "path": "/home/user/.gemini/config/plugins/rustport/mcp_config.json", "action": "native_mcp_ok"}
+    {"scope": "global", "agent": "antigravity", "label": "Antigravity", "kind": "plugin", "path": "/home/user/.gemini/config/plugins/rustport/plugin.json", "action": "external_outdated", "blocked_reason": "marketplace_managed"},
+    {"scope": "global", "agent": "antigravity", "label": "Antigravity", "kind": "mcp", "path": "/home/user/.gemini/config/plugins/rustport/mcp_config.json", "action": "native_mcp_ok"}
   ]
 }
 ```
@@ -277,7 +277,27 @@ Example (`setup --refresh --update-local-plugins --dry-run --json` with a market
   - `orchestrator`: `"turbo"`, `"nx"`, or `null` (read-only marker only).
   - `truncated`: `true` when more than `64` (`MAX_WORKSPACE_MEMBERS`) members matched and discovery truncated deterministically in lexicographical order.
   - `role`: `"WebFrontend"`, `"BackendApi"`, `"DesktopShell"`, or `"SharedLib"`.
-- **`port --json` & MCP `port` (`workspace: Option<bool>`)**: Default `rustport port` remains single-crate (printing a concise `stderr` hint when `>= 2` workspace members are detected and `--no-workspace` is not set). When `--workspace` or `[workspace] mode = "multi"` in `rustport.toml` v2 is active, multi-crate mode scaffolds each member crate layout (`Cargo.toml`, starter entry file, and internal sibling dependency wiring under `crates/<slug>/`) without per-member source file lowering, and emits an additive `"workspace_crates"` array listing each scaffolded crate, its resolved framework (or `null` for `SharedLib`), and its wired internal `sibling_deps`.
+- **`port --json` & MCP `port` (`workspace: Option<bool>`)**: Default `rustport port` remains single-crate (printing a concise `stderr` hint when `>= 2` workspace members are detected and `--no-workspace` is not set). When `--workspace` or `[workspace] mode = "multi"` in `rustport.toml` v2 is active, multi-crate mode scaffolds each member crate layout (`Cargo.toml`, starter entry file, and internal sibling dependency wiring under `crates/<slug>/`) without per-member source file lowering, and emits an additive `"workspace_crates"` array:
+  ```json
+  "workspace_crates": [
+    {
+      "rel_path": "apps/web",
+      "package_name": "@acme/web",
+      "crate_name": "web",
+      "crate_dir": "crates/web",
+      "role": "WebFrontend",
+      "framework": "dioxus",
+      "sibling_deps": ["shared"]
+    }
+  ]
+  ```
+  - `rel_path` (string): POSIX `/` workspace member path.
+  - `package_name` (string | null): Discovered `package.json` `"name"`.
+  - `crate_name` (string): Collision-safe, case-insensitive & `-`/`_`-unique Cargo package slug (`<= 64` bytes).
+  - `crate_dir` (string): Relative scaffold directory (`crates/<crate_name>`).
+  - `role` (string): `"WebFrontend"`, `"BackendApi"`, `"DesktopShell"`, or `"SharedLib"`.
+  - `framework` (string | null): Resolved target framework (`null` for `SharedLib`).
+  - `sibling_deps` (string[]): Sorted internal sibling crate names wired via `{ path = "../<dep>" }`.
 
 ## MCP structuredContent
 

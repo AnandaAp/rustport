@@ -32,64 +32,6 @@ pub fn string_array(items: &[String]) -> String {
     format!("[{}]", inner.join(", "))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn escapes_control_and_quotes() {
-        assert_eq!(escape("a\"b\\c\nd\t"), "\"a\\\"b\\\\c\\nd\\t\"");
-        assert_eq!(escape("\u{0001}"), "\"\\u0001\"");
-    }
-
-    #[test]
-    fn parses_and_round_trips_values() {
-        let v = parse(r#"{"a":[1,true,null,"x\n\u0041"],"b":{"c":-2.5e2}}"#).unwrap();
-        assert_eq!(v.get("a").unwrap().to_json(), r#"[1,true,null,"x\nA"]"#);
-        assert_eq!(v.get("b").unwrap().get("c"), Some(&Value::Number(-250.0)));
-        let round = parse(&v.to_json()).unwrap();
-        assert_eq!(round, v);
-        assert_eq!(parse(r#""\ud83d\ude00""#).unwrap(), Value::String("\u{1f600}".into()));
-    }
-
-    #[test]
-    fn rejects_malformed_json() {
-        for bad in ["{", "[1,]", "{\"a\":}", "tru", "\"unterminated", "{} extra", "01x"] {
-            assert!(parse(bad).is_err(), "{bad}");
-        }
-        let deep = "[".repeat(200);
-        assert!(parse(&deep).is_err());
-    }
-
-    #[test]
-    fn formats_arrays() {
-        assert_eq!(str_array(&["a", "b"]), "[\"a\", \"b\"]");
-    }
-
-    #[test]
-    fn rejects_duplicate_keys_strict_numbers_and_node_floods() {
-        assert!(parse(r#"{"a":1,"a":2}"#).is_err());
-        for bad in ["01", "1.", "1e", "-", "1e999", "-1e999", "+1", ".5"] {
-            assert!(parse(bad).is_err(), "{bad}");
-        }
-        assert_eq!(parse("-0.5e+2").unwrap(), Value::Number(-50.0));
-        let flood = format!("[{}]", "0,".repeat(100_001));
-        assert!(parse(&flood).is_err());
-        assert_eq!(Value::Number(f64::INFINITY).to_json(), "null");
-    }
-
-    #[test]
-    fn parses_multibyte_utf8_strings_directly() {
-        let raw = r#"{"msg":"Halo 世界 🚀 café\n\"ok\"","num":42}"#;
-        let v = parse(raw).unwrap();
-        assert_eq!(
-            v.get("msg").and_then(|s| s.as_str()),
-            Some("Halo 世界 🚀 café\n\"ok\"")
-        );
-        assert_eq!(v.get("num"), Some(&Value::Number(42.0)));
-    }
-}
-
 /// Minimal JSON value for the MCP server (hand-rolled, zero dependencies).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -419,5 +361,63 @@ impl<'a> Parser<'a> {
             self.pos += 1;
         }
         Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escapes_control_and_quotes() {
+        assert_eq!(escape("a\"b\\c\nd\t"), "\"a\\\"b\\\\c\\nd\\t\"");
+        assert_eq!(escape("\u{0001}"), "\"\\u0001\"");
+    }
+
+    #[test]
+    fn parses_and_round_trips_values() {
+        let v = parse(r#"{"a":[1,true,null,"x\n\u0041"],"b":{"c":-2.5e2}}"#).unwrap();
+        assert_eq!(v.get("a").unwrap().to_json(), r#"[1,true,null,"x\nA"]"#);
+        assert_eq!(v.get("b").unwrap().get("c"), Some(&Value::Number(-250.0)));
+        let round = parse(&v.to_json()).unwrap();
+        assert_eq!(round, v);
+        assert_eq!(parse(r#""\ud83d\ude00""#).unwrap(), Value::String("\u{1f600}".into()));
+    }
+
+    #[test]
+    fn rejects_malformed_json() {
+        for bad in ["{", "[1,]", "{\"a\":}", "tru", "\"unterminated", "{} extra", "01x"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        let deep = "[".repeat(200);
+        assert!(parse(&deep).is_err());
+    }
+
+    #[test]
+    fn formats_arrays() {
+        assert_eq!(str_array(&["a", "b"]), "[\"a\", \"b\"]");
+    }
+
+    #[test]
+    fn rejects_duplicate_keys_strict_numbers_and_node_floods() {
+        assert!(parse(r#"{"a":1,"a":2}"#).is_err());
+        for bad in ["01", "1.", "1e", "-", "1e999", "-1e999", "+1", ".5"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse("-0.5e+2").unwrap(), Value::Number(-50.0));
+        let flood = format!("[{}]", "0,".repeat(100_001));
+        assert!(parse(&flood).is_err());
+        assert_eq!(Value::Number(f64::INFINITY).to_json(), "null");
+    }
+
+    #[test]
+    fn parses_multibyte_utf8_strings_directly() {
+        let raw = r#"{"msg":"Halo 世界 🚀 café\n\"ok\"","num":42}"#;
+        let v = parse(raw).unwrap();
+        assert_eq!(
+            v.get("msg").and_then(|s| s.as_str()),
+            Some("Halo 世界 🚀 café\n\"ok\"")
+        );
+        assert_eq!(v.get("num"), Some(&Value::Number(42.0)));
     }
 }

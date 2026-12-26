@@ -1263,6 +1263,7 @@ fn slint_initial_value(value_type: crate::gui_ir::StateValueType, rust_lit: &str
                             Some('t') => unescaped.push('\t'),
                             Some('\\') => unescaped.push('\\'),
                             Some('"') => unescaped.push('"'),
+                            Some('\'') => unescaped.push('\''),
                             Some('0') => unescaped.push('\0'),
                             Some('u') => {
                                 let mut hex = String::new();
@@ -1883,4 +1884,10 @@ export function Dis() {
         assert!(!egui_code.contains("response.clicked()"), "disabled button must not emit click branch: {egui_code}");
     }
 
+
+#[test]
+    fn slint_initial_value_unescapes_single_quotes_without_extra_backslash() {
+        let rendered = slint_initial_value(crate::gui_ir::StateValueType::String, r#""it\'s fine""#);
+        assert_eq!(rendered, r#""it's fine""#);
+    }
 }

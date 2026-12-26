@@ -44,6 +44,7 @@ USAGE:
   rustport convert-jsx [--input <FILE>] --target <dioxus|leptos|yew> [--component <NAME>]
   rustport convert-sfc [--input <FILE>] --target <dioxus|leptos|yew> [--format <vue|svelte|astro>] [--component <NAME>]
   rustport port --source <DIR> --output <DIR> [--framework <ID>]
+                [--workspace | --no-workspace]
                 [--only <GLOB>] [--file <PATH>] [--files-only] [--copy-assets] [--no-copy-assets] [--resume]
                 [--dry-run] [--force] [--max-files N] [--max-bytes N]
                 [--no-config] [--json]
@@ -868,11 +869,13 @@ fn cmd_update(args: &[String]) -> ExitCode {
                                 if outcome.refresh_succeeded {
                                     out.push_str("\nAutomatic post-upgrade refresh (`rustport setup --refresh`):\n");
                                     out.push_str(&outcome.refresh_output);
-                                    if outcome.refresh_output.contains("external_outdated")
-                                        && !no_prompt
+                                    if !no_prompt
                                         && !as_json
                                         && io::stdin().is_terminal()
                                         && io::stderr().is_terminal()
+                                        && update::has_actionable_external_outdated(
+                                            &outcome.installed_exe,
+                                        )
                                     {
                                         // Flush refresh summary BEFORE prompting on stderr so the user
                                         // sees which bundles are external_outdated before confirming.

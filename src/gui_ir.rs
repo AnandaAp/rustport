@@ -1182,8 +1182,8 @@ fn extract_top_level_state_bindings(source: &str, is_vue: bool) -> Vec<Extracted
     let max_depth: usize = if is_vue { 0 } else { 1 };
 
     let mut out: Vec<ExtractedStateBinding> = Vec::new();
-    let mut seen_vars: Vec<String> = Vec::new();
-    let mut shadowed_vars: Vec<String> = Vec::new();
+    let mut seen_vars: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut shadowed_vars: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut brace_depth: usize = 0;
     let mut i = 0usize;
 
@@ -1295,10 +1295,10 @@ fn extract_top_level_state_bindings(source: &str, is_vue: bool) -> Vec<Extracted
                                 let var_name = v.trim();
                                 let setter_name = setter.trim();
                                 if is_js_ident(var_name) && is_js_ident(setter_name) {
-                                    if seen_vars.iter().any(|s| s == var_name) {
-                                        shadowed_vars.push(var_name.to_string());
+                                    if seen_vars.contains(var_name) {
+                                        shadowed_vars.insert(var_name.to_string());
                                     } else if brace_depth <= max_depth {
-                                        seen_vars.push(var_name.to_string());
+                                        seen_vars.insert(var_name.to_string());
                                         if let Some(arg) =
                                             extract_call_arg(rhs, &["useState", "React.useState"])
                                         {
@@ -1313,17 +1313,17 @@ fn extract_top_level_state_bindings(source: &str, is_vue: bool) -> Vec<Extracted
                                             }
                                         }
                                     } else {
-                                        shadowed_vars.push(var_name.to_string());
+                                        shadowed_vars.insert(var_name.to_string());
                                     }
                                 }
                             }
                         } else if is_vue {
                             let var_name = lhs.split(':').next().unwrap_or(lhs).trim();
                             if is_js_ident(var_name) {
-                                if seen_vars.iter().any(|s| s == var_name) {
-                                    shadowed_vars.push(var_name.to_string());
+                                if seen_vars.contains(var_name) {
+                                    shadowed_vars.insert(var_name.to_string());
                                 } else if brace_depth <= max_depth {
-                                    seen_vars.push(var_name.to_string());
+                                    seen_vars.insert(var_name.to_string());
                                     if let Some(arg) = extract_call_arg(rhs, &["ref"]) {
                                         if let Some(lit) = parse_js_state_literal(arg) {
                                             if out.len() < MAX_STATE_SLOTS {
@@ -1336,7 +1336,7 @@ fn extract_top_level_state_bindings(source: &str, is_vue: bool) -> Vec<Extracted
                                         }
                                     }
                                 } else {
-                                    shadowed_vars.push(var_name.to_string());
+                                    shadowed_vars.insert(var_name.to_string());
                                 }
                             }
                         }
@@ -1350,7 +1350,7 @@ fn extract_top_level_state_bindings(source: &str, is_vue: bool) -> Vec<Extracted
     }
 
     if !shadowed_vars.is_empty() {
-        out.retain(|b| !shadowed_vars.iter().any(|s| s == &b.var_name));
+        out.retain(|b| !shadowed_vars.contains(&b.var_name));
     }
     out
 }

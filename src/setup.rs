@@ -1345,7 +1345,7 @@ fn validate_config_dir_no_symlink(config_dir: &Path) -> Result<&Path, SafetyErro
     for ancestor in config_dir.ancestors() {
         match fs::symlink_metadata(ancestor) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.is_dir() {
+                if meta.file_type().is_symlink() || is_windows_reparse_point(&meta) || !meta.is_dir() {
                     return Err(SafetyError::new(
                         "safety block: config directory ancestor must be a real directory, not a symlink",
                     ));
@@ -2579,6 +2579,13 @@ fn check_local_plugin_refresh_gates(
     if validate_config_dir_no_symlink(bundle_dir).is_err() {
         return Err("symlink_or_reparse_point");
     }
+    match fs::symlink_metadata(bundle_dir) {
+        Ok(meta)
+            if !meta.file_type().is_symlink()
+                && !is_windows_reparse_point(&meta)
+                && meta.is_dir() => {}
+        _ => return Err("symlink_or_reparse_point"),
+    }
     let expected_root = scope_root.join(".gemini/config/plugins/rustport");
     let Ok(canon_expected) = fs::canonicalize(&expected_root) else {
         return Err("symlink_or_reparse_point");
@@ -2688,7 +2695,13 @@ fn apply_local_plugin_bundle_refresh(bundle_dir: &Path) -> Result<(), &'static s
                 true
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-            Err(_) => return Err("write_locked"),
+            Err(e)
+                if e.kind() == io::ErrorKind::PermissionDenied
+                    || matches!(e.raw_os_error(), Some(5 | 32)) =>
+            {
+                return Err("write_locked");
+            }
+            Err(_) => return Err("symlink_or_reparse_point"),
         };
         if *only_if_present && !exists {
             continue;
@@ -2699,7 +2712,7 @@ fn apply_local_plugin_bundle_refresh(bundle_dir: &Path) -> Result<(), &'static s
             }
         }
         if let Err(e) = write_or_plan_file(&dest, content, false, true, rel_file) {
-            if is_file_lock_error(&e) {
+            if is_file_lock_error(&e) || e.kind != crate::safety::ErrorKind::Safety {
                 return Err("write_locked");
             }
             return Err("symlink_or_reparse_point");
@@ -4545,5 +4558,30 @@ mod tests {
         assert!(res_bad.iter().any(|i| i.action == "external_outdated" && i.blocked_reason == Some("malformed_manifest")));
         assert_eq!(fs::read_to_string(bundle_bad.join("plugin.json")).unwrap(), old_manifest);
         let _ = fs::remove_dir_all(&tmp_bad);
+    }
+
+#[cfg(unix)]
+    #[test]
+    fn local_plugin_refresh_blocks_symlinked_bundle_dir_and_detects_lock_errors() {
+        let dir = std::env::temp_dir().join(format!("rustport_setup_symlink_gate_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let outside = dir.join("outside_bundle");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(
+            outside.join("plugin.json"),
+            r#"{"name":"rustport","version":"0.1.0"}"#,
+        )
+        .unwrap();
+        let plugins_dir = dir.join(".gemini/config/plugins");
+        fs::create_dir_all(&plugins_dir).unwrap();
+        let linked = plugins_dir.join("rustport");
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        assert_eq!(
+            check_local_plugin_refresh_gates(&dir, &linked),
+            Err("symlink_or_reparse_point")
+        );
+        let lock_err = SafetyError::runtime("The process cannot access the file because it is being used by another process (os error 32)");
+        assert!(is_file_lock_error(&lock_err));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
