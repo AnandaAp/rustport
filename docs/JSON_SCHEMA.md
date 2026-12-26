@@ -59,7 +59,7 @@ relative to the source root with `/` separators unless noted.
 | `already_done` | number | Modules converted in a previous run, left untouched. |
 | `retried` | number | Previously skipped files processed again. |
 | `newly_converted` | number | Modules converted (or planned) by this run. |
-| `written_files` | string[] | Files written, or planned in dry-run (relative to output; includes `src/converted/*.rs` for `dioxus`/`leptos`/`yew`/`egui`/`iced`, `src/ui_hints.rs` for `egui`/`iced`/`slint` when hints are extracted, `src/routes.rs` for routed web/Axum targets, and `src/commands.rs` for Tauri). |
+| `written_files` | string[] | Files written, or planned in dry-run (relative to output; includes `src/converted/*.rs` for `dioxus`/`leptos`/`yew`/`egui`/`iced`, `build.rs`, `ui/app.slint`, and `ui/converted/*.slint` for `slint`, `src/ui_hints.rs` for `egui`/`iced`/`slint` when hints are extracted, `src/routes.rs` for routed web/Axum targets, and `src/commands.rs` for Tauri). |
 | `skipped_files` | string[] | Files not written because they already exist (no `--force`). |
 | `skipped_with_reason` | object[] | `{path, reason}` for every scanned file not converted/copied; nothing is dropped silently. |
 | `excluded_files` | string[] | Same as scan (also present in `skipped_with_reason` as `excluded_by_config`, `filtered_by_only`). |
@@ -91,9 +91,9 @@ Each entry: `id`, `name`, `category` (strings), `targets` (string[]),
 
 ## PORTING_MANIFEST.json / PORTING_STATE.json
 
-Both carry `schema_version: 1` and `tool: "rustport"`. Note that MSRV `1.70` applies to the `rustport` CLI binary itself; generated desktop scaffolds pin upstream crates (`eframe = "0.31"`, `iced = "0.13"`) that follow their own crate MSRVs. The manifest lists
+Both carry `schema_version: 1` and `tool: "rustport"`. Note that MSRV `1.70` applies to the `rustport` CLI binary itself; generated desktop scaffolds pin upstream crates (`eframe = "0.31"`, `iced = "0.13"`, `slint = "1.9"` / `slint-build = "1.9"`) that follow their own crate MSRVs. The manifest lists
 `source_root`, the full `framework` object (same shape as one
-`frameworks --json` entry), `target_crate_version` (pinned minor version string such as `"0.31"` for `egui`/`eframe` or `"0.13"` for `iced`, or `null` when not pinned), `tailwind_version` (`"v3"`, `"v4"`, or `null` when no Tailwind markers are detected), `detected_stacks`, the scanned
+`frameworks --json` entry), `target_crate_version` (pinned minor version string such as `"0.31"` for `egui`/`eframe`, `"0.13"` for `iced`, or `"1.9"` for `slint`, or `null` when not pinned), `tailwind_version` (`"v3"`, `"v4"`, or `null` when no Tailwind markers are detected), `detected_stacks`, the scanned
 `html_files`/`jsx_files`/`sfc_files`/`css_files`/`asset_files`,
 `code_files_pending_port`, `excluded_files`, `warnings`, `lowering_loss_totals` (per-category totals always emitting all four canonical keys `{cosmetic_breakpoint, css_effect, inline_style, unmapped_token}`, populated by native GUI lowering), and `lowering_losses` (bounded array of at most `64` unique `{category, token, occurrences}` sample entries per project; per-file generated comments are separately capped at `12` unique tokens plus `+K more`). The state file lists `framework` (id),
 `truncated`, `converted_modules`, `preexisting_modules`,
@@ -141,7 +141,7 @@ Safely reads `<output>/PORTING_STATE.json` (read-only, symlink-safe, 16 MiB cap)
 
 ## `verify --json`
 
-Read-only, symlink-safe output auditor (`rustport verify --output <DIR> [--limit N] [--strict] [--json]` and MCP `verify` tool). Compares `<DIR>` against `PORTING_STATE.json` and `PORTING_MANIFEST.json`, detecting missing modules/assets, orphaned `.rs` files in `src/converted/`, manifest/state drift, symlink/reparse violations, and remaining `{{rustport: ...}}` placeholders.
+Read-only, symlink-safe output auditor (`rustport verify --output <DIR> [--limit N] [--strict] [--json]` and MCP `verify` tool). Compares `<DIR>` against `PORTING_STATE.json` and `PORTING_MANIFEST.json`, detecting missing modules/assets, orphaned `.rs` files in `src/converted/` (and orphaned `.slint` files in `ui/converted/` plus `build.rs`, `ui/app.slint`, and `ui/**/*.slint` delimiter/interpolation checks for `slint`), manifest/state drift, symlink/reparse violations, and remaining `{{rustport: ...}}` placeholders.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -155,7 +155,7 @@ Read-only, symlink-safe output auditor (`rustport verify --output <DIR> [--limit
 | `expected_modules_count` | number | Unique modules recorded in `PORTING_STATE.json` (`converted_modules` + `preexisting_modules`). |
 | `missing_modules_count` | number | Expected modules missing on disk. |
 | `missing_assets_count` | number | Expected assets missing on disk. |
-| `orphaned_modules_count` | number | `.rs` files in `src/converted/` (excluding `mod.rs`) absent from `PORTING_STATE.json`. |
+| `orphaned_modules_count` | number | `.rs` files in `src/converted/` (excluding `mod.rs`) or `.slint` files in `ui/converted/` (for `slint`) absent from `PORTING_STATE.json`. |
 | `manifest_drift_count` | number | Framework, field, or `module_sources` mismatches between state and manifest. |
 | `symlink_violations_count` | number | Deduplicated symlink/reparse or non-regular-file violations. |
 | `placeholder_total` | number | Total `{{rustport:` occurrences scanned across `src/` (plus unresolved `TODO(rustport)` placeholders in present `src/routes.rs`, `src/commands.rs`, and `src/ui_hints.rs`). |
@@ -178,11 +178,11 @@ Std-only, offline-safe version check and SemVer 2.0.0 comparator (`rustport upda
 {
   "schema_version": 1,
   "tool": "rustport",
-  "current_version": "0.2.1",
-  "latest_version": "0.2.2",
+  "current_version": "0.3.2",
+  "latest_version": "0.3.3",
   "status": "update_available",
   "update_available": true,
-  "release_url": "<releases_page_url>/tag/v0.2.2",
+  "release_url": "<releases_page_url>/tag/v0.3.3",
   "releases_api_url": "<github_releases_latest_api>",
   "crates_io_api_url": "<crates_io_crate_api>",
   "check_command": "curl --proto '=https' --tlsv1.2 -fsSL <github_releases_latest_api> | rustport update --release-json - --json",

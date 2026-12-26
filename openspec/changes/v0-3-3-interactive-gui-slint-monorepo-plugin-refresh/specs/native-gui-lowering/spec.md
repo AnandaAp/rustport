@@ -34,11 +34,11 @@ The system MUST omit redundant click-TODO blocks on statically `disabled` button
 
 ### Requirement: Resolved Target Persistence and 1-to-1 State Compatibility
 
-The system MUST persist resolved UI target options (`framework` and `target_crate_version`) in `PORTING_MANIFEST.json` under additive `schema_version: 1`, maintain a 1-to-1 source-to-`.rs` mapping in `PORTING_STATE.json` for `egui`/`iced` targets, and additively track generated `ui/converted/<module>.slint`, `ui/app.slint`, and `build.rs` artifacts for `slint` targets so `--resume` and `verify` runs do not drift.
+The system MUST persist resolved UI target options (`framework` and `target_crate_version`) in `PORTING_MANIFEST.json` under additive `schema_version: 1`, maintain a 1-to-1 source-to-`.rs` mapping in `PORTING_STATE.json` for `egui`/`iced` targets, and additively track generated `ui/converted/<module>.slint` modules in `PORTING_STATE.json` (while tracking `ui/app.slint` and `build.rs` in `written_files` and auditing them directly on disk in `rustport verify`) so `--resume` and `verify` runs do not drift.
 
 #### Scenario: Manifest persists resolved native GUI target metadata
 - **WHEN** a project is ported to `egui`, `iced`, or `slint`
-- **THEN** `PORTING_MANIFEST.json` records `framework` and `target_crate_version` additively under `schema_version: 1`, and `PORTING_STATE.json` tracks each source file's emitted `.rs` or `.slint` artifact without false orphan warnings
+- **THEN** `PORTING_MANIFEST.json` records `framework` and `target_crate_version` additively under `schema_version: 1`, and `PORTING_STATE.json` tracks each source file's emitted `src/converted/<module>.rs` or `ui/converted/<module>.slint` artifact (while `build.rs` and `ui/app.slint` are verified directly on disk) without false orphan warnings
 
 #### Scenario: Resumed port reuses persisted target version
 - **WHEN** a user runs `rustport port --resume` on an existing native GUI port
