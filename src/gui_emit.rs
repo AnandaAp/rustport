@@ -1267,19 +1267,27 @@ fn slint_initial_value(value_type: crate::gui_ir::StateValueType, rust_lit: &str
                             Some('u') => {
                                 let mut hex = String::new();
                                 let mut parsed = None;
+                                let mut opened = false;
+                                let mut closed = false;
+                                let mut overflow = false;
                                 if chars.clone().next() == Some('{') {
                                     let _ = chars.next();
-                                    let mut closed = false;
+                                    opened = true;
                                     for hc in chars.by_ref() {
                                         if hc == '}' {
                                             closed = true;
                                             break;
                                         }
-                                        if hex.len() < 8 {
+                                        if hex.len() < 6 {
                                             hex.push(hc);
+                                        } else {
+                                            overflow = true;
+                                            if hex.len() < 32 {
+                                                hex.push(hc);
+                                            }
                                         }
                                     }
-                                    if closed && !hex.is_empty() {
+                                    if closed && !overflow && !hex.is_empty() {
                                         parsed = u32::from_str_radix(&hex, 16)
                                             .ok()
                                             .and_then(char::from_u32);
@@ -1289,10 +1297,12 @@ fn slint_initial_value(value_type: crate::gui_ir::StateValueType, rust_lit: &str
                                     unescaped.push(decoded);
                                 } else {
                                     unescaped.push_str("\\u");
-                                    if !hex.is_empty() {
+                                    if opened {
                                         unescaped.push('{');
                                         unescaped.push_str(&hex);
-                                        unescaped.push('}');
+                                        if closed {
+                                            unescaped.push('}');
+                                        }
                                     }
                                 }
                             }
@@ -1812,6 +1822,32 @@ export function Counter() {
         assert!(slint.contains("enabled: false;"), "{slint}");
         assert!(!slint.contains("\\{evil}"), "interpolation leaked: {slint}");
         assert!(!slint.contains("\\{also_evil}"), "double-backslash interpolation leaked: {slint}");
+    }
+
+    #[test]
+    fn slint_initial_value_rejects_overlong_and_unclosed_unicode_escapes() {
+        let overlong = slint_initial_value(
+            crate::gui_ir::StateValueType::String,
+            "\"\\u{000000419}\".to_string()",
+        );
+        assert_ne!(overlong, "\"A\"", "overlong hex escape must not silently truncate to A");
+        assert!(overlong.contains("000000419"), "got: {overlong}");
+
+        let unclosed = slint_initial_value(
+            crate::gui_ir::StateValueType::String,
+            "\"\\u{41\".to_string()",
+        );
+        assert_eq!(
+            unclosed,
+            "\"\\\\u\\u{007B}41\"",
+            "unclosed escape must preserve open brace without synthesizing close brace"
+        );
+
+        let empty = slint_initial_value(
+            crate::gui_ir::StateValueType::String,
+            "\"\\u{}\".to_string()",
+        );
+        assert!(empty.contains("\\u{007B}}"), "empty braces should be preserved: {empty}");
     }
 
     #[test]

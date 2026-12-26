@@ -827,6 +827,7 @@ pub fn run_port_with_only(
 
     // 4. Write converted modules (headers name copied stylesheets), then
     // resolve which modules use each stylesheet.
+    let before_planned_written = report.written_files.len();
     write_planned_modules(
         &out_root,
         planned_modules,
@@ -841,6 +842,7 @@ pub fn run_port_with_only(
         &mut module_sources,
         &mut module_infos,
     )?;
+    let slint_modules_written = is_slint && report.written_files.len() > before_planned_written;
     let conv_prefix = if is_slint { "ui/converted/" } else { "src/converted/" };
     for asset in &mut report.assets {
         asset.referenced_by.retain(|referrer| {
@@ -1063,10 +1065,6 @@ pub fn run_port_with_only(
             &mut report,
         )?;
         let app_slint_skipped = report.skipped_files.len() > before_app_slint_skip;
-        let slint_modules_written = report.converted_html_count
-            + report.converted_jsx_count
-            + report.converted_sfc_count
-            > 0;
         if opts.resume && !opts.limits.allow_overwrite && slint_modules_written && app_slint_skipped {
             report.warnings.push(
                 "New ui/converted/*.slint modules were generated during --resume while existing ui/app.slint was preserved; re-run with --force or import the new components in ui/app.slint manually."
