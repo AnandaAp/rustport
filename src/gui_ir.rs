@@ -144,10 +144,75 @@ impl StateValueType {
         match self {
             Self::Bool => "bool",
             Self::Int => "i64",
-            Self::Float => "f32",
+            Self::Float => "f64",
             Self::String => "String",
         }
     }
+}
+
+/// Closed scalar literal value for deterministic Tier 2 state mutations.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StateLiteral {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+}
+
+impl StateLiteral {
+    pub fn value_type(&self) -> StateValueType {
+        match self {
+            Self::Bool(_) => StateValueType::Bool,
+            Self::Int(_) => StateValueType::Int,
+            Self::Float(_) => StateValueType::Float,
+            Self::String(_) => StateValueType::String,
+        }
+    }
+
+    /// Render a deterministic Rust literal expression matching [`StateValueType::rust_type`].
+    pub fn to_rust_expr(&self) -> String {
+        match self {
+            Self::Bool(b) => {
+                if *b {
+                    "true".to_string()
+                } else {
+                    "false".to_string()
+                }
+            }
+            Self::Int(n) => format!("{n}_i64"),
+            Self::Float(f) => {
+                let clean = if f.is_finite() { *f } else { 0.0 };
+                let s = format!("{clean}");
+                if s.contains('.') || s.contains('e') || s.contains('E') {
+                    format!("{s}_f64")
+                } else {
+                    format!("{s}.0_f64")
+                }
+            }
+            Self::String(s) => {
+                if s.is_empty() {
+                    "String::new()".to_string()
+                } else {
+                    format!(
+                        "\"{}\".to_string()",
+                        safety::escape_rust_string_literal(s)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// Deterministic state mutation lowered from a simple literal setter or boolean toggle.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeterministicEffect {
+    SetLiteral {
+        slot_ident: String,
+        value: StateLiteral,
+    },
+    ToggleBool {
+        slot_ident: String,
+    },
 }
 
 /// Tier 2 state slot bound to an interactive widget (input, checkbox, etc.).
@@ -160,16 +225,18 @@ pub struct StateSlot {
 }
 
 /// Tier 2 action signature bound to a button click or DOM `on*` event handler.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ActionSignature {
     pub ident: String,
     pub source_event: String,
     /// Single-line sanitized summary safe to embed in a `//` comment.
     pub comment_summary: String,
+    /// Optional deterministic state mutation when click handler matches a known slot type-safely.
+    pub deterministic_effect: Option<DeterministicEffect>,
 }
 
 /// Tier 2 interaction contract: state slots + action signatures.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct InteractionContract {
     pub state_slots: Vec<StateSlot>,
     pub actions: Vec<ActionSignature>,
@@ -206,7 +273,8 @@ pub fn lower_jsx(
     custom: &CustomTokenMap,
 ) -> GuiDocument {
     let nodes = jsx_convert::extract_jsx_roots(source);
-    lower_parsed_nodes(&nodes, source_file, component_name, custom)
+    let bindings = extract_top_level_state_bindings(source, false);
+    lower_parsed_nodes_with_bindings(&nodes, source_file, component_name, custom, &bindings)
 }
 
 /// Lower a Vue, Svelte, or Astro SFC into a [`GuiDocument`].
@@ -218,7 +286,19 @@ pub fn lower_sfc(
     custom: &CustomTokenMap,
 ) -> GuiDocument {
     let (nodes, scripts) = sfc_convert::extract_sfc_nodes(source, format);
-    let mut doc = lower_parsed_nodes(&nodes, source_file, component_name, custom);
+    let mut bindings = Vec::new();
+    if matches!(format, SfcFormat::Vue) {
+        for script in &scripts {
+            let mut found = extract_top_level_state_bindings(script, true);
+            bindings.append(&mut found);
+            if bindings.len() >= MAX_STATE_SLOTS {
+                bindings.truncate(MAX_STATE_SLOTS);
+                break;
+            }
+        }
+    }
+    let mut doc =
+        lower_parsed_nodes_with_bindings(&nodes, source_file, component_name, custom, &bindings);
     for script in scripts {
         if doc.script_summaries.len() >= MAX_BLOCK_SUMMARIES {
             break;
@@ -240,6 +320,16 @@ pub fn lower_parsed_nodes(
     component_name: &str,
     custom: &CustomTokenMap,
 ) -> GuiDocument {
+    lower_parsed_nodes_with_bindings(nodes, source_file, component_name, custom, &[])
+}
+
+fn lower_parsed_nodes_with_bindings(
+    nodes: &[Node],
+    source_file: &str,
+    component_name: &str,
+    custom: &CustomTokenMap,
+    state_bindings: &[ExtractedStateBinding],
+) -> GuiDocument {
     let mut ctx = LowerCtx {
         _source_file: source_file,
         custom,
@@ -251,7 +341,22 @@ pub fn lower_parsed_nodes(
         losses: LoweringLossCollector::new(),
         next_slot_id: 1,
         next_action_id: 1,
+        binding_map: Vec::new(),
     };
+
+    for binding in state_bindings {
+        if let Some(slot_ident) = ctx.alloc_state_slot(
+            &binding.var_name,
+            binding.literal.value_type(),
+            binding.literal.to_rust_expr(),
+        ) {
+            ctx.binding_map.push(StateBindingEntry {
+                js_var: binding.var_name.clone(),
+                setter_name: binding.setter_name.clone(),
+                slot_ident,
+            });
+        }
+    }
 
     let mut lowered = Vec::new();
     for node in nodes {
@@ -366,6 +471,20 @@ pub fn collapse_unstyled_wrappers(node: LayoutNode, depth: usize) -> LayoutNode 
     }
 }
 
+#[derive(Debug, Clone)]
+struct ExtractedStateBinding {
+    var_name: String,
+    setter_name: Option<String>,
+    literal: StateLiteral,
+}
+
+#[derive(Debug, Clone)]
+struct StateBindingEntry {
+    js_var: String,
+    setter_name: Option<String>,
+    slot_ident: String,
+}
+
 struct LowerCtx<'a> {
     _source_file: &'a str,
     custom: &'a CustomTokenMap,
@@ -377,6 +496,7 @@ struct LowerCtx<'a> {
     losses: LoweringLossCollector,
     next_slot_id: usize,
     next_action_id: usize,
+    binding_map: Vec<StateBindingEntry>,
 }
 
 impl<'a> LowerCtx<'a> {
@@ -456,10 +576,21 @@ impl<'a> LowerCtx<'a> {
             ident = format!("{base}_{}", self.next_action_id);
         }
         self.next_action_id += 1;
+        let deterministic_effect = if is_click_event(source_event) {
+            parse_deterministic_effect(
+                raw_handler,
+                &self.binding_map,
+                &self.contract.state_slots,
+                &mut self.losses,
+            )
+        } else {
+            None
+        };
         self.contract.actions.push(ActionSignature {
             ident: ident.clone(),
             source_event: sanitize_single_line(source_event, 32),
             comment_summary: sanitize_single_line(raw_handler, MAX_SUMMARY_CHARS),
+            deterministic_effect,
         });
         Some(ident)
     }
@@ -706,9 +837,13 @@ impl<'a> LowerCtx<'a> {
                 } else {
                     label
                 };
-                let (ev_name, ev_body) = handler_attr
-                    .unwrap_or(("onclick", "button clicked"));
-                let action_id = self.alloc_action(&format!("on_{label}"), ev_name, ev_body);
+                let static_disabled = is_static_bool_attr(attrs, "disabled");
+                let action_id = if static_disabled && handler_attr.is_none() {
+                    None
+                } else {
+                    let (ev_name, ev_body) = handler_attr.unwrap_or(("onclick", "button clicked"));
+                    self.alloc_action(&format!("on_{label}"), ev_name, ev_body)
+                };
                 self.node_count += 1;
                 out.push(LayoutNode::Leaf {
                     meta,
@@ -933,6 +1068,488 @@ fn parse_bool_attr(attrs: &[(String, Option<String>)], name: &str) -> bool {
             .to_ascii_lowercase();
         !matches!(cleaned.as_str(), "false" | "0")
     })
+}
+
+fn is_static_bool_attr(attrs: &[(String, Option<String>)], name: &str) -> bool {
+    attrs.iter().any(|(k, v)| {
+        if !k.eq_ignore_ascii_case(name) {
+            return false;
+        }
+        let Some(raw) = v.as_deref() else {
+            return true;
+        };
+        let cleaned = raw
+            .strip_prefix(crate::html_convert::BOOL_EXPR_SENTINEL)
+            .or_else(|| raw.strip_prefix(crate::html_convert::VALUE_EXPR_SENTINEL))
+            .unwrap_or(raw)
+            .trim()
+            .to_ascii_lowercase();
+        cleaned.is_empty() || cleaned == "true" || cleaned == "1" || cleaned == name
+    })
+}
+
+fn is_click_event(source_event: &str) -> bool {
+    let lower = source_event.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "onclick" | "on_click" | "click" | "@click" | "v-on:click"
+    )
+}
+
+fn is_js_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_' || first == '$') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+fn parse_js_state_literal(raw: &str) -> Option<StateLiteral> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 256 {
+        return None;
+    }
+    if s == "true" {
+        return Some(StateLiteral::Bool(true));
+    }
+    if s == "false" {
+        return Some(StateLiteral::Bool(false));
+    }
+    if (s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')) {
+        if s.len() < 2 {
+            return None;
+        }
+        let quote = s.as_bytes()[0];
+        let inner = &s[1..s.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                let esc = chars.next()?;
+                match esc {
+                    '\\' => out.push('\\'),
+                    '"' => out.push('"'),
+                    '\'' => out.push('\''),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    _ => return None,
+                }
+            } else if ch as u32 == u32::from(quote) {
+                return None;
+            } else {
+                out.push(ch);
+            }
+        }
+        return Some(StateLiteral::String(out));
+    }
+    let num_body = s.strip_prefix('-').unwrap_or(s);
+    if !num_body.is_empty() && num_body.bytes().all(|b| b.is_ascii_digit()) {
+        if let Ok(n) = s.parse::<i64>() {
+            return Some(StateLiteral::Int(n));
+        }
+    }
+    if let Some((whole, frac)) = num_body.split_once('.') {
+        if !whole.is_empty()
+            && !frac.is_empty()
+            && whole.bytes().all(|b| b.is_ascii_digit())
+            && frac.bytes().all(|b| b.is_ascii_digit())
+        {
+            if let Ok(f) = s.parse::<f64>() {
+                if f.is_finite() {
+                    return Some(StateLiteral::Float(f));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Bounded `O(n)` scanner extracting top-level React `useState` or Vue `ref` bindings
+/// with scalar literal initializers. Skips nested helper scopes, shadowed names, and
+/// non-literal initializers.
+fn extract_top_level_state_bindings(source: &str, is_vue: bool) -> Vec<ExtractedStateBinding> {
+    let limit = source.len().min(safety::MAX_BLOCK_SCAN_BYTES);
+    let mut scan_end = limit;
+    while scan_end > 0 && !source.is_char_boundary(scan_end) {
+        scan_end -= 1;
+    }
+    let slice = &source[..scan_end];
+    let bytes = slice.as_bytes();
+    let max_depth: usize = if is_vue { 0 } else { 1 };
+
+    let mut out: Vec<ExtractedStateBinding> = Vec::new();
+    let mut seen_vars: Vec<String> = Vec::new();
+    let mut shadowed_vars: Vec<String> = Vec::new();
+    let mut brace_depth: usize = 0;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        // Skip line comments
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Skip block comments
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        // Skip string/template literals
+        if b == b'"' || b == b'\'' || b == b'`' {
+            let q = b;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'{' {
+            brace_depth = brace_depth.saturating_add(1);
+            i += 1;
+            continue;
+        }
+        if b == b'}' {
+            brace_depth = brace_depth.saturating_sub(1);
+            i += 1;
+            continue;
+        }
+
+        // Check `const ` or `let ` at eligible top-level depth (byte-slice safe for multibyte UTF-8)
+        let kw_len = if bytes[i..].starts_with(b"const ") {
+            Some(6)
+        } else if bytes[i..].starts_with(b"let ") {
+            Some(4)
+        } else {
+            None
+        };
+        let is_word_start = i == 0
+            || !(bytes[i - 1].is_ascii_alphanumeric()
+                || bytes[i - 1] == b'_'
+                || bytes[i - 1] == b'$');
+
+        if let Some(klen) = kw_len {
+            if is_word_start {
+                let mut stmt_end = i + klen;
+                let mut paren = 0usize;
+                let mut bracket = 0usize;
+                while stmt_end < bytes.len() {
+                    let c = bytes[stmt_end];
+                    if c == b'"' || c == b'\'' {
+                        let q = c;
+                        stmt_end += 1;
+                        while stmt_end < bytes.len() {
+                            if bytes[stmt_end] == b'\\' {
+                                stmt_end = (stmt_end + 2).min(bytes.len());
+                                continue;
+                            }
+                            if bytes[stmt_end] == q {
+                                stmt_end += 1;
+                                break;
+                            }
+                            stmt_end += 1;
+                        }
+                        continue;
+                    }
+                    match c {
+                        b'(' => paren += 1,
+                        b')' => paren = paren.saturating_sub(1),
+                        b'[' => bracket += 1,
+                        b']' => bracket = bracket.saturating_sub(1),
+                        b';' | b'\n' if paren == 0 && bracket == 0 => break,
+                        b'{' if paren == 0 && bracket == 0 => break,
+                        _ => {}
+                    }
+                    stmt_end += 1;
+                }
+                let stmt = slice[i + klen..stmt_end].trim();
+                if let Some((lhs, rhs)) = stmt.split_once('=') {
+                    let lhs = lhs.trim();
+                    let rhs = rhs.trim();
+                    if !rhs.starts_with('=') {
+                        if !is_vue && lhs.starts_with('[') && lhs.ends_with(']') {
+                            let inner = &lhs[1..lhs.len() - 1];
+                            let mut parts = inner.split(',');
+                            if let (Some(v), Some(setter), None) =
+                                (parts.next(), parts.next(), parts.next())
+                            {
+                                let var_name = v.trim();
+                                let setter_name = setter.trim();
+                                if is_js_ident(var_name) && is_js_ident(setter_name) {
+                                    if seen_vars.iter().any(|s| s == var_name) {
+                                        shadowed_vars.push(var_name.to_string());
+                                    } else if brace_depth <= max_depth {
+                                        seen_vars.push(var_name.to_string());
+                                        if let Some(arg) =
+                                            extract_call_arg(rhs, &["useState", "React.useState"])
+                                        {
+                                            if let Some(lit) = parse_js_state_literal(arg) {
+                                                if out.len() < MAX_STATE_SLOTS {
+                                                    out.push(ExtractedStateBinding {
+                                                        var_name: var_name.to_string(),
+                                                        setter_name: Some(setter_name.to_string()),
+                                                        literal: lit,
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        shadowed_vars.push(var_name.to_string());
+                                    }
+                                }
+                            }
+                        } else if is_vue {
+                            let var_name = lhs.split(':').next().unwrap_or(lhs).trim();
+                            if is_js_ident(var_name) {
+                                if seen_vars.iter().any(|s| s == var_name) {
+                                    shadowed_vars.push(var_name.to_string());
+                                } else if brace_depth <= max_depth {
+                                    seen_vars.push(var_name.to_string());
+                                    if let Some(arg) = extract_call_arg(rhs, &["ref"]) {
+                                        if let Some(lit) = parse_js_state_literal(arg) {
+                                            if out.len() < MAX_STATE_SLOTS {
+                                                out.push(ExtractedStateBinding {
+                                                    var_name: var_name.to_string(),
+                                                    setter_name: None,
+                                                    literal: lit,
+                                                });
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    shadowed_vars.push(var_name.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                i = stmt_end.max(i + 1);
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if !shadowed_vars.is_empty() {
+        out.retain(|b| !shadowed_vars.iter().any(|s| s == &b.var_name));
+    }
+    out
+}
+
+fn extract_call_arg<'a>(rhs: &'a str, callees: &[&str]) -> Option<&'a str> {
+    let mut rest = None;
+    for callee in callees {
+        if let Some(after) = rhs.strip_prefix(callee) {
+            let after = after.trim_start();
+            if after.starts_with('(') || after.starts_with('<') {
+                rest = Some(after);
+                break;
+            }
+        }
+    }
+    let mut after = rest?;
+    // Skip optional TypeScript generic annotation `<...>`
+    if after.starts_with('<') {
+        let mut depth = 0usize;
+        let mut end_idx = None;
+        for (idx, ch) in after.char_indices() {
+            match ch {
+                '<' => depth += 1,
+                '>' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end_idx = Some(idx + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        after = after[end_idx?..].trim_start();
+    }
+    if !after.starts_with('(') {
+        return None;
+    }
+    let inner = &after[1..];
+    let mut depth = 1usize;
+    let mut in_quote: Option<u8> = None;
+    let mut escaped = false;
+    for (idx, &b) in inner.as_bytes().iter().enumerate() {
+        if let Some(q) = in_quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => in_quote = Some(b),
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(inner[..idx].trim());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn strip_arrow_wrapper(raw: &str) -> &str {
+    let mut s = raw.trim();
+    if let Some(idx) = s.find("=>") {
+        let head = s[..idx].trim();
+        let valid_head = head == "()"
+            || (head.starts_with('(')
+                && head.ends_with(')')
+                && is_js_ident(head[1..head.len() - 1].trim()))
+            || is_js_ident(head);
+        if valid_head {
+            s = s[idx + 2..].trim();
+        }
+    }
+    if s.starts_with('{') && s.ends_with('}') && s.len() >= 2 {
+        s = s[1..s.len() - 1].trim();
+    }
+    s.trim_end_matches(';').trim()
+}
+
+fn parse_deterministic_effect(
+    raw_handler: &str,
+    binding_map: &[StateBindingEntry],
+    state_slots: &[StateSlot],
+    losses: &mut LoweringLossCollector,
+) -> Option<DeterministicEffect> {
+    if binding_map.is_empty() {
+        return None;
+    }
+    let expr = strip_arrow_wrapper(raw_handler);
+    if expr.is_empty() || expr.contains(';') {
+        return None;
+    }
+
+    // 1) React setter call: `setX(arg)`
+    if let Some(open_idx) = expr.find('(') {
+        if expr.ends_with(')') {
+            let callee = expr[..open_idx].trim();
+            let arg = expr[open_idx + 1..expr.len() - 1].trim();
+            if is_js_ident(callee) {
+                if let Some(entry) = binding_map
+                    .iter()
+                    .find(|e| e.setter_name.as_deref() == Some(callee))
+                {
+                    let slot = state_slots.iter().find(|s| s.ident == entry.slot_ident)?;
+                    // Check boolean toggle: `!x` or `v => !v` / `(v) => !v`
+                    let is_toggle = if let Some(neg) = arg.strip_prefix('!') {
+                        neg.trim() == entry.js_var
+                    } else if let Some((p, body)) = arg.split_once("=>") {
+                        let p = p.trim().trim_start_matches('(').trim_end_matches(')').trim();
+                        let body = body.trim();
+                        is_js_ident(p) && body.strip_prefix('!').map(str::trim) == Some(p)
+                    } else {
+                        false
+                    };
+                    if is_toggle {
+                        if slot.value_type == StateValueType::Bool {
+                            return Some(DeterministicEffect::ToggleBool {
+                                slot_ident: slot.ident.clone(),
+                            });
+                        }
+                        losses.record(
+                            LoweringLossCategory::UnmappedToken,
+                            &format!("effect:type_mismatch:{}", slot.ident),
+                        );
+                        return None;
+                    }
+                    if let Some(lit) = parse_js_state_literal(arg) {
+                        if slot.value_type == lit.value_type() {
+                            return Some(DeterministicEffect::SetLiteral {
+                                slot_ident: slot.ident.clone(),
+                                value: lit,
+                            });
+                        }
+                        losses.record(
+                            LoweringLossCategory::UnmappedToken,
+                            &format!("effect:type_mismatch:{}", slot.ident),
+                        );
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2) Vue assignment: `x = rhs` or `x.value = rhs`
+    if let Some((lhs, rhs)) = expr.split_once('=') {
+        let lhs = lhs.trim();
+        let rhs = rhs.trim();
+        if !rhs.starts_with('=')
+            && !lhs.ends_with('!')
+            && !lhs.ends_with('<')
+            && !lhs.ends_with('>')
+        {
+            let var_name = lhs.strip_suffix(".value").unwrap_or(lhs).trim();
+            if let Some(entry) = binding_map.iter().find(|e| e.js_var == var_name) {
+                let slot = state_slots.iter().find(|s| s.ident == entry.slot_ident)?;
+                if let Some(neg) = rhs.strip_prefix('!') {
+                    let neg_var = neg.trim();
+                    if neg_var == entry.js_var
+                        || neg_var.strip_suffix(".value") == Some(entry.js_var.as_str())
+                    {
+                        if slot.value_type == StateValueType::Bool {
+                            return Some(DeterministicEffect::ToggleBool {
+                                slot_ident: slot.ident.clone(),
+                            });
+                        }
+                        losses.record(
+                            LoweringLossCategory::UnmappedToken,
+                            &format!("effect:type_mismatch:{}", slot.ident),
+                        );
+                        return None;
+                    }
+                }
+                if let Some(lit) = parse_js_state_literal(rhs) {
+                    if slot.value_type == lit.value_type() {
+                        return Some(DeterministicEffect::SetLiteral {
+                            slot_ident: slot.ident.clone(),
+                            value: lit,
+                        });
+                    }
+                    losses.record(
+                        LoweringLossCategory::UnmappedToken,
+                        &format!("effect:type_mismatch:{}", slot.ident),
+                    );
+                    return None;
+                }
+            }
+        }
+    }
+
+    None
 }
 
 fn extract_sentinel_ident<'a>(attrs: &'a [(String, Option<String>)], name: &str) -> Option<&'a str> {
@@ -1382,5 +1999,63 @@ export function SearchBar() {
         let sfc = "<script setup>const x = 1;</script><template><button>Hi</button></template>";
         let sfc_doc = lower_sfc(sfc, SfcFormat::Vue, "App.vue", "App", &CustomTokenMap::default());
         assert_eq!(sfc_doc.script_summaries.len(), 1);
+    }
+
+    #[test]
+    fn lowers_top_level_react_use_state_vue_ref_and_type_checked_deterministic_effects() {
+        let jsx = r#"
+// Multibyte UTF-8 comment — em-dash boundary check
+export function CounterPanel() {
+  const [open, setOpen] = useState(false);
+  const [count, setCount] = useState(0);
+  const [ratio, setRatio] = useState(1.5);
+  const [title, setTitle] = useState("Ready");
+  function nestedHelper() {
+    const [ignored, setIgnored] = useState(true);
+    return ignored;
+  }
+  return (
+    <div>
+      <button onClick={() => setOpen(!open)}>Toggle</button>
+      <button onClick={() => setCount(42)}>SetCount</button>
+      <button onClick={() => setRatio(2.25)}>SetRatio</button>
+      <button onClick={() => setTitle("Done")}>SetTitle</button>
+      <button onClick={() => setCount("oops")}>Mismatch</button>
+      <button disabled>Locked</button>
+    </div>
+  );
+}
+"#;
+        let doc = lower_jsx(jsx, "CounterPanel.tsx", "CounterPanel", &CustomTokenMap::default());
+        assert!(doc.contract.state_slots.iter().any(|s| s.ident == "open" && s.value_type == StateValueType::Bool));
+        assert!(doc.contract.state_slots.iter().any(|s| s.ident == "count" && s.value_type == StateValueType::Int));
+        assert!(doc.contract.state_slots.iter().any(|s| s.ident == "ratio" && s.value_type == StateValueType::Float && s.value_type.rust_type() == "f64"));
+        assert!(doc.contract.state_slots.iter().any(|s| s.ident == "title" && s.value_type == StateValueType::String));
+        assert!(!doc.contract.state_slots.iter().any(|s| s.ident == "ignored"));
+
+        assert!(doc.contract.actions.iter().any(|a| a.deterministic_effect == Some(DeterministicEffect::ToggleBool { slot_ident: "open".to_string() })));
+        assert!(doc.contract.actions.iter().any(|a| a.deterministic_effect == Some(DeterministicEffect::SetLiteral { slot_ident: "count".to_string(), value: StateLiteral::Int(42) })));
+        assert!(doc.contract.actions.iter().any(|a| a.deterministic_effect == Some(DeterministicEffect::SetLiteral { slot_ident: "ratio".to_string(), value: StateLiteral::Float(2.25) })));
+        assert!(doc.contract.actions.iter().any(|a| a.deterministic_effect == Some(DeterministicEffect::SetLiteral { slot_ident: "title".to_string(), value: StateLiteral::String("Done".to_string()) })));
+        let mismatch = doc.contract.actions.iter().find(|a| a.ident == "on_mismatch").unwrap();
+        assert!(mismatch.deterministic_effect.is_none());
+        assert!(doc.losses.entries().iter().any(|l| l.token.contains("effect:type_mismatch:count")));
+        assert!(!doc.contract.actions.iter().any(|a| a.ident == "on_locked"));
+
+        let vue = r#"
+<template>
+  <div>
+    <button @click="open = !open">Toggle</button>
+    <button @click="count = 7">Seven</button>
+  </div>
+</template>
+<script setup>
+const open = ref(false);
+const count = ref(0);
+</script>
+"#;
+        let vdoc = lower_sfc(vue, SfcFormat::Vue, "Panel.vue", "Panel", &CustomTokenMap::default());
+        assert!(vdoc.contract.actions.iter().any(|a| a.deterministic_effect == Some(DeterministicEffect::ToggleBool { slot_ident: "open".to_string() })));
+        assert!(vdoc.contract.actions.iter().any(|a| a.deterministic_effect == Some(DeterministicEffect::SetLiteral { slot_ident: "count".to_string(), value: StateLiteral::Int(7) })));
     }
 }

@@ -393,21 +393,44 @@ fn emit_egui_node_inner(
                             "{ind}if response.hovered() {{ ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }}"
                         );
                     }
-                    let comment = action_id
+                    let action_opt = action_id
                         .as_deref()
-                        .and_then(|id| doc.contract.actions.iter().find(|a| a.ident == id))
-                        .map(|a| {
-                            format!(
-                                "{}: {}",
-                                sanitize_comment(&a.source_event),
-                                sanitize_comment(&a.comment_summary)
-                            )
-                        })
-                        .unwrap_or_else(|| "handle button click".to_string());
-                    let _ = writeln!(
-                        out,
-                        "{ind}if response.clicked() {{ // TODO(rustport): {comment}\n{ind}}}"
-                    );
+                        .and_then(|id| doc.contract.actions.iter().find(|a| a.ident == id));
+                    if meta.is_disabled && action_opt.is_none() {
+                        // Statically disabled button with no custom handler: omit redundant click TODO.
+                    } else if let Some(effect) =
+                        action_opt.and_then(|a| a.deterministic_effect.as_ref())
+                    {
+                        match effect {
+                            crate::gui_ir::DeterministicEffect::SetLiteral { slot_ident, value } => {
+                                let _ = writeln!(
+                                    out,
+                                    "{ind}if response.clicked() {{\n{ind}    self.{slot_ident} = {};\n{ind}}}",
+                                    value.to_rust_expr()
+                                );
+                            }
+                            crate::gui_ir::DeterministicEffect::ToggleBool { slot_ident } => {
+                                let _ = writeln!(
+                                    out,
+                                    "{ind}if response.clicked() {{\n{ind}    self.{slot_ident} = !self.{slot_ident};\n{ind}}}"
+                                );
+                            }
+                        }
+                    } else {
+                        let comment = action_opt
+                            .map(|a| {
+                                format!(
+                                    "{}: {}",
+                                    sanitize_comment(&a.source_event),
+                                    sanitize_comment(&a.comment_summary)
+                                )
+                            })
+                            .unwrap_or_else(|| "handle button click".to_string());
+                        let _ = writeln!(
+                            out,
+                            "{ind}if response.clicked() {{ // TODO(rustport): {comment}\n{ind}}}"
+                        );
+                    }
                 }
                 LeafKind::Input => {
                     let enabled = !meta.is_disabled;
@@ -450,7 +473,7 @@ fn emit_egui_node_inner(
                 LeafKind::ImagePlaceholder => {
                     let _ = writeln!(
                         out,
-                        "{ind}ui.label(\"[image: {escaped_label}]\"); // TODO(rustport): load texture"
+                        "{ind}ui.label(\"[image: {escaped_label}]\"); // TODO(rustport): load texture via egui_extras::install_image_loaders or ctx.load_texture (TextureHandle)"
                     );
                 }
             }
@@ -644,12 +667,29 @@ fn emit_iced(doc: &GuiDocument) -> String {
     out.push_str("        match message {\n");
     for action in &doc.contract.actions {
         if let Some(variant) = variants.actions.get(&action.ident) {
-            let _ = writeln!(
-                out,
-                "            Message::{variant} => {{ // TODO(rustport): {}: {}\n            }}",
-                sanitize_comment(&action.source_event),
-                sanitize_comment(&action.comment_summary)
-            );
+            match action.deterministic_effect.as_ref() {
+                Some(crate::gui_ir::DeterministicEffect::SetLiteral { slot_ident, value }) => {
+                    let _ = writeln!(
+                        out,
+                        "            Message::{variant} => {{ self.{slot_ident} = {}; }}",
+                        value.to_rust_expr()
+                    );
+                }
+                Some(crate::gui_ir::DeterministicEffect::ToggleBool { slot_ident }) => {
+                    let _ = writeln!(
+                        out,
+                        "            Message::{variant} => {{ self.{slot_ident} = !self.{slot_ident}; }}"
+                    );
+                }
+                None => {
+                    let _ = writeln!(
+                        out,
+                        "            Message::{variant} => {{ // TODO(rustport): {}: {}\n            }}",
+                        sanitize_comment(&action.source_event),
+                        sanitize_comment(&action.comment_summary)
+                    );
+                }
+            }
         }
     }
     for slot in &doc.contract.state_slots {
@@ -1173,4 +1213,36 @@ mod tests {
         assert!(iced_code.contains("VisibleA") && iced_code.contains("VisibleB"), "{iced_code}");
     }
 
+    #[test]
+    fn emits_runnable_deterministic_effects_omits_disabled_todo_and_adds_egui_image_hint() {
+        let jsx = r#"
+export function Controls() {
+  const [open, setOpen] = useState(false);
+  const [score, setScore] = useState(1.5);
+  return (
+    <div>
+      <img src="/logo.png" alt="Logo" />
+      <button onClick={() => setOpen(!open)}>Toggle</button>
+      <button onClick={() => setScore(9.5)}>Boost</button>
+      <button disabled>DisabledOnly</button>
+    </div>
+  );
+}
+"#;
+        let doc = crate::gui_ir::lower_jsx(jsx, "Controls.tsx", "Controls", &CustomTokenMap::default());
+        let egui_code = emit_gui_module(&doc, NativeGuiTarget::Egui);
+        assert!(egui_code.contains("pub score: f64,"), "{egui_code}");
+        assert!(egui_code.contains("self.open = !self.open;"), "{egui_code}");
+        assert!(egui_code.contains("self.score = 9.5_f64;"), "{egui_code}");
+        assert!(egui_code.contains("egui_extras::install_image_loaders"), "{egui_code}");
+        assert!(egui_code.contains("TextureHandle"), "{egui_code}");
+        assert!(!egui_code.contains("TODO(rustport): onclick: button clicked"), "{egui_code}");
+
+        let iced_code = emit_gui_module(&doc, NativeGuiTarget::Iced);
+        assert!(iced_code.contains("pub score: f64,"), "{iced_code}");
+        assert!(iced_code.contains("self.open = !self.open;"), "{iced_code}");
+        assert!(iced_code.contains("self.score = 9.5_f64;"), "{iced_code}");
+        assert!(iced_code.contains("Task::none()"), "{iced_code}");
+        assert!(!iced_code.contains("OnDisabledOnly"), "{iced_code}");
+    }
 }
