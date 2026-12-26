@@ -3,11 +3,11 @@
   "tool": "rustport",
   "framework": "slint",
   "truncated": false,
-  "converted_modules": [],
+  "converted_modules": ["ui/converted/index.slint"],
   "preexisting_modules": [],
-  "module_sources": [],
+  "module_sources": [{"module": "ui/converted/index.slint", "source": "index.html"}],
   "styles": [],
   "assets": [],
   "warnings": [],
-  "pending": [{"path": "package.json", "status": "unclassified"}, {"path": "index.html", "status": "skipped", "reason": "framework_no_html_target"}]
+  "pending": [{"path": "package.json", "status": "unclassified"}]
 }

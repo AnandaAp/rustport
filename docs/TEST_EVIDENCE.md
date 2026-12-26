@@ -362,7 +362,7 @@ Verification of the `v0.3.2` Setup Detection Hotfix & Hermes Agent release (`src
 
 Verification of the `v0.3.3` Interactive Native GUI Lowering, Slint `1.9` Emitter, Monorepo Workspaces + `rustport.toml` v2, and Hybrid External Plugin Refresh milestone (`src/setup.rs`, `src/update.rs`, `src/gui_ir.rs`, `src/gui_emit.rs`, `src/templates.rs`, `src/verify.rs`, `src/scanner.rs`, `src/config.rs`, `src/porter/`, `src/mcp.rs`, `src/main.rs`), hardened via independent parallel `@egm` Goldfish security and documentation drift audits on `feat/v0.3.3-beta01` / `beta02`:
 
-- **Test totals (`cargo test --locked`):** **342 passed, 0 failed** (**272** lib + **1** bin + **69** integration/E2E)
+- **Test totals (`cargo test --locked`):** **343 passed, 0 failed** (**273** lib + **1** bin + **69** integration/E2E)
   - `src/lib.rs` unit tests: **272 passed** (adds 33 unit tests covering `external_outdated` semver checks, `--update-local-plugins` fail-closed marketplace/git/symlink/reparse/lock gates, structured `--dry-run --json` probe, `DeterministicEffect` state/`onClick` lowering & slot-type safety, Slint `escape_slint_string` / `sanitize_slint_ident` / delimiter-stack verification, bounded `package.json` & `pnpm-workspace.yaml` discovery + exclude filtering, `rustport.toml` v2 parsing/precedence/Windows reserved-name checks, and `-`/`_`-normalized crate slug collision deduplication)
   - `src/main.rs` unit tests: **1 passed**
   - `tests/cli_instrumentation.rs`: **32 passed** (adds `--update-local-plugins` without `--refresh` exit-2, `--workspace`/`--no-workspace` mutual exclusion, and updated JSON snapshots)
