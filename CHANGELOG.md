@@ -4,6 +4,12 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1-rc.3] - 2026-12-26
+
+### Security & Fixes
+- **Crate-wide BiDi & control-char hardening (`src/safety.rs`, `src/gui_ir.rs`)**: Hardened `safety::escape_rust_str` to strip Unicode BiDi/zero-width overrides and escape `0x7F` (`c.is_control()`) across all 25 codegen call sites, and aligned `<input value="...">` initialization in `src/gui_ir.rs` with `safety::escape_rust_string_literal`.
+- **Rust delimiter scanner escape & artifact path normalization (`src/verify.rs`)**: Fixed `'\''` escaped single-quote char literal desync and multi-byte UTF-8 string escape stepping in `has_balanced_rust_delimiters`, and normalized `./` / `\` separators before matching `GATED_ARTIFACTS` in `PORTING_MANIFEST.json`.
+
 ## [0.3.1-rc.2] - 2026-12-26
 
 ### Fixed

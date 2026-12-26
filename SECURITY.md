@@ -31,5 +31,5 @@ the Dioxus/Leptos versions written into a generated `Cargo.toml`),
 and anything requiring an attacker who already controls the account
 running rustport.
 
-See [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md) for the `v0.1.2`-`v0.3.1-rc.2`
+See [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md) for the `v0.1.2`-`v0.3.1-rc.3`
 audit scope, findings, fixes, and residual risks.

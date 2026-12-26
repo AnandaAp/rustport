@@ -1066,13 +1066,16 @@ pub fn open_staged_write_nofollow(
 pub fn escape_rust_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
+        if is_bidi_or_zero_width(ch) {
+            continue;
+        }
         match ch {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
             c => out.push(c),
         }
     }
@@ -1644,5 +1647,11 @@ mod tests {
         assert!(!comment.contains('\r'));
         assert!(!comment.contains('\u{202E}'));
         assert_eq!(format_single_line_comment(" \n\u{202E}\u{FEFF} "), "//");
+
+        let esc_std = escape_rust_str("abc\u{202E}\u{200B}\u{FEFF}\x7fdef");
+        assert!(!esc_std.contains('\u{202E}'));
+        assert!(!esc_std.contains('\u{200B}'));
+        assert!(!esc_std.contains('\u{FEFF}'));
+        assert!(esc_std.contains("\\u{7f}"));
     }
 }

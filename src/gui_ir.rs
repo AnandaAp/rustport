@@ -758,7 +758,7 @@ impl<'a> LowerCtx<'a> {
                     let initial_literal = if init_val.is_empty() {
                         "String::new()".to_string()
                     } else {
-                        format!("String::from(\"{}\")", safety::escape_rust_str(init_val))
+                        format!("String::from(\"{}\")", safety::escape_rust_string_literal(init_val))
                     };
                     let state_slot_id = self.alloc_state_slot(
                         name_hint,

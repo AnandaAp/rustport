@@ -475,7 +475,7 @@ native GUI layout/widget hints in `src/porter/gui_hints.rs`):
    seeded-LCG mutation fuzz coverage (`mutated_gui_hints_never_panics_seeded_lcg`,
    bringing the crate to 10 fuzz suites).
 
-## `v0.3.1` Security Audit & Hardening (PR #1–#3 & `beta02`–`rc02`)
+## `v0.3.1` Security Audit & Hardening (PR #1–#3 & `beta02`–`rc03`)
 
 Hardening controls introduced for the unified UI & Tailwind lowering pipeline:
 
@@ -508,3 +508,4 @@ Hardening controls introduced for the unified UI & Tailwind lowering pipeline:
 4. **Native GUI IR, JSX sentinel stripping, bounded hooks & MCP `32 KiB` cap (`src/gui_ir.rs`, `src/gui_emit.rs`, `src/jsx_convert.rs`, `src/mcp.rs`, `src/verify.rs`):**
    Bounds Two-Tier GUI IR traversal at `MAX_GUI_IR_DEPTH`, allowlists inline `style=""` properties, strips internal JSX sentinels (`\u{2}`/`\u{3}`) across `parse_bool_attr`, `find_literal_attr`, `extract_sentinel_ident`, and `extract_static_class_tokens` (recording `style:dynamic` / `dynamic_class` lowering losses rather than leaking sentinels into generated Rust), deduplicates cross-namespace `iced` `Message` variants while guarding `Self`, bounds `hook_todo_count` scans in `status`/`verify` to a 16 MiB cumulative read cap, enforces deterministic UTF-8-safe `32 KiB` MCP output truncation (`output_truncated`, `truncated_files_count`), and keeps `verify` artifact-gated for backward compatibility with `v0.3.0` repositories.
 5. **`v0.3.1-rc.2` cumulative EGM hardening (`src/templates.rs`, `src/gui_emit.rs`, `src/porter/mod.rs`, `src/verify.rs`)**: UTF-8 `ch.len_utf8()` escape stepping in `ensure_tailwind_v4_source_directive`, `iced` struct collision guard (`Message`/`Task`/`Element`/`Color`/`Border`/`Padding`/`Background`), `escape_rust_string_literal` BiDi/zero-width stripping in `egui`/`iced` leaves, `finite_f32` float guards, hidden grid child parity + `num_columns.max(1)`, `written_files` deduplication, and `lowering_loss_totals`-backed `verify` counts.
+6. **`v0.3.1-rc.3` final RC hardening (`src/safety.rs`, `src/gui_ir.rs`, `src/verify.rs`)**: Crate-wide BiDi/zero-width stripping and `c.is_control()` escaping in `safety::escape_rust_str`, `escape_rust_string_literal` in `gui_ir` input initializers, `'\''` char-literal + multi-byte string-escape fixes in `has_balanced_rust_delimiters`, and cross-platform separator normalization for `GATED_ARTIFACTS`.

@@ -631,8 +631,10 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
                             if let Some(json::Value::Array(arts)) = mval.get("generated_artifacts") {
                                 for item in arts {
                                     if let json::Value::String(path) = item {
-                                        if GATED_ARTIFACTS.iter().any(|g| g == path) {
-                                            registered_gated_artifacts.insert(path.clone());
+                                        let norm = path.replace('\\', "/");
+                                        let norm = norm.trim_start_matches("./");
+                                        if GATED_ARTIFACTS.contains(&norm) {
+                                            registered_gated_artifacts.insert(norm.to_string());
                                         }
                                     }
                                 }
@@ -1093,7 +1095,10 @@ fn has_balanced_rust_delimiters(src: &str) -> bool {
                 let mut closed = false;
                 while i < len {
                     if bytes[i] == b'\\' {
-                        i = (i + 2).min(len);
+                        i += 1;
+                        if let Some(ch) = src[i..].chars().next() {
+                            i += ch.len_utf8();
+                        }
                     } else if bytes[i] == b'"' {
                         i += 1;
                         closed = true;
@@ -1110,6 +1115,9 @@ fn has_balanced_rust_delimiters(src: &str) -> bool {
                 // Distinguish char literal ('a', '🦀', '\n', '\'') from lifetime ('a, '_).
                 if i + 2 < len && bytes[i + 1] == b'\\' {
                     i += 2;
+                    if let Some(ch) = src[i..].chars().next() {
+                        i += ch.len_utf8();
+                    }
                     while i < len && bytes[i] != b'\'' && bytes[i] != b'\n' {
                         i += 1;
                     }
@@ -1409,6 +1417,8 @@ mod tests {
         assert!(has_balanced_rust_delimiters(r##"fn f() { let s = r#"\"#; }"##));
         assert!(has_balanced_rust_delimiters(r##"fn f() { let s = r#""}"#; }"##));
         assert!(has_balanced_rust_delimiters(r##"fn f() { let b = br#"{"#; }"##));
+        assert!(has_balanced_rust_delimiters("fn f<'a>(x: &'a str) { let q = ('\\'', '}'); }"));
+        assert!(has_balanced_rust_delimiters("fn f() { let s = \"a\\\u{00e9}{\"; }"));
         assert!(has_balanced_rust_delimiters("fn f() { let s = ['🦀', '{', '\\'']; }"));
         assert!(has_balanced_rust_delimiters("fn f<'a>(x: &'a str) -> &'a str { /* /* { */ */ x }"));
         assert!(!has_balanced_rust_delimiters("fn f() {} let s = \"unclosed"));
