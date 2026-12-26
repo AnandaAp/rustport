@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "tool": "rustport",
-  "source_root": "examples/ported-ops-workbench-app/source",
+  "source_root": "C:/Users/anand/StudioProjects/LocalMachine/rustport/examples/ported-ops-workbench-app/source",
   "framework": {"id": "egui", "name": "egui (eframe)", "category": "Desktop + Web WASM (Immediate Mode)", "targets": ["desktop", "web-wasm"], "description": "Fast pure Rust immediate-mode GUI that compiles cleanly to native Desktop and Web (WASM via WebGL/WebGPU).", "pros": ["Fast to build internal tools, dashboards, inspectors, and editors", "Runs on both native Desktop and Web WASM from one codebase", "Minimal setup and fast iteration for a Rust GUI framework"], "cons": ["Not suited for pixel-perfect HTML/CSS layouts or SEO websites", "Complex visual styling is more limited than web CSS", "Less suited for consumer mobile apps"], "best_for": "Internal tools, debug dashboards, audio/video/3D editors, and dev utilities.", "maturity": "High (active)", "auto_html_convert": false},
   "target_crate_version": "0.31",
   "tailwind_version": "v4",

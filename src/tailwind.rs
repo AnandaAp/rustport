@@ -396,15 +396,16 @@ impl LoweringLossCollector {
         let mut lines = Vec::new();
         let total_unique = self.unique_count();
         for ((cat, tok), occ) in self.counts.iter().take(MAX_FILE_LOSS_COMMENTS) {
+            let label = match cat {
+                LoweringLossCategory::UnmappedToken => "unmapped token",
+                LoweringLossCategory::CssEffect => "unmapped css_effect",
+                LoweringLossCategory::CosmeticBreakpoint => "unmapped cosmetic_breakpoint",
+                LoweringLossCategory::InlineStyle => "unmapped inline_style",
+            };
             let msg = if *occ > 1 {
-                format!(
-                    "TODO(rustport): unmapped {} `{}` (x{})",
-                    cat.as_str(),
-                    tok,
-                    occ
-                )
+                format!("TODO(rustport): {label} `{tok}` (x{occ})")
             } else {
-                format!("TODO(rustport): unmapped {} `{}`", cat.as_str(), tok)
+                format!("TODO(rustport): {label} `{tok}`")
             };
             lines.push(safety::format_single_line_comment(&msg));
         }

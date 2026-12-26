@@ -1,6 +1,6 @@
 # Porting Plan: source -> iced
 
-- **Source (read-only):** `\\?\examples\ported-ops-workbench-app\source`
+- **Source (read-only):** `\\?\C:\Users\anand\StudioProjects\LocalMachine\rustport\examples\ported-ops-workbench-app\source`
 - **Detected stack:** React (Web), Vite (Web)
 - **Target framework:** **iced** (`iced`) -> Desktop + Web WASM (Retained / Elm-like)
 - **Targets:** desktop, web-wasm

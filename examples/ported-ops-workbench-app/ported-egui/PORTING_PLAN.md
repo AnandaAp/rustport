@@ -1,6 +1,6 @@
 # Porting Plan: source -> egui (eframe)
 
-- **Source (read-only):** `\\?\examples\ported-ops-workbench-app\source`
+- **Source (read-only):** `\\?\C:\Users\anand\StudioProjects\LocalMachine\rustport\examples\ported-ops-workbench-app\source`
 - **Detected stack:** React (Web), Vite (Web)
 - **Target framework:** **egui (eframe)** (`egui`) -> Desktop + Web WASM (Immediate Mode)
 - **Targets:** desktop, web-wasm

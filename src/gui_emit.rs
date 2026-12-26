@@ -47,13 +47,21 @@ fn emit_header_comments(out: &mut String, doc: &GuiDocument, target_label: &str)
     for s in &doc.script_summaries {
         let _ = writeln!(out, "// TODO(rustport): {}", sanitize_comment(s));
     }
+    let mut opaque_counts: std::collections::BTreeMap<(String, String), usize> =
+        std::collections::BTreeMap::new();
     for span in &doc.opaque_spans {
-        let _ = writeln!(
-            out,
-            "// TODO(rustport): opaque span {:?} ({:?})",
-            span.kind,
-            span.reason
-        );
+        let key = (format!("{:?}", span.kind), format!("{:?}", span.reason));
+        *opaque_counts.entry(key).or_insert(0) += 1;
+    }
+    for ((kind, reason), count) in opaque_counts {
+        if count > 1 {
+            let _ = writeln!(
+                out,
+                "// TODO(rustport): opaque span {kind} ({reason}) (x{count})"
+            );
+        } else {
+            let _ = writeln!(out, "// TODO(rustport): opaque span {kind} ({reason})");
+        }
     }
     for comment in doc.losses.format_file_comments() {
         let _ = writeln!(out, "{comment}");
