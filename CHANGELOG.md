@@ -4,6 +4,23 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-26
+
+### Added
+- **Hermes Agent harness support (`src/setup.rs`, `src/completions.rs`)**: Added `hermes` / `hermes-agent` (`~/.hermes/skills/rustport`, `mcp.hermes.yaml` with `HERMES_SNIPPET_YAML`, read-only `~/.hermes/config.yaml` detection, and bash/zsh/fish/PowerShell completions), expanding `rustport setup` from 7 to **8** supported harnesses.
+- **Read-only existing plugin & native MCP detection across all 8 harnesses (`src/setup.rs`)**: `rustport setup --list` (additive `plugin_installed` / `mcp_installed` JSON fields and human status badges), `rustport setup` (`already_configured` / `already_installed`), and `rustport setup --refresh` (`external_plugin` / `native_mcp_ok`) now recognize harness-managed plugin bundles and native MCP configs (`mcp_config.json`, `settings.json`, `.mcp.json`, `config.toml`, `mcp.json`, `opencode.json`, `config.yaml`) without modifying user config files.
+
+### Fixed
+- **Modern Antigravity skill & plugin bundle paths (`src/setup.rs`)**: Updated primary Antigravity skill paths to `~/.gemini/config/skills/rustport` (global) and `.agents/skills/rustport` (project), added `.gemini/config` and `.gemini/antigravity-cli` detection markers, and scanned alternate/legacy skill paths (`.gemini/antigravity/skills/rustport`, `.gemini/antigravity/global_skills/rustport`, `.gemini/antigravity-cli/skills/rustport`, `.agent/skills/rustport`) during `setup`, `setup --list`, and `setup --refresh`.
+- **Zero-disk-touch skip atomicity & project canonical overlap (`src/setup.rs`)**: Deferred pre-validation and directory creation until after skip detection so an all-skipped `rustport setup` never touches disk, and deduplicated `.agents/skills/rustport` when `Antigravity` and `Generic` overlap in project scope across both `--copy` and `--symlink` modes.
+
+### Security
+- **Ancestor symlink, canonical skill-symlink & disabled-config hardening (`src/setup.rs`)**: Enforced full relative ancestor symlink/reparse-point validation (`relative_ancestors_no_symlink`) + `open_file_nofollow` + `1 MiB` read cap on read-only config inspection, validated canonical symlink targets in `inspect_skill_dir_present`, and upgraded `config_mentions_rustport` to use structural `json::parse` and comment/disabled-aware TOML/YAML parsing.
+
+### Documentation
+- **Login Portal example suite & porting benchmarks (`examples/ported-login-*`, `docs/BENCHMARKS.md`, `docs/benchmarks-chart.png`)**: Added 8 low-to-medium complexity Login Portal examples covering all 8 supported Rust target frameworks (`dioxus`, `leptos`, `yew`, `egui`, `iced`, `slint`, `tauri`, `axum`) and all major source stacks (`React 19 + Next.js`, `SvelteKit`, `Vue 3 SFC + Astro`, `HTML + Tailwind v4`, `React TSX`, `Qt QML`, `Electron IPC`, `Express + FastAPI + Go net/http`) with `1280x720` before/after `preview.png` visuals, plus end-to-end release benchmarks across all 18 examples / 22 runs (**22 / 22 `verify` PASS**, `1.15 ms – 4.94 ms` median `port` latency).
+- **Full `v0.3.2` doc, schema & roadmap parity**: Synced `src/lib.rs`, `README.md`, `AGENTS.md`, `CONTEXT.md`, `llms.txt`, `SECURITY.md`, `skills/rustport/SKILL.md`, `docs/JSON_SCHEMA.md`, `docs/ROADMAP.md` (shifted `v0.3.3`–`v0.3.5` and added `v0.4.x` Rust 2024 roadmap), `docs/SECURITY_AUDIT.md`, `docs/TEST_EVIDENCE.md`, and all 12 manifests (including visual before/after porting previews in `README.md` and `src/lib.rs` framework-table sync for `egui`/`iced`/`slint`; `301` passing tests).
+
 ## [0.3.1] - 2026-12-26
 
 ### Added

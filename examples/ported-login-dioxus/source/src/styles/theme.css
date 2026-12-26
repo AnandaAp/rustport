@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand: #2563eb;
+  --color-surface: #0f172a;
+  --color-danger: #ef4444;
+}
+
+.auth-shell {
+  min-height: 100vh;
+  background: var(--color-surface);
+}

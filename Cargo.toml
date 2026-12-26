@@ -1,6 +1,6 @@
 [package]
 name = "rustport"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 description = "Scan React/Next/Vue/Nuxt/Svelte/Angular/Astro/Electron/Node/Python/Go/C/C++/C# apps, convert HTML/JSX/SFC UI, scaffold ports to 8 Rust frameworks. Agent-safe std-only CLI + MCP."
 license-file = "LICENSE"

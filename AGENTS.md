@@ -11,7 +11,7 @@ Pure-Rust, zero-dependency CLI + MCP server for scanning Web, Desktop & Backend 
 | [Cargo.toml](Cargo.toml) | Zero-dependency package manifest and release profile |
 | `src/` | All Rust source modules (`lib.rs`, `main.rs`, `src/porter/` submodules, and core modules); see [CONTEXT.md](CONTEXT.md#modules) |
 | `tests/` | [porting_matrix.rs](tests/porting_matrix.rs) (12-stack matrix), [cli_instrumentation.rs](tests/cli_instrumentation.rs) (CLI flags, schema, symlink/injection guards), [fixture_corpus.rs](tests/fixture_corpus.rs) (8 hand-written project trees under `tests/fixtures/`), and [real_world_cases.rs](tests/real_world_cases.rs) (E2E & adversarial regression suites) |
-| `docs/` | [TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md): recorded test matrix and raw `cargo test` output (linked from `README.md`); [JSON_SCHEMA.md](docs/JSON_SCHEMA.md): stable `schema_version: 1` JSON fields/types/exit codes; [SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md): `v0.1.2`-`v0.3.1` security audits, hardening & residual risks; [ROADMAP.md](docs/ROADMAP.md): `v0.2.x` -> `v0.3.x` release plan & invariants |
+| `docs/` | [TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md): recorded test matrix and raw `cargo test` output (linked from `README.md`); [JSON_SCHEMA.md](docs/JSON_SCHEMA.md): stable `schema_version: 1` JSON fields/types/exit codes; [SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md): `v0.1.2`-`v0.3.2` security audits, hardening & residual risks; [ROADMAP.md](docs/ROADMAP.md): `v0.2.x` -> `v0.4.x` release plan & invariants |
 | `examples/` | Committed `source/` + `ported/` scaffolds and visual previews for all 8 target frameworks (see [examples/README.md](examples/README.md); excluded from crates.io) |
 | `SECURITY.md` | Vulnerability reporting policy |
 | `skills/` | [skills/rustport/SKILL.md](skills/rustport/SKILL.md): reusable agent skill for running `rustport` |
@@ -76,7 +76,7 @@ $BIN convert-sfc --input /path/to/App.vue --target dioxus --component App
 $BIN status --output /path/to/output --json   # read-only progress summary & next_batch from PORTING_STATE.json
 $BIN verify --output /path/to/output [--limit N] [--strict] [--json]   # read-only drift, orphan, symlink, and {{rustport:...}} audit (--strict exits 1 on drift)
 $BIN update --json   # offline-safe version metadata & SemVer check (interactive TTY also supports live curl check + safe cargo auto-upgrade + automatic setup --refresh; MCP update stays strictly offline)
-$BIN setup [--refresh] [-a|--agent <ID|all>]... [-g|--global] [--mcp|--skip-mcp] [--plugin|--skip-plugin] [--copy|--symlink] [-l|--list] [-y|--yes] [--dry-run] [--json]   # optional standalone MCP snippets & SKILL.md (`--refresh` updates only outdated installed files; never edits user agent configs; suppress first-run TTY onboarding via --no-prompt, CI=true, or RUSTPORT_NO_ONBOARD=1)
+$BIN setup [--refresh] [-a|--agent <ID|all>]... [-g|--global] [--mcp|--skip-mcp] [--plugin|--skip-plugin] [--copy|--symlink] [-l|--list] [-y|--yes] [--dry-run] [--json]   # optional standalone MCP snippets & SKILL.md across 8 harnesses incl. Hermes (`--refresh` updates outdated installed files & detects read-only native MCP/plugin bundles; never edits user agent configs; suppress first-run TTY onboarding via --no-prompt, CI=true, or RUSTPORT_NO_ONBOARD=1)
 $BIN doctor --json
 $BIN completions bash
 $BIN mcp   # MCP server over stdio (tools: scan, frameworks, doctor, convert_*, port dry-run by default, status, verify, update; prompts: port-project, continue-port)

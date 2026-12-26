@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "framework": "axum",
+  "truncated": false,
+  "converted_modules": [],
+  "preexisting_modules": [],
+  "module_sources": [],
+  "styles": [],
+  "assets": [],
+  "warnings": [],
+  "pending": [{"path": "api/mfa_fastapi.py", "status": "pending"}, {"path": "internal/oauth_go.go", "status": "pending"}, {"path": "src/auth_express.ts", "status": "pending"}, {"path": "package.json", "status": "unclassified"}]
+}

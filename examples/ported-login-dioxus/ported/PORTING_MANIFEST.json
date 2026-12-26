@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "source_root": "examples/ported-login-dioxus/source",
+  "framework": {"id": "dioxus", "name": "Dioxus", "category": "Cross-platform (Web WASM + Desktop + Mobile)", "targets": ["web-wasm", "desktop", "mobile", "ssr"], "description": "React-inspired pure Rust framework (RSX + hooks) for building a single codebase targeting Web (WASM), Desktop, and Mobile.", "pros": ["Single codebase for Web (WASM), Desktop, and Mobile", "RSX syntax and hooks feel familiar to React/JS developers", "Supports automatic HTML/JSX/SFC -> RSX conversion in rustport", "Fullstack SSR and server functions available out of the box"], "cons": ["Ready-made UI component ecosystem is smaller than React/npm", "Compile times are heavier than JS/Vite toolchains", "WASM bundle size is larger than vanilla JS frontends"], "best_for": "Web and desktop apps aiming for a 100% pure Rust single codebase.", "maturity": "High (active)", "auto_html_convert": true},
+  "target_crate_version": null,
+  "tailwind_version": "v4",
+  "detected_stacks": ["Next.js (Web)", "React (Web)"],
+  "html_files": [],
+  "jsx_files": ["app/login/page.tsx", "app/register/page.tsx", "src/components/AuthBadge.tsx"],
+  "sfc_files": [],
+  "css_files": ["src/styles/theme.css"],
+  "asset_files": ["public/brand-mark.svg"],
+  "code_files_pending_port": ["app/login/page.tsx", "app/register/page.tsx", "src/components/AuthBadge.tsx"],
+  "excluded_files": [],
+  "lowering_loss_totals": {"cosmetic_breakpoint": 0, "css_effect": 0, "inline_style": 0, "unmapped_token": 0},
+  "lowering_losses": [],
+  "warnings": []
+}

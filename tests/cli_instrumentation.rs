@@ -203,7 +203,7 @@ fn json_schema_key_sets_are_stable() {
     assert_eq!(setup.get("mcp"), Some(&rustport::json::Value::Bool(true)));
     assert_eq!(setup.get("plugin"), Some(&rustport::json::Value::Bool(false)));
     if let Some(rustport::json::Value::Array(items)) = setup.get("items") {
-        assert_eq!(items.len(), 7);
+        assert_eq!(items.len(), 8);
         assert_eq!(
             json_keys(&items[0]),
             ["agent", "label", "kind", "detected", "snippet_path", "target_hint", "action", "snippet"]
@@ -252,6 +252,24 @@ fn json_schema_key_sets_are_stable() {
         json_keys(&setup_list),
         ["schema_version", "tool", "command", "scope", "agents"]
     );
+    if let Some(rustport::json::Value::Array(agents)) = setup_list.get("agents") {
+        assert_eq!(agents.len(), 8);
+        assert_eq!(
+            json_keys(&agents[0]),
+            [
+                "agent",
+                "label",
+                "detected",
+                "plugin_installed",
+                "mcp_installed",
+                "mcp_snippet",
+                "skill_dir",
+                "target_hint",
+            ]
+        );
+    } else {
+        panic!("setup --list --json missing agents array");
+    }
 }
 
 #[test]

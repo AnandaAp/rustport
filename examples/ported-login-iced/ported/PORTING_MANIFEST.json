@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "source_root": "examples/ported-login-iced/source",
+  "framework": {"id": "iced", "name": "iced", "category": "Desktop + Web WASM (Retained / Elm-like)", "targets": ["desktop", "web-wasm"], "description": "Cross-platform pure Rust GUI using an Elm-inspired architecture (State -> Update -> View) with a native GPU renderer.", "pros": ["Clean, predictable Elm-style unidirectional state architecture", "Smooth native GPU rendering with low memory usage", "Battle-tested in large projects (e.g. COSMIC Desktop)"], "cons": ["Smaller widget ecosystem than web or Qt", "Requires UI redesign when porting from HTML/CSS", "API still sees breaking changes across releases"], "best_for": "Modern native desktop apps with strict, predictable state management.", "maturity": "Medium-High (active)", "auto_html_convert": false},
+  "target_crate_version": "0.13",
+  "tailwind_version": "v4",
+  "detected_stacks": ["React (Web)"],
+  "html_files": [],
+  "jsx_files": ["src/SessionBanner.tsx", "src/VaultLogin.tsx"],
+  "sfc_files": [],
+  "css_files": ["src/vault.css"],
+  "asset_files": [],
+  "code_files_pending_port": ["src/SessionBanner.tsx", "src/VaultLogin.tsx"],
+  "excluded_files": [],
+  "lowering_loss_totals": {"cosmetic_breakpoint": 0, "css_effect": 0, "inline_style": 0, "unmapped_token": 2},
+  "lowering_losses": [{"category": "unmapped_token", "token": "max-w-md", "occurrences": 1}, {"category": "unmapped_token", "token": "min-h-screen", "occurrences": 1}],
+  "warnings": []
+}

@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "source_root": "examples/ported-login-tauri/source",
+  "framework": {"id": "tauri", "name": "Tauri v2", "category": "Hybrid Desktop (Rust backend + Web UI)", "targets": ["desktop", "mobile"], "description": "Lightweight Electron alternative: Rust core/backend paired with your existing Web UI (HTML/CSS/JS/React/Vue).", "pros": ["Fastest migration path for Electron/Web apps while keeping the UI identical", "Much smaller installer size and RAM footprint than Electron", "Uses the operating system's native WebView"], "cons": ["UI layer remains HTML/CSS/JS rather than 100% pure Rust", "Minor rendering differences across OS WebViews (WebKitGTK vs WebView2)", "Still requires a frontend build step if the UI uses a JS framework"], "best_for": "Migrating Electron or web apps to lightweight desktop without rewriting the UI.", "maturity": "High (production)", "auto_html_convert": false},
+  "target_crate_version": null,
+  "tailwind_version": null,
+  "detected_stacks": ["Electron (Desktop)"],
+  "html_files": ["renderer/login.html"],
+  "jsx_files": [],
+  "sfc_files": [],
+  "css_files": ["renderer/login.css"],
+  "asset_files": [],
+  "code_files_pending_port": ["main/auth-ipc.ts", "preload/bridge.ts"],
+  "excluded_files": [],
+  "lowering_loss_totals": {"cosmetic_breakpoint": 0, "css_effect": 0, "inline_style": 0, "unmapped_token": 0},
+  "lowering_losses": [],
+  "warnings": []
+}

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8" />
+  <title>Ops Console Login</title>
+  <link rel="stylesheet" href="src/auth.css" />
+</head>
+<body class="bg-slate-950 text-slate-100 p-6">
+  <main class="max-w-lg mx-auto rounded-xl bg-slate-900 p-6 border border-slate-800">
+    <header class="mb-4">
+      <h1 class="text-2xl font-bold text-white">Ops Console Sign In</h1>
+      <p class="text-sm text-slate-400">Authenticate to manage cluster nodes and telemetry</p>
+    </header>
+    <form class="flex flex-col gap-4">
+      <label class="text-sm text-slate-200">
+        Operator Email
+        <input type="email" name="email" placeholder="ops@acme.internal" class="w-full rounded bg-slate-800 px-3 py-2 text-white" />
+      </label>
+      <label class="text-sm text-slate-200">
+        Passphrase
+        <input type="password" name="password" placeholder="************" class="w-full rounded bg-slate-800 px-3 py-2 text-white" />
+      </label>
+      <label class="text-sm text-slate-200">
+        Cluster Region
+        <select name="region" class="w-full rounded bg-slate-800 px-3 py-2 text-white">
+          <option value="us-east">US East</option>
+          <option value="eu-central">EU Central</option>
+          <option value="ap-southeast">AP Southeast</option>
+        </select>
+      </label>
+      <label class="flex items-center gap-2 text-sm text-slate-300">
+        <input type="checkbox" name="mfa" checked />
+        Require hardware YubiKey confirmation
+      </label>
+      <div class="grid grid-cols-2 gap-3">
+        <button type="submit" class="rounded-lg bg-sky-500 px-4 py-2 font-semibold text-slate-950">Sign In</button>
+        <button type="button" class="rounded-lg bg-slate-800 px-4 py-2 text-slate-200">Use SSH Certificate</button>
+      </div>
+    </form>
+  </main>
+</body>
+</html>

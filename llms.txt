@@ -34,7 +34,7 @@
   supports live HTTPS check + safe cargo auto-upgrade + auto setup --refresh),
   setup (--refresh, -a/--agent, -g/--global, --mcp/--plugin,
   --skip-mcp/--skip-plugin, --copy/--symlink, --all, -l/--list, -y/--yes, --dry-run, --force,
-  --no-prompt), doctor. Default setup scope is project-level (-g for global;
+  --no-prompt), doctor. Supports 8 harnesses (incl. Hermes Agent) with read-only native MCP/plugin detection; default setup scope is project-level (-g for global;
   pure `cargo install rustport`, zero npm wrapper). Bare `rustport` on first
   interactive TTY auto-launches the wizard; human subcommands prompt [y/N]
   once on stderr (onboarding_seen marker; suppress with --json, --no-prompt,

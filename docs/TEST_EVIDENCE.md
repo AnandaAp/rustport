@@ -341,3 +341,19 @@ Cumulative verification across all three `v0.3.1` Unified UI & Tailwind Lowering
 - **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (`version=0.3.1, 12 manifests, 33 modules, 8 frameworks`).
 - **OpenSpec validation:** `openspec validate v0-3-1-unified-ui-tailwind-lowering --json` -> `valid: true`, **0 issues**.
 - **Security & hygiene invariants (`src_rs_files=33`):** **0** `unsafe` blocks in `src/`, **1** package only in `Cargo.lock` (`rustport`, zero external crates), and `std::process::Command` strictly isolated to `src/update.rs`.
+
+## v0.3.2 Verification Summary
+
+Verification of the `v0.3.2` Setup Detection Hotfix & Hermes Agent release (`src/setup.rs`, `src/completions.rs`, `tests/cli_instrumentation.rs`, `tests/real_world_cases.rs`), hardened via independent parallel `@egm` Goldfish security and regression audits:
+
+- **Test totals (`cargo test --locked`):** **301 passed, 0 failed** (**239** lib + **1** bin + **61** integration/E2E)
+  - `src/lib.rs` unit tests: **239 passed** (adds 19 setup tests, `220 -> 239` library unit tests covering Antigravity modern `~/.gemini/config/skills/rustport` + multi-path legacy refresh, read-only plugin bundle & native MCP detection across all 8 harnesses, Hermes Agent `mcp.hermes.yaml` + `~/.hermes/config.yaml`, zero-disk-touch all-skipped atomicity, `Antigravity`+`Generic` canonical overlap, disabled/comment/quoted/path `config_mentions_rustport`, ancestor symlink rejection, and canonical vs non-canonical skill-dir symlink validation)
+  - `src/main.rs` unit tests: **1 passed**
+  - `tests/cli_instrumentation.rs`: **30 passed** (8-harness `setup --json` schema snapshot)
+  - `tests/fixture_corpus.rs`: **7 passed**
+  - `tests/porting_matrix.rs`: **7 passed**
+  - `tests/real_world_cases.rs`: **17 passed** (8-harness E2E onboarding & `mcp.hermes.yaml` verification)
+- **Rustdoc:** `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked` -> **0 warnings**.
+- **Manifest & doc sync:** `python _tools/sync_check.py` -> `OK` (`version=0.3.2, 12 manifests, 33 modules, 8 frameworks`).
+- **Security & hygiene invariants (`src_rs_files=33`):** **0** `unsafe` blocks in `src/`, **1** package only in `Cargo.lock` (`rustport`, zero external crates), and `std::process::Command` strictly isolated to `src/update.rs`.
+- Release porting benchmarks ([`docs/BENCHMARKS.md`](BENCHMARKS.md), [`docs/benchmarks-chart.png`](benchmarks-chart.png)): **22 / 22 runs `verify` PASS** across all 18 committed examples (8 new Login Portal examples + 8 starters + 2 medium-scale multi-target apps); median `port` latency `1.15 ms – 4.94 ms`, median `scan -> port -> verify` latency `2.91 ms – 7.22 ms`.

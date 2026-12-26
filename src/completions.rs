@@ -96,7 +96,7 @@ _rustport() {{
         --format)
             COMPREPLY=( $(compgen -W "vue svelte astro" -- "$cur") ) ;;
         --agent|-a)
-            COMPREPLY=( $(compgen -W "claude claude-code gemini gemini-cli codex cursor antigravity opencode generic all" -- "$cur") ) ;;
+            COMPREPLY=( $(compgen -W "claude claude-code gemini gemini-cli codex cursor antigravity opencode hermes hermes-agent generic all" -- "$cur") ) ;;
         completions)
             COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "$cur") ) ;;
         *)
@@ -134,7 +134,7 @@ _rustport() {{
             _values 'format' vue svelte astro
             return ;;
         --agent|-a)
-            _values 'agent' claude claude-code gemini gemini-cli codex cursor antigravity opencode generic all
+            _values 'agent' claude claude-code gemini gemini-cli codex cursor antigravity opencode hermes hermes-agent generic all
             return ;;
     esac
     case "${{words[2]}}" in
@@ -180,8 +180,8 @@ fn fish_script() -> String {
     );
     out.push_str("complete -c rustport -l target -xa 'dioxus leptos yew'\n");
     out.push_str("complete -c rustport -l format -xa 'vue svelte astro'\n");
-    out.push_str("complete -c rustport -l agent -xa 'claude claude-code gemini gemini-cli codex cursor antigravity opencode generic all'\n");
-    out.push_str("complete -c rustport -s a -xa 'claude claude-code gemini gemini-cli codex cursor antigravity opencode generic all'\n");
+    out.push_str("complete -c rustport -l agent -xa 'claude claude-code gemini gemini-cli codex cursor antigravity opencode hermes hermes-agent generic all'\n");
+    out.push_str("complete -c rustport -s a -xa 'claude claude-code gemini gemini-cli codex cursor antigravity opencode hermes hermes-agent generic all'\n");
     for short in SHORT_FLAGS {
         let name = short.trim_start_matches('-');
         out.push_str(&format!("complete -c rustport -s {name}\n"));
@@ -214,7 +214,7 @@ Register-ArgumentCompleter -CommandName rustport -ScriptBlock {{
         }} elseif ($prev -eq '--format') {{
             $candidates = @('vue', 'svelte', 'astro')
         }} elseif ($prev -eq '--agent' -or $prev -eq '-a') {{
-            $candidates = @('claude', 'claude-code', 'gemini', 'gemini-cli', 'codex', 'cursor', 'antigravity', 'opencode', 'generic', 'all')
+            $candidates = @('claude', 'claude-code', 'gemini', 'gemini-cli', 'codex', 'cursor', 'antigravity', 'opencode', 'hermes', 'hermes-agent', 'generic', 'all')
         }}
     }}
     $candidates |

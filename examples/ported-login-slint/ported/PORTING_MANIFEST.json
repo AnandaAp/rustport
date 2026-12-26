@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "source_root": "examples/ported-login-slint/source",
+  "framework": {"id": "slint", "name": "Slint", "category": "Desktop + Embedded + Web WASM", "targets": ["desktop", "embedded", "web-wasm"], "description": "Declarative GUI toolkit using the .slint markup language compiled to lightweight native Rust code.", "pros": ["Very lightweight footprint for desktop and embedded devices", "Clear separation between UI markup (.slint) and Rust logic", "Live preview and strong tooling support"], "cons": ["Requires learning the .slint DSL", "Does not convert HTML/CSS directly", "Commercial licensing terms should be reviewed (GPL / Royalty-free)"], "best_for": "Lightweight native desktop apps, kiosks, IoT, and embedded UIs.", "maturity": "High (active)", "auto_html_convert": false},
+  "target_crate_version": null,
+  "tailwind_version": null,
+  "detected_stacks": ["Static HTML/CSS/JS (Web)"],
+  "html_files": ["login.html"],
+  "jsx_files": [],
+  "sfc_files": [],
+  "css_files": ["styles/kiosk.css"],
+  "asset_files": [],
+  "code_files_pending_port": [],
+  "excluded_files": [],
+  "lowering_loss_totals": {"cosmetic_breakpoint": 0, "css_effect": 0, "inline_style": 0, "unmapped_token": 0},
+  "lowering_losses": [],
+  "warnings": []
+}
