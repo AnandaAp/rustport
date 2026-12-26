@@ -50,7 +50,7 @@ USAGE:
   rustport status --output <DIR> [--limit N] [--json]
   rustport verify --output <DIR> [--limit N] [--strict] [--json]
   rustport update [--latest <VERSION>] [--release-json <FILE|->] [--no-prompt] [--json]
-  rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--copy|--symlink] [--refresh] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]
+  rustport setup [-a|--agent <ID|all>]... [-g|--global] [--mcp] [--plugin] [--skip-mcp] [--skip-plugin] [--copy|--symlink] [--refresh [--update-local-plugins]] [--all] [-l|--list] [-y|--yes] [--dry-run] [--force] [--no-prompt] [--json]
   rustport completions <bash|zsh|fish|powershell>
   rustport doctor [--json]
   rustport mcp   (MCP server over stdio for coding agents)
@@ -836,6 +836,42 @@ fn cmd_update(args: &[String]) -> ExitCode {
                                 if outcome.refresh_succeeded {
                                     out.push_str("\nAutomatic post-upgrade refresh (`rustport setup --refresh`):\n");
                                     out.push_str(&outcome.refresh_output);
+                                    if outcome.refresh_output.contains("external_outdated")
+                                        && !no_prompt
+                                        && !as_json
+                                        && io::stdin().is_terminal()
+                                        && io::stderr().is_terminal()
+                                    {
+                                        // Flush refresh summary BEFORE prompting on stderr so the user
+                                        // sees which bundles are external_outdated before confirming.
+                                        let _ = write_stdout(&ui::highlight_human_output(&out, ui::Style::stdout()));
+                                        out.clear();
+                                        match update::prompt_confirm_local_plugin_refresh() {
+                                            Ok(true) => {
+                                                let (_, ok, local_out) =
+                                                    update::run_post_upgrade_local_plugin_refresh(
+                                                        &outcome.installed_exe,
+                                                    );
+                                                if ok {
+                                                    out.push_str("\nLocal plugin bundle refresh (`rustport setup --refresh --update-local-plugins`):\n");
+                                                    out.push_str(&local_out);
+                                                } else {
+                                                    let detail = if local_out.trim().is_empty() {
+                                                        "exited with an error"
+                                                    } else {
+                                                        local_out.trim()
+                                                    };
+                                                    out.push_str(&format!(
+                                                        "\nwarning: local plugin refresh did not complete: {detail}\n"
+                                                    ));
+                                                }
+                                            }
+                                            Ok(false) => {}
+                                            Err(e) => {
+                                                eprintln!("warning: local plugin refresh skipped: {e}");
+                                            }
+                                        }
+                                    }
                                 } else {
                                     let reason = if outcome.refresh_ran {
                                         "exited with an error"
@@ -853,7 +889,11 @@ fn cmd_update(args: &[String]) -> ExitCode {
                                     }
                                     out.push_str("  Run `rustport setup --refresh` manually to sync installed agent plugins and MCP snippets.\n");
                                 }
-                                write_stdout(&ui::highlight_human_output(&out, ui::Style::stdout()))
+                                if out.is_empty() {
+                                    ExitCode::SUCCESS
+                                } else {
+                                    write_stdout(&ui::highlight_human_output(&out, ui::Style::stdout()))
+                                }
                             }
                             Err(e) => handle_err(&e),
                         }
@@ -1023,6 +1063,7 @@ fn cmd_setup(args: &[String]) -> ExitCode {
     let mut opt_copy = false;
     let mut opt_symlink = false;
     let mut refresh = false;
+    let mut update_local_plugins = false;
     let mut explicit_global = false;
     let mut list_only = false;
     let mut assume_yes = false;
@@ -1051,6 +1092,7 @@ fn cmd_setup(args: &[String]) -> ExitCode {
             "--copy" => opt_copy = true,
             "--symlink" => opt_symlink = true,
             "--refresh" => refresh = true,
+            "--update-local-plugins" => update_local_plugins = true,
             "-l" | "--list" => list_only = true,
             "-y" | "--yes" => assume_yes = true,
             "--no-prompt" => no_prompt = true,
@@ -1080,6 +1122,9 @@ fn cmd_setup(args: &[String]) -> ExitCode {
         setup::SkillInstallMode::Copy
     };
 
+    if update_local_plugins && !refresh {
+        return usage_err("--update-local-plugins requires --refresh");
+    }
     if refresh && list_only {
         return usage_err(
             "--refresh scans already-installed plugins/MCP snippets and cannot be combined with --list, --copy, --symlink, --all, or --agent",
@@ -1127,7 +1172,12 @@ fn cmd_setup(args: &[String]) -> ExitCode {
         } else {
             &[setup::SetupScope::Project, setup::SetupScope::Global]
         };
-        return match setup::run_setup_refresh(scopes, components, dry_run) {
+        return match setup::run_setup_refresh_with_options(
+            scopes,
+            components,
+            dry_run,
+            update_local_plugins,
+        ) {
             Ok(report) => {
                 if as_json {
                     write_stdout(&report.to_json())

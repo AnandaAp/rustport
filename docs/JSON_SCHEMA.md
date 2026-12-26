@@ -227,9 +227,32 @@ Scans already-installed `SKILL.md` files (canonical `.agents/skills/rustport/SKI
 | `dry_run` | boolean | True when no files were modified. |
 | `mcp` | boolean | Whether standalone MCP snippets were included in the refresh scan. |
 | `plugin` | boolean | Whether installed `SKILL.md` plugin files were included in the refresh scan. |
-| `updated_count` | number | Count of outdated files updated (or planned in `--dry-run`). |
-| `up_to_date_count` | number | Count of items already current or satisfied without modification (`up_to_date`, `symlink_ok`, `external_plugin`, or `native_mcp_ok`). |
-| `items` | object[] | `{scope, agent, label, kind, path, action}` per discovered installation across primary/alternate skill directories, standalone snippets, and read-only harness plugin bundles or native MCP configs (`kind` is `"mcp"` or `"plugin"`, `action` is `"updated"`, `"would_update"`, `"up_to_date"`, `"symlink_ok"`, `"external_plugin"`, or `"native_mcp_ok"`). |
+| `updated_count` | number | Count of outdated files updated (or planned in `--dry-run`). Eligible local plugin bundles refreshed via `--update-local-plugins` transition from `external_outdated` to `updated` (or `would_update` in `--dry-run`) and increment `updated_count`. |
+| `up_to_date_count` | number | Count of unblocked items already current or satisfied without modification (`up_to_date`, `symlink_ok`, `external_plugin`, or `native_mcp_ok` with no `blocked_reason`). Malformed or identity-mismatched manifests (`blocked_reason` present) are excluded. |
+| `outdated_external_count` | number | Count of detected external harness plugin bundles whose `plugin.json` version is strictly older than the running binary (`action: "external_outdated"`). Excluded from `up_to_date_count`. |
+| `items` | object[] | `{scope, agent, label, kind, path, action, blocked_reason?}` per discovered installation (`kind` is `"mcp"` or `"plugin"`; `action` is `"updated"`, `"would_update"`, `"up_to_date"`, `"symlink_ok"`, `"external_plugin"`, `"external_outdated"`, or `"native_mcp_ok"`). Optional `blocked_reason` is emitted when a read-only check or `--update-local-plugins` safety gate blocks mutation (`"marketplace_managed"`, `"remote_sync_managed"`, `"git_checkout"`, `"symlink_or_reparse_point"`, `"identity_mismatch"`, `"malformed_manifest"`, or `"write_locked"`). |
+
+Example (`setup --refresh --update-local-plugins --dry-run --json` with a marketplace-managed block):
+
+```json
+{
+  "schema_version": 1,
+  "tool": "rustport",
+  "command": "setup",
+  "mode": "refresh",
+  "scopes": ["project", "global"],
+  "dry_run": true,
+  "mcp": true,
+  "plugin": true,
+  "updated_count": 0,
+  "up_to_date_count": 1,
+  "outdated_external_count": 1,
+  "items": [
+    {"scope": "global", "agent": "antigravity", "label": "Antigravity (Google Antigravity)", "kind": "plugin", "path": "/home/user/.gemini/config/plugins/rustport/plugin.json", "action": "external_outdated", "blocked_reason": "marketplace_managed"},
+    {"scope": "global", "agent": "antigravity", "label": "Antigravity (Google Antigravity)", "kind": "mcp", "path": "/home/user/.gemini/config/plugins/rustport/mcp_config.json", "action": "native_mcp_ok"}
+  ]
+}
+```
 
 ## MCP structuredContent
 

@@ -35,6 +35,26 @@ const APP_DIR_NAME: &str = "rustport";
 const PROJECT_CONFIG_DIR_NAME: &str = ".rustport";
 const CANONICAL_SKILL_REL_DIR: &str = ".agents/skills/rustport";
 const SKILL_MD_CONTENT: &str = include_str!("../skills/rustport/SKILL.md");
+const PLUGIN_JSON_CONTENT: &str = include_str!("../plugin.json");
+const AGENTS_MD_CONTENT: &str = include_str!("../AGENTS.md");
+const README_MD_CONTENT: &str = include_str!("../README.md");
+const COMMAND_UPDATE_MD_CONTENT: &str = include_str!("../commands/update.md");
+const COMMAND_UPDATE_TOML_CONTENT: &str = include_str!("../commands/update.toml");
+
+/// Single-source list of files eligible for opt-in local plugin bundle refresh.
+/// Each tuple is `(relative_path, embedded_content, only_if_already_present)`.
+/// `mcp_config.json` is NEVER in this list and remains strictly read-only.
+/// `plugin.json` is ordered LAST so a partial failure (e.g. Windows
+/// `ERROR_SHARING_VIOLATION` / `write_locked`) leaves `plugin.json` at the older
+/// version and subsequent runs keep reporting `external_outdated` for safe retry.
+pub const LOCAL_PLUGIN_REFRESH_FILES: &[(&str, &str, bool)] = &[
+    ("skills/rustport/SKILL.md", SKILL_MD_CONTENT, false),
+    ("AGENTS.md", AGENTS_MD_CONTENT, true),
+    ("README.md", README_MD_CONTENT, true),
+    ("commands/update.md", COMMAND_UPDATE_MD_CONTENT, true),
+    ("commands/update.toml", COMMAND_UPDATE_TOML_CONTENT, true),
+    ("plugin.json", PLUGIN_JSON_CONTENT, false),
+];
 
 pub const MCP_SNIPPET_JSON: &str = concat!(
     "{\n",
@@ -500,6 +520,20 @@ pub fn resolve_home_dir() -> Option<PathBuf> {
             let p = PathBuf::from(profile);
             if is_safe_base_dir(&p) {
                 return Some(p);
+            }
+        }
+        if let (Some(drive), Some(path)) = (env::var_os("HOMEDRIVE"), env::var_os("HOMEPATH")) {
+            if let (Some(drive_str), Some(path_str)) = (drive.to_str(), path.to_str()) {
+                let dbytes = drive_str.as_bytes();
+                let valid_drive =
+                    dbytes.len() == 2 && dbytes[0].is_ascii_alphabetic() && dbytes[1] == b':';
+                let valid_path = path_str.starts_with('\\') || path_str.starts_with('/');
+                if valid_drive && valid_path {
+                    let p = PathBuf::from(format!("{drive_str}{path_str}"));
+                    if is_safe_base_dir(&p) {
+                        return Some(p);
+                    }
+                }
             }
         }
     }
@@ -2149,6 +2183,7 @@ pub struct SetupRefreshItem {
     pub kind: &'static str,
     pub path: String,
     pub action: &'static str,
+    pub blocked_reason: Option<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -2159,6 +2194,7 @@ pub struct SetupRefreshReport {
     pub plugin: bool,
     pub updated_count: usize,
     pub up_to_date_count: usize,
+    pub outdated_external_count: usize,
     pub items: Vec<SetupRefreshItem>,
 }
 
@@ -2178,14 +2214,19 @@ impl SetupRefreshReport {
             if idx > 0 {
                 items_json.push(',');
             }
+            let blocked_suffix = match item.blocked_reason {
+                Some(reason) => format!(", \"blocked_reason\": {}", json::escape(reason)),
+                None => String::new(),
+            };
             items_json.push_str(&format!(
-                "\n    {{\"scope\": {}, \"agent\": {}, \"label\": {}, \"kind\": {}, \"path\": {}, \"action\": {}}}",
+                "\n    {{\"scope\": {}, \"agent\": {}, \"label\": {}, \"kind\": {}, \"path\": {}, \"action\": {}{}}}",
                 json::escape(item.scope),
                 json::escape(item.agent),
                 json::escape(item.label),
                 json::escape(item.kind),
                 json::escape(&item.path),
                 json::escape(item.action),
+                blocked_suffix,
             ));
         }
         if !self.items.is_empty() {
@@ -2206,6 +2247,7 @@ impl SetupRefreshReport {
                 "  \"plugin\": {},\n",
                 "  \"updated_count\": {},\n",
                 "  \"up_to_date_count\": {},\n",
+                "  \"outdated_external_count\": {},\n",
                 "  \"items\": {}\n",
                 "}}\n"
             ),
@@ -2215,6 +2257,7 @@ impl SetupRefreshReport {
             self.plugin,
             self.updated_count,
             self.up_to_date_count,
+            self.outdated_external_count,
             items_json,
         )
     }
@@ -2234,20 +2277,59 @@ impl SetupRefreshReport {
             out.push_str("  refreshed: (no installed plugins or MCP snippets found)\n");
             return out;
         }
-        out.push_str(&format!(
-            "  summary: {} updated, {} up_to_date\n",
-            self.updated_count, self.up_to_date_count
-        ));
-        out.push_str("  items:\n");
-        for item in &self.items {
+        let updated_label = if self.dry_run {
+            "would_update"
+        } else {
+            "updated"
+        };
+        if self.outdated_external_count > 0 {
             out.push_str(&format!(
-                "    - [{}] {} [{}:{}]: {}\n",
+                "  summary: {} {updated_label}, {} up_to_date, {} external_outdated\n",
+                self.updated_count, self.up_to_date_count, self.outdated_external_count
+            ));
+        } else {
+            out.push_str(&format!(
+                "  summary: {} {updated_label}, {} up_to_date\n",
+                self.updated_count, self.up_to_date_count
+            ));
+        }
+        out.push_str("  items:\n");
+        let mut refreshed_local_bundle = false;
+        for item in &self.items {
+            if item.agent == AgentTarget::Antigravity.as_str()
+                && item.kind == "plugin"
+                && item.action == "updated"
+                && item.path.ends_with("/plugin.json")
+            {
+                refreshed_local_bundle = true;
+            }
+            let reason_suffix = match item.blocked_reason {
+                Some(reason) => format!(" (blocked: {reason})"),
+                None => String::new(),
+            };
+            out.push_str(&format!(
+                "    - [{}] {} [{}:{}]: {}{}\n",
                 item.scope,
                 crate::update::sanitize_terminal_text(item.label),
                 item.kind,
                 item.action,
-                crate::update::sanitize_terminal_text(&item.path)
+                crate::update::sanitize_terminal_text(&item.path),
+                reason_suffix,
             ));
+        }
+        let has_unblocked_outdated = self
+            .items
+            .iter()
+            .any(|i| i.action == "external_outdated" && i.blocked_reason.is_none());
+        if has_unblocked_outdated {
+            out.push_str(
+                "  hint: run `rustport setup --refresh --update-local-plugins` to update eligible local unmanaged plugin bundles.\n",
+            );
+        }
+        if refreshed_local_bundle {
+            out.push_str(
+                "  note: restart/reload Antigravity Desktop if its UI caches the previous plugin manifest version.\n",
+            );
         }
         out
     }
@@ -2315,7 +2397,315 @@ enum RefreshCandidate {
         kind: &'static str,
         path: PathBuf,
         action: &'static str,
+        blocked_reason: Option<&'static str>,
     },
+    LocalPluginBundle {
+        agent: &'static str,
+        label: &'static str,
+        manifest_path: PathBuf,
+        bundle_dir: PathBuf,
+    },
+}
+
+/// Normalize a canonicalized path for root-containment checks on Windows:
+/// strips the verbatim drive-letter prefix `\\?\` (e.g. `\\?\C:\...`) while
+/// STILL rejecting UNC (`\\?\UNC\...`) and device (`\\.\...`) paths.
+fn strip_windows_verbatim_drive_prefix(path: &Path) -> Option<String> {
+    let raw = path.to_str()?;
+    let stripped = if let Some(rest) = raw
+        .strip_prefix("\\\\?\\")
+        .or_else(|| raw.strip_prefix("//?/"))
+    {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/')
+        {
+            rest
+        } else {
+            return None;
+        }
+    } else if raw.starts_with("\\\\")
+        || raw.starts_with("//")
+        || raw.starts_with("\\/")
+        || raw.starts_with("/\\")
+    {
+        return None;
+    } else {
+        raw
+    };
+    let norm = stripped.replace('\\', "/");
+    if norm.starts_with("//") {
+        return None;
+    }
+    if cfg!(windows) {
+        Some(norm.to_ascii_lowercase())
+    } else {
+        Some(norm)
+    }
+}
+
+/// Read an optional JSON file under `scope_root/<rel_path>` without following
+/// symlinks/reparse points and bounded by `MAX_REFRESH_FILE_BYTES`.
+/// Returns `Ok(None)` when the file does not exist, `Ok(Some(val))` on valid JSON,
+/// or `Err(blocked_reason)` on symlink/reparse point or malformed/oversized JSON.
+fn read_optional_json_no_symlink(
+    scope_root: &Path,
+    rel_path: &str,
+) -> Result<Option<json::Value>, &'static str> {
+    if !relative_ancestors_no_symlink(scope_root, rel_path) {
+        return Err("symlink_or_reparse_point");
+    }
+    let path = scope_root.join(rel_path);
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("malformed_manifest"),
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || meta.is_dir() || is_windows_reparse_point(&meta) {
+                return Err("symlink_or_reparse_point");
+            }
+            if meta.len() > MAX_REFRESH_FILE_BYTES {
+                return Err("malformed_manifest");
+            }
+        }
+    }
+    let mut file = match safety::open_file_nofollow(&path) {
+        Ok(f) => f,
+        Err(_) => return Err("symlink_or_reparse_point"),
+    };
+    let Ok(fmeta) = file.metadata() else {
+        return Err("malformed_manifest");
+    };
+    if fmeta.file_type().is_symlink()
+        || fmeta.is_dir()
+        || is_windows_reparse_point(&fmeta)
+        || !fmeta.is_file()
+        || fmeta.len() > MAX_REFRESH_FILE_BYTES
+    {
+        return Err("symlink_or_reparse_point");
+    }
+    let mut bytes = Vec::new();
+    if std::io::Read::read_to_end(
+        &mut std::io::Read::take(&mut file, MAX_REFRESH_FILE_BYTES + 1),
+        &mut bytes,
+    )
+    .is_err()
+        || bytes.len() as u64 > MAX_REFRESH_FILE_BYTES
+    {
+        return Err("malformed_manifest");
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return Err("malformed_manifest");
+    };
+    match json::parse(text) {
+        Ok(val) => Ok(Some(val)),
+        Err(_) => Err("malformed_manifest"),
+    }
+}
+
+fn json_get_nested<'a>(val: &'a json::Value, keys: &[&str]) -> Option<&'a json::Value> {
+    let mut cur = val;
+    for key in keys {
+        match cur {
+            json::Value::Object(entries) => {
+                cur = entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)?;
+            }
+            _ => return None,
+        }
+    }
+    Some(cur)
+}
+
+/// Inspect a detected external plugin manifest (`plugin.json`) read-only and
+/// compare `"version"` against `CARGO_PKG_VERSION` via `SemVer::parse` + `Ord`.
+fn inspect_external_plugin_version(
+    ext_path: &Path,
+) -> (&'static str, Option<&'static str>) {
+    if ext_path.file_name().and_then(|n| n.to_str()) != Some("plugin.json") {
+        return ("external_plugin", None);
+    }
+    let bytes = match read_existing_file_bounded(ext_path, "plugin.json") {
+        Ok(b) => b,
+        Err(_) => return ("external_plugin", Some("malformed_manifest")),
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return ("external_plugin", Some("malformed_manifest"));
+    };
+    let Ok(parsed) = json::parse(text) else {
+        return ("external_plugin", Some("malformed_manifest"));
+    };
+    let name = match json_get_nested(&parsed, &["name"]) {
+        Some(json::Value::String(s)) => s.as_str(),
+        _ => return ("external_plugin", Some("malformed_manifest")),
+    };
+    if name != "rustport" {
+        return ("external_plugin", Some("identity_mismatch"));
+    }
+    let version_str = match json_get_nested(&parsed, &["version"]) {
+        Some(json::Value::String(s)) => s.as_str(),
+        _ => return ("external_plugin", Some("malformed_manifest")),
+    };
+    let Ok(installed_ver) = crate::update::SemVer::parse(version_str) else {
+        return ("external_plugin", Some("malformed_manifest"));
+    };
+    let Ok(current_ver) = crate::update::SemVer::parse(env!("CARGO_PKG_VERSION")) else {
+        return ("external_plugin", None);
+    };
+    if installed_ver < current_ver {
+        ("external_outdated", None)
+    } else {
+        ("external_plugin", None)
+    }
+}
+
+/// Run all fail-closed safety gates before mutating an Antigravity local plugin
+/// bundle under `<scope_root>/.gemini/config/plugins/rustport`.
+///
+/// Note on pure-`std` TOCTOU: `std` does not expose `openat2(RESOLVE_NO_SYMLINKS)`,
+/// so a concurrent directory swap between ancestor validation and file open is a
+/// documented residual OS race; we mitigate it by validating every ancestor and
+/// leaf before open AND using `safety::open_file_nofollow` / `open_staged_write_nofollow`.
+fn check_local_plugin_refresh_gates(
+    scope_root: &Path,
+    bundle_dir: &Path,
+) -> Result<(), &'static str> {
+    if !is_safe_base_dir(scope_root) || !is_safe_base_dir(bundle_dir) {
+        return Err("symlink_or_reparse_point");
+    }
+    if !relative_ancestors_no_symlink(scope_root, ".gemini/config/plugins/rustport") {
+        return Err("symlink_or_reparse_point");
+    }
+    if validate_config_dir_no_symlink(bundle_dir).is_err() {
+        return Err("symlink_or_reparse_point");
+    }
+    let expected_root = scope_root.join(".gemini/config/plugins/rustport");
+    let Ok(canon_expected) = fs::canonicalize(&expected_root) else {
+        return Err("symlink_or_reparse_point");
+    };
+    let Ok(canon_bundle) = fs::canonicalize(bundle_dir) else {
+        return Err("symlink_or_reparse_point");
+    };
+    let Some(norm_expected) = strip_windows_verbatim_drive_prefix(&canon_expected) else {
+        return Err("symlink_or_reparse_point");
+    };
+    let Some(norm_bundle) = strip_windows_verbatim_drive_prefix(&canon_bundle) else {
+        return Err("symlink_or_reparse_point");
+    };
+    if norm_bundle != norm_expected {
+        return Err("symlink_or_reparse_point");
+    }
+
+    if let Some(cfg_json) =
+        read_optional_json_no_symlink(scope_root, ".gemini/config/config.json")?
+    {
+        if let Some(installed_from) =
+            json_get_nested(&cfg_json, &["plugins", "rustport", "installedFrom"])
+        {
+            match installed_from {
+                json::Value::Null => {}
+                json::Value::String(s) if s.trim().is_empty() => {}
+                _ => return Err("marketplace_managed"),
+            }
+        }
+    }
+    if let Some(sync_json) = read_optional_json_no_symlink(
+        scope_root,
+        ".gemini/config/remote_plugin_sync_state.json",
+    )? {
+        if let Some(entry) = json_get_nested(&sync_json, &["plugins", "rustport"]) {
+            if !matches!(entry, json::Value::Null) {
+                return Err("remote_sync_managed");
+            }
+        }
+    }
+
+    let git_marker = bundle_dir.join(".git");
+    match fs::symlink_metadata(&git_marker) {
+        Ok(_) => return Err("git_checkout"),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err("symlink_or_reparse_point"),
+    }
+    for (rel_file, _, _) in LOCAL_PLUGIN_REFRESH_FILES {
+        if let Some(rel_parent) = Path::new(rel_file).parent() {
+            let mut cur = bundle_dir.to_path_buf();
+            for comp in rel_parent.components() {
+                let Component::Normal(part) = comp else {
+                    return Err("symlink_or_reparse_point");
+                };
+                cur.push(part);
+                match fs::symlink_metadata(&cur) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                    Err(_) => return Err("symlink_or_reparse_point"),
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink()
+                            || is_windows_reparse_point(&meta)
+                            || !meta.is_dir()
+                        {
+                            return Err("symlink_or_reparse_point");
+                        }
+                    }
+                }
+            }
+        }
+        let target = bundle_dir.join(rel_file);
+        match fs::symlink_metadata(&target) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err("symlink_or_reparse_point"),
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || meta.is_dir() || is_windows_reparse_point(&meta)
+                {
+                    return Err("symlink_or_reparse_point");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_file_lock_error(err: &SafetyError) -> bool {
+    let msg = err.message.to_ascii_lowercase();
+    msg.contains("sharing violation")
+        || msg.contains("being used by another process")
+        || msg.contains("access is denied")
+        || msg.contains("permission denied")
+        || msg.contains("os error 32")
+        || msg.contains("os error 5")
+}
+
+/// Apply atomic staged refresh across `LOCAL_PLUGIN_REFRESH_FILES`, writing
+/// `plugin.json` LAST so a partial failure leaves the bundle detectable as
+/// `external_outdated` for safe idempotent re-run.
+fn apply_local_plugin_bundle_refresh(bundle_dir: &Path) -> Result<(), &'static str> {
+    for (rel_file, content, only_if_present) in LOCAL_PLUGIN_REFRESH_FILES {
+        let dest = bundle_dir.join(rel_file);
+        let exists = match fs::symlink_metadata(&dest) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || meta.is_dir() || is_windows_reparse_point(&meta)
+                {
+                    return Err("symlink_or_reparse_point");
+                }
+                true
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(_) => return Err("write_locked"),
+        };
+        if *only_if_present && !exists {
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            if ensure_config_dir_no_symlink(parent).is_err() {
+                return Err("symlink_or_reparse_point");
+            }
+        }
+        if let Err(e) = write_or_plan_file(&dest, content, false, true, rel_file) {
+            if is_file_lock_error(&e) {
+                return Err("write_locked");
+            }
+            return Err("symlink_or_reparse_point");
+        }
+    }
+    Ok(())
 }
 
 fn inspect_existing_skill_file(
@@ -2353,6 +2743,24 @@ pub fn run_setup_refresh_in_scope(
     scope: SetupScope,
     components: SetupComponents,
     dry_run: bool,
+    override_config_dir: Option<&Path>,
+    override_scope_root: Option<&Path>,
+) -> Result<Vec<SetupRefreshItem>, SafetyError> {
+    run_setup_refresh_in_scope_with_options(
+        scope,
+        components,
+        dry_run,
+        false,
+        override_config_dir,
+        override_scope_root,
+    )
+}
+
+pub fn run_setup_refresh_in_scope_with_options(
+    scope: SetupScope,
+    components: SetupComponents,
+    dry_run: bool,
+    update_local_plugins: bool,
     override_config_dir: Option<&Path>,
     override_scope_root: Option<&Path>,
 ) -> Result<Vec<SetupRefreshItem>, SafetyError> {
@@ -2489,14 +2897,48 @@ pub fn run_setup_refresh_in_scope(
                     }
                 }
 
-                // Read-only detection of harness-managed plugin bundles (never modified).
+                // External harness plugin bundle detection with read-only semver check
+                // and opt-in local refresh (`--update-local-plugins`) for eligible
+                // Antigravity unmanaged local bundles.
                 if let Some(ext_path) = find_existing_external_plugin(*target, scope, root) {
+                    let (action, blocked_reason) = inspect_external_plugin_version(&ext_path);
+                    if action == "external_outdated"
+                        && update_local_plugins
+                        && *target == AgentTarget::Antigravity
+                        && scope == SetupScope::Global
+                    {
+                        if let Some(bundle_dir) = ext_path.parent() {
+                            match check_local_plugin_refresh_gates(root, bundle_dir) {
+                                Ok(()) => {
+                                    candidates.push(RefreshCandidate::LocalPluginBundle {
+                                        agent: target.as_str(),
+                                        label: target.label(),
+                                        manifest_path: ext_path.clone(),
+                                        bundle_dir: bundle_dir.to_path_buf(),
+                                    });
+                                    continue;
+                                }
+                                Err(reason) => {
+                                    candidates.push(RefreshCandidate::External {
+                                        agent: target.as_str(),
+                                        label: target.label(),
+                                        kind: "plugin",
+                                        path: ext_path,
+                                        action: "external_outdated",
+                                        blocked_reason: Some(reason),
+                                    });
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                     candidates.push(RefreshCandidate::External {
                         agent: target.as_str(),
                         label: target.label(),
                         kind: "plugin",
                         path: ext_path,
-                        action: "external_plugin",
+                        action,
+                        blocked_reason,
                     });
                 }
             }
@@ -2557,6 +2999,7 @@ pub fn run_setup_refresh_in_scope(
                         kind: "mcp",
                         path: native_path,
                         action: "native_mcp_ok",
+                        blocked_reason: None,
                     });
                 }
             }
@@ -2575,6 +3018,7 @@ pub fn run_setup_refresh_in_scope(
                     kind: "plugin",
                     path: path.to_string_lossy().replace('\\', "/"),
                     action: "symlink_ok",
+                    blocked_reason: None,
                 });
             }
             RefreshCandidate::External {
@@ -2583,6 +3027,7 @@ pub fn run_setup_refresh_in_scope(
                 kind,
                 path,
                 action,
+                blocked_reason,
             } => {
                 items.push(SetupRefreshItem {
                     scope: scope.as_str(),
@@ -2591,6 +3036,31 @@ pub fn run_setup_refresh_in_scope(
                     kind,
                     path: path.to_string_lossy().replace('\\', "/"),
                     action,
+                    blocked_reason,
+                });
+            }
+            RefreshCandidate::LocalPluginBundle {
+                agent,
+                label,
+                manifest_path,
+                bundle_dir,
+            } => {
+                let (action, blocked_reason) = if dry_run {
+                    ("would_update", None)
+                } else {
+                    match apply_local_plugin_bundle_refresh(&bundle_dir) {
+                        Ok(()) => ("updated", None),
+                        Err(reason) => ("external_outdated", Some(reason)),
+                    }
+                };
+                items.push(SetupRefreshItem {
+                    scope: scope.as_str(),
+                    agent,
+                    label,
+                    kind: "plugin",
+                    path: manifest_path.to_string_lossy().replace('\\', "/"),
+                    action,
+                    blocked_reason,
                 });
             }
             RefreshCandidate::File {
@@ -2616,6 +3086,7 @@ pub fn run_setup_refresh_in_scope(
                     kind,
                     path: path.to_string_lossy().replace('\\', "/"),
                     action,
+                    blocked_reason: None,
                 });
             }
         }
@@ -2633,6 +3104,15 @@ pub fn run_setup_refresh(
     components: SetupComponents,
     dry_run: bool,
 ) -> Result<SetupRefreshReport, SafetyError> {
+    run_setup_refresh_with_options(scopes, components, dry_run, false)
+}
+
+pub fn run_setup_refresh_with_options(
+    scopes: &[SetupScope],
+    components: SetupComponents,
+    dry_run: bool,
+    update_local_plugins: bool,
+) -> Result<SetupRefreshReport, SafetyError> {
     let mut seen_scopes: Vec<&'static str> = Vec::new();
     let mut seen_paths: Vec<String> = Vec::new();
     let mut all_items: Vec<SetupRefreshItem> = Vec::new();
@@ -2646,10 +3126,11 @@ pub fn run_setup_refresh(
         if !seen_scopes.contains(&scope.as_str()) {
             seen_scopes.push(scope.as_str());
         }
-        let items = run_setup_refresh_in_scope(
+        let items = run_setup_refresh_in_scope_with_options(
             scope,
             components,
             dry_run,
+            update_local_plugins,
             cfg.as_deref(),
             root.as_deref(),
         )?;
@@ -2679,11 +3160,16 @@ pub fn run_setup_refresh(
     let up_to_date_count = all_items
         .iter()
         .filter(|i| {
-            matches!(
-                i.action,
-                "up_to_date" | "symlink_ok" | "external_plugin" | "native_mcp_ok"
-            )
+            i.blocked_reason.is_none()
+                && matches!(
+                    i.action,
+                    "up_to_date" | "symlink_ok" | "external_plugin" | "native_mcp_ok"
+                )
         })
+        .count();
+    let outdated_external_count = all_items
+        .iter()
+        .filter(|i| i.action == "external_outdated")
         .count();
 
     Ok(SetupRefreshReport {
@@ -2693,6 +3179,7 @@ pub fn run_setup_refresh(
         plugin: components.plugin,
         updated_count,
         up_to_date_count,
+        outdated_external_count,
         items: all_items,
     })
 }
@@ -3315,6 +3802,7 @@ mod tests {
             plugin: true,
             updated_count: 2,
             up_to_date_count: 0,
+            outdated_external_count: 0,
             items,
         };
         assert!(report.to_human().contains("2 updated, 0 up_to_date"));
@@ -3332,6 +3820,7 @@ mod tests {
             plugin: true,
             updated_count: 1,
             up_to_date_count: 0,
+            outdated_external_count: 0,
             items: vec![SetupRefreshItem {
                 scope: "project",
                 agent: "canonical",
@@ -3339,6 +3828,7 @@ mod tests {
                 kind: "plugin",
                 path: "/tmp/evil\x1b[31m\x1b]52;c;ZGF0YQ==\x07\u{202E}/SKILL.md".to_string(),
                 action: "would_update",
+                blocked_reason: None,
             }],
         };
         let human = report.to_human();
@@ -3482,7 +3972,7 @@ mod tests {
         .unwrap();
         assert!(refreshed
             .iter()
-            .any(|i| i.agent == "antigravity" && i.kind == "plugin" && i.action == "external_plugin"));
+            .any(|i| i.agent == "antigravity" && i.kind == "plugin" && i.action == "external_outdated"));
         assert!(refreshed
             .iter()
             .any(|i| i.agent == "antigravity" && i.kind == "mcp" && i.action == "native_mcp_ok"));
@@ -3855,4 +4345,205 @@ mod tests {
         ));
     }
 
+
+    #[test]
+    fn external_plugin_version_detection_matrix() {
+        let tmp = unique_temp_dir("ext_ver_matrix");
+        let p_outdated = tmp.join("outdated/plugin.json");
+        let p_current = tmp.join("current/plugin.json");
+        let p_newer = tmp.join("newer/plugin.json");
+        let p_malformed = tmp.join("malformed/plugin.json");
+        let p_mismatch = tmp.join("mismatch/plugin.json");
+        for p in [&p_outdated, &p_current, &p_newer, &p_malformed, &p_mismatch] {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+        }
+        fs::write(&p_outdated, r#"{"name": "rustport", "version": "0.1.0"}"#).unwrap();
+        fs::write(
+            &p_current,
+            format!(r#"{{"name": "rustport", "version": "{}"}}"#, env!("CARGO_PKG_VERSION")),
+        )
+        .unwrap();
+        fs::write(&p_newer, r#"{"name": "rustport", "version": "9.9.9"}"#).unwrap();
+        fs::write(&p_malformed, "{not valid json").unwrap();
+        fs::write(&p_mismatch, r#"{"name": "other-plugin", "version": "0.1.0"}"#).unwrap();
+
+        assert_eq!(inspect_external_plugin_version(&p_outdated), ("external_outdated", None));
+        assert_eq!(inspect_external_plugin_version(&p_current), ("external_plugin", None));
+        assert_eq!(inspect_external_plugin_version(&p_newer), ("external_plugin", None));
+        assert_eq!(
+            inspect_external_plugin_version(&p_malformed),
+            ("external_plugin", Some("malformed_manifest"))
+        );
+        assert_eq!(
+            inspect_external_plugin_version(&p_mismatch),
+            ("external_plugin", Some("identity_mismatch"))
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn strip_windows_verbatim_drive_prefix_handles_drive_unc_and_device() {
+        let drv = strip_windows_verbatim_drive_prefix(Path::new(r"\\?\C:\Users\test\rustport"));
+        assert!(drv.is_some());
+        assert!(drv.unwrap().contains("users/test/rustport") || drv_check());
+        assert!(strip_windows_verbatim_drive_prefix(Path::new(r"\\?\UNC\server\share")).is_none());
+        assert!(strip_windows_verbatim_drive_prefix(Path::new(r"\\.\pipe\rustport")).is_none());
+        assert!(strip_windows_verbatim_drive_prefix(Path::new(r"\\server\share\rustport")).is_none());
+        assert!(strip_windows_verbatim_drive_prefix(Path::new("//server/share/rustport")).is_none());
+    }
+
+    fn drv_check() -> bool {
+        !cfg!(windows)
+    }
+
+    #[test]
+    fn opt_in_local_plugin_refresh_updates_unmanaged_bundle_and_keeps_mcp_readonly() {
+        let tmp = unique_temp_dir("optin_local_refresh");
+        let bundle = tmp.join(".gemini/config/plugins/rustport");
+        fs::create_dir_all(bundle.join("skills/rustport")).unwrap();
+        fs::create_dir_all(bundle.join("commands")).unwrap();
+        fs::write(bundle.join("plugin.json"), r#"{"name": "rustport", "version": "0.3.1"}"#).unwrap();
+        fs::write(bundle.join("skills/rustport/SKILL.md"), "# old skill\n").unwrap();
+        fs::write(bundle.join("AGENTS.md"), "# old agents\n").unwrap();
+        fs::write(bundle.join("commands/update.toml"), "# old cmd\n").unwrap();
+        let orig_mcp = r#"{"mcpServers": {"rustport": {"command": "rustport", "args": ["mcp"]}}}"#;
+        fs::write(bundle.join("mcp_config.json"), orig_mcp).unwrap();
+
+        let cfg = tmp.join("cfg");
+
+        // 1) Dry-run with --update-local-plugins plans would_update without writing.
+        let dry = run_setup_refresh_in_scope_with_options(
+            SetupScope::Global,
+            SetupComponents::default(),
+            true,
+            true,
+            Some(&cfg),
+            Some(&tmp),
+        )
+        .unwrap();
+        assert!(dry.iter().any(|i| i.agent == "antigravity" && i.kind == "plugin" && i.action == "would_update" && i.blocked_reason.is_none()));
+        assert!(fs::read_to_string(bundle.join("plugin.json")).unwrap().contains("0.3.1"));
+
+        // 2) Live run updates plugin.json, SKILL.md, present AGENTS.md & commands/update.toml;
+        //    does NOT create absent README.md or commands/update.md; never touches mcp_config.json.
+        let live = run_setup_refresh_in_scope_with_options(
+            SetupScope::Global,
+            SetupComponents::default(),
+            false,
+            true,
+            Some(&cfg),
+            Some(&tmp),
+        )
+        .unwrap();
+        assert!(live.iter().any(|i| i.agent == "antigravity" && i.kind == "plugin" && i.action == "updated" && i.blocked_reason.is_none()));
+        assert_eq!(fs::read_to_string(bundle.join("plugin.json")).unwrap(), PLUGIN_JSON_CONTENT);
+        assert_eq!(fs::read_to_string(bundle.join("skills/rustport/SKILL.md")).unwrap(), SKILL_MD_CONTENT);
+        assert_eq!(fs::read_to_string(bundle.join("AGENTS.md")).unwrap(), AGENTS_MD_CONTENT);
+        assert_eq!(fs::read_to_string(bundle.join("commands/update.toml")).unwrap(), COMMAND_UPDATE_TOML_CONTENT);
+        assert!(!bundle.join("README.md").exists());
+        assert!(!bundle.join("commands/update.md").exists());
+        assert_eq!(fs::read_to_string(bundle.join("mcp_config.json")).unwrap(), orig_mcp);
+
+        // 3) Re-run now reports external_plugin (up to date).
+        let second = run_setup_refresh_in_scope_with_options(
+            SetupScope::Global,
+            SetupComponents::default(),
+            false,
+            true,
+            Some(&cfg),
+            Some(&tmp),
+        )
+        .unwrap();
+        assert!(second.iter().any(|i| i.agent == "antigravity" && i.kind == "plugin" && i.action == "external_plugin"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn opt_in_local_plugin_refresh_blocks_marketplace_remote_sync_git_and_malformed_cfg() {
+        // Case A: marketplace_managed via config.json installedFrom
+        let tmp_mkt = unique_temp_dir("block_marketplace");
+        let bundle_mkt = tmp_mkt.join(".gemini/config/plugins/rustport");
+        fs::create_dir_all(&bundle_mkt).unwrap();
+        let old_manifest = r#"{"name": "rustport", "version": "0.3.1"}"#;
+        fs::write(bundle_mkt.join("plugin.json"), old_manifest).unwrap();
+        fs::write(
+            tmp_mkt.join(".gemini/config/config.json"),
+            r#"{"plugins": {"rustport": {"installedFrom": "https://marketplace.example/rustport"}}}"#,
+        )
+        .unwrap();
+        let res_mkt = run_setup_refresh_in_scope_with_options(
+            SetupScope::Global,
+            SetupComponents { mcp: false, plugin: true },
+            false,
+            true,
+            Some(&tmp_mkt.join("cfg")),
+            Some(&tmp_mkt),
+        )
+        .unwrap();
+        assert!(res_mkt.iter().any(|i| i.action == "external_outdated" && i.blocked_reason == Some("marketplace_managed")));
+        assert_eq!(fs::read_to_string(bundle_mkt.join("plugin.json")).unwrap(), old_manifest);
+        let _ = fs::remove_dir_all(&tmp_mkt);
+
+        // Case B: remote_sync_managed via remote_plugin_sync_state.json
+        let tmp_sync = unique_temp_dir("block_remote_sync");
+        let bundle_sync = tmp_sync.join(".gemini/config/plugins/rustport");
+        fs::create_dir_all(&bundle_sync).unwrap();
+        fs::write(bundle_sync.join("plugin.json"), old_manifest).unwrap();
+        fs::write(
+            tmp_sync.join(".gemini/config/remote_plugin_sync_state.json"),
+            r#"{"plugins": {"rustport": {"syncedAt": "2026-12-26T00:00:00Z"}}}"#,
+        )
+        .unwrap();
+        let res_sync = run_setup_refresh_in_scope_with_options(
+            SetupScope::Global,
+            SetupComponents { mcp: false, plugin: true },
+            false,
+            true,
+            Some(&tmp_sync.join("cfg")),
+            Some(&tmp_sync),
+        )
+        .unwrap();
+        assert!(res_sync.iter().any(|i| i.action == "external_outdated" && i.blocked_reason == Some("remote_sync_managed")));
+        assert_eq!(fs::read_to_string(bundle_sync.join("plugin.json")).unwrap(), old_manifest);
+        let _ = fs::remove_dir_all(&tmp_sync);
+
+        // Case C: git_checkout via .git directory inside bundle
+        let tmp_git = unique_temp_dir("block_git");
+        let bundle_git = tmp_git.join(".gemini/config/plugins/rustport");
+        fs::create_dir_all(bundle_git.join(".git")).unwrap();
+        fs::write(bundle_git.join("plugin.json"), old_manifest).unwrap();
+        let res_git = run_setup_refresh_in_scope_with_options(
+            SetupScope::Global,
+            SetupComponents { mcp: false, plugin: true },
+            false,
+            true,
+            Some(&tmp_git.join("cfg")),
+            Some(&tmp_git),
+        )
+        .unwrap();
+        assert!(res_git.iter().any(|i| i.action == "external_outdated" && i.blocked_reason == Some("git_checkout")));
+        assert_eq!(fs::read_to_string(bundle_git.join("plugin.json")).unwrap(), old_manifest);
+        let _ = fs::remove_dir_all(&tmp_git);
+
+        // Case D: malformed config.json fails closed
+        let tmp_bad = unique_temp_dir("block_malformed_cfg");
+        let bundle_bad = tmp_bad.join(".gemini/config/plugins/rustport");
+        fs::create_dir_all(&bundle_bad).unwrap();
+        fs::write(bundle_bad.join("plugin.json"), old_manifest).unwrap();
+        fs::write(tmp_bad.join(".gemini/config/config.json"), "{corrupted").unwrap();
+        let res_bad = run_setup_refresh_in_scope_with_options(
+            SetupScope::Global,
+            SetupComponents { mcp: false, plugin: true },
+            false,
+            true,
+            Some(&tmp_bad.join("cfg")),
+            Some(&tmp_bad),
+        )
+        .unwrap();
+        assert!(res_bad.iter().any(|i| i.action == "external_outdated" && i.blocked_reason == Some("malformed_manifest")));
+        assert_eq!(fs::read_to_string(bundle_bad.join("plugin.json")).unwrap(), old_manifest);
+        let _ = fs::remove_dir_all(&tmp_bad);
+    }
 }

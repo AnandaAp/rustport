@@ -54,6 +54,7 @@ pub const FLAGS: &[&str] = &[
     "--copy",
     "--symlink",
     "--refresh",
+    "--update-local-plugins",
     "--all",
     "--list",
     "--yes",

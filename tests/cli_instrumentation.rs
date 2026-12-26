@@ -1943,3 +1943,73 @@ fn v031_hook_todo_count_status_verify_and_mcp_e2e() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v033_alpha01_hybrid_external_plugin_refresh_e2e() {
+    use rustport::json::Value;
+    let dir = temp_root("v033_hybrid_plugin_refresh");
+    let home = dir.join("home");
+    let proj = dir.join("proj");
+    let bundle = home.join(".gemini").join("config").join("plugins").join("rustport");
+    fs::create_dir_all(&bundle).unwrap();
+    fs::create_dir_all(&proj).unwrap();
+
+    let old_manifest = r#"{"name": "rustport", "version": "0.3.1"}"#;
+    let orig_mcp = r#"{"mcpServers": {"rustport": {"command": "rustport", "args": ["mcp"]}}}"#;
+    fs::write(bundle.join("plugin.json"), old_manifest).unwrap();
+    fs::write(bundle.join("mcp_config.json"), orig_mcp).unwrap();
+
+    // 1. `--update-local-plugins` without `--refresh` exits with code 2.
+    let bad = Command::new(bin())
+        .current_dir(&proj)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("APPDATA", home.join("AppData"))
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .args(["setup", "--update-local-plugins"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+
+    // 2. `setup --refresh --dry-run --json` detects `external_outdated` (excluded from up_to_date_count).
+    let dry = Command::new(bin())
+        .current_dir(&proj)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("APPDATA", home.join("AppData"))
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .args(["setup", "--refresh", "--global", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(dry.status.code(), Some(0));
+    let dv = parse_stdout_json(&dry);
+    assert!(matches!(dv.get("outdated_external_count"), Some(Value::Number(n)) if *n == 1.0));
+    assert!(matches!(dv.get("up_to_date_count"), Some(Value::Number(n)) if *n == 1.0)); // native_mcp_ok only
+    let dry_str = String::from_utf8(dry.stdout).unwrap();
+    assert!(dry_str.contains(r#""action": "external_outdated""#));
+
+    // 3. `setup --refresh --global --update-local-plugins --json` atomically refreshes the bundle
+    //    and leaves `mcp_config.json` strictly untouched.
+    let applied = Command::new(bin())
+        .current_dir(&proj)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("APPDATA", home.join("AppData"))
+        .env("RUSTPORT_NO_ONBOARD", "1")
+        .args(["setup", "--refresh", "--global", "--update-local-plugins", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(applied.status.code(), Some(0));
+    let av = parse_stdout_json(&applied);
+    assert!(matches!(av.get("updated_count"), Some(Value::Number(n)) if *n == 1.0));
+    assert!(matches!(av.get("outdated_external_count"), Some(Value::Number(n)) if *n == 0.0));
+    assert!(fs::read_to_string(bundle.join("plugin.json"))
+        .unwrap()
+        .contains(env!("CARGO_PKG_VERSION")));
+    assert_eq!(fs::read_to_string(bundle.join("mcp_config.json")).unwrap(), orig_mcp);
+
+    let _ = fs::remove_dir_all(&dir);
+}
