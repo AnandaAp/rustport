@@ -774,3 +774,174 @@ fn monorepo_workspace_scaffolding_collision_slugs_and_edition_2024() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn v034_custom_mappings_web_gui_and_slint_appwindow_callbacks() {
+    let base = temp_root("v034_e2e_matrix");
+    let src = base.join("src_app");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(
+        src.join("src").join("App.tsx"),
+        r#"export function App() {
+  return (
+    <UiCard>
+      <UiLink goTo="javascript:alert(1)">Danger</UiLink>
+      <UiButton variant="primary" onClick={handleSave}>Save</UiButton>
+    </UiCard>
+  );
+}"#,
+    )
+    .unwrap();
+
+    // 1. Self-bootstrapping dry-run discovery without rustport.toml writes nothing
+    //    and reports unmapped PascalCase components in JSON output.
+    let out_dry = base.join("out_dry");
+    let dry = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out_dry.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--dry-run",
+        "--json",
+    ]);
+    assert_eq!(
+        dry.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    assert!(!out_dry.exists(), "dry-run must not create output dir");
+    let dry_stdout = String::from_utf8_lossy(&dry.stdout);
+    assert!(dry_stdout.contains("unmapped_components"), "{dry_stdout}");
+    assert!(dry_stdout.contains("UiButton"), "{dry_stdout}");
+    assert!(dry_stdout.contains("UiLink"), "{dry_stdout}");
+
+    // 2. Add rustport.toml v2 with [mappings.components], [mappings.attributes], [mappings.gui_tags]
+    fs::write(
+        src.join("rustport.toml"),
+        r#"config_version = 2
+
+[mappings.components]
+UiCard = "section"
+UiLink = "a"
+UiButton = "button"
+
+[mappings.attributes]
+goTo = "href"
+"UiButton.variant" = ""
+
+[mappings.gui_tags]
+UiCard = "section"
+UiButton = "button"
+"#,
+    )
+    .unwrap();
+
+    // 2a. Web target (dioxus): rewrites run before URL sanitization so javascript: is neutralized.
+    let out_web = base.join("out_web");
+    let web = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out_web.to_str().unwrap(),
+        "--framework",
+        "dioxus",
+        "--json",
+    ]);
+    assert_eq!(
+        web.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&web.stderr)
+    );
+    let converted_web = fs::read_to_string(out_web.join("src/converted/app.rs")).unwrap();
+    assert!(converted_web.contains("section"), "{converted_web}");
+    assert!(converted_web.contains("button"), "{converted_web}");
+    assert!(
+        !converted_web.contains("javascript:alert"),
+        "mapped javascript: URL must be neutralized:\n{converted_web}"
+    );
+    assert!(
+        !converted_web.contains("variant:"),
+        "dropped UiButton.variant must not appear:\n{converted_web}"
+    );
+    let web_manifest = fs::read_to_string(out_web.join("PORTING_MANIFEST.json")).unwrap();
+    assert!(web_manifest.contains("custom_mappings_applied"), "{web_manifest}");
+    assert!(web_manifest.contains("mappings_fingerprint"), "{web_manifest}");
+
+    // 2b. Native GUI target (egui): [mappings.gui_tags] lowers UiButton to egui::Button.
+    let out_egui = base.join("out_egui");
+    let egui_res = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out_egui.to_str().unwrap(),
+        "--framework",
+        "egui",
+        "--json",
+    ]);
+    assert_eq!(
+        egui_res.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&egui_res.stderr)
+    );
+    let converted_egui = fs::read_to_string(out_egui.join("src/converted/app.rs")).unwrap();
+    assert!(
+        converted_egui.contains("egui::Button::new"),
+        "expected UiButton mapped to native egui button:\n{converted_egui}"
+    );
+
+    // 3. Slint target: AppWindow forwards non-deterministic callback, main.rs wires TODO stub,
+    //    and status/verify report slint_callback_todo_count == 1.
+    let out_slint = base.join("out_slint");
+    let slint_res = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out_slint.to_str().unwrap(),
+        "--framework",
+        "slint",
+        "--json",
+    ]);
+    assert_eq!(
+        slint_res.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&slint_res.stderr)
+    );
+    let app_slint = fs::read_to_string(out_slint.join("ui/app.slint")).unwrap();
+    assert!(
+        app_slint.contains("callback ") && app_slint.contains("=> { root."),
+        "expected forwarded callback in ui/app.slint:\n{app_slint}"
+    );
+    let main_rs = fs::read_to_string(out_slint.join("src/main.rs")).unwrap();
+    assert!(
+        main_rs.contains("TODO(rustport): slint-callback"),
+        "expected callback TODO stub in src/main.rs:\n{main_rs}"
+    );
+
+    let status_res = run(&["status", "--output", out_slint.to_str().unwrap(), "--json"]);
+    assert_eq!(status_res.status.code(), Some(0));
+    let status_stdout = String::from_utf8_lossy(&status_res.stdout);
+    assert!(
+        status_stdout.contains(r#""slint_callback_todo_count": 1"#),
+        "expected slint_callback_todo_count: 1 in status:\n{status_stdout}"
+    );
+
+    let verify_res = run(&["verify", "--output", out_slint.to_str().unwrap(), "--json"]);
+    assert_eq!(verify_res.status.code(), Some(0));
+    let verify_stdout = String::from_utf8_lossy(&verify_res.stdout);
+    assert!(
+        verify_stdout.contains(r#""slint_callback_todo_count": 1"#),
+        "expected slint_callback_todo_count: 1 in verify:\n{verify_stdout}"
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}

@@ -32,8 +32,8 @@
 
 ## 6. Cross-Cutting Integration and Standing Invariant Verification
 
-- [ ] 6.1 [Modify `tests/porting_matrix.rs`, `tests/cli_instrumentation.rs`, `docs/ROADMAP.md`, `docs/SECURITY_AUDIT.md`] Add end-to-end integration tests in `tests/porting_matrix.rs` and `tests/cli_instrumentation.rs` covering `port --dry-run` self-bootstrapping, `[mappings.*]` across web and native GUI targets, Slint `AppWindow` + `src/main.rs` callback wiring, and `convert_html` desktop/snippet/interactive/warnings flows, and update `docs/ROADMAP.md` and `docs/SECURITY_AUDIT.md` with `v0.3.4` behavior and security controls; verify with `cargo test`.
-- [ ] 6.2 Run full test, lint, doc, and invariant checks: `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps`, verify `Cargo.lock` remains 1 package (`rustport`), zero `unsafe` blocks in `src/`, and `std::process::Command` remains isolated to `src/update.rs`.
+- [x] 6.1 [Modify `tests/porting_matrix.rs`, `tests/cli_instrumentation.rs`, `docs/ROADMAP.md`, `docs/SECURITY_AUDIT.md`] Add end-to-end integration tests in `tests/porting_matrix.rs` and `tests/cli_instrumentation.rs` covering `port --dry-run` self-bootstrapping, `[mappings.*]` across web and native GUI targets, Slint `AppWindow` + `src/main.rs` callback wiring, and `convert_html` desktop/snippet/interactive/warnings flows, and update `docs/ROADMAP.md` and `docs/SECURITY_AUDIT.md` with `v0.3.4` behavior and security controls; verify with `cargo test`.
+- [x] 6.2 Run full test, lint, doc, and invariant checks: `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps`, verify `Cargo.lock` remains 1 package (`rustport`), zero `unsafe` blocks in `src/`, and `std::process::Command` remains isolated to `src/update.rs`.
 
 ## Workflow follow-up
 
