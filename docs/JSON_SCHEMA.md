@@ -65,6 +65,8 @@ relative to the source root with `/` separators unless noted.
 | `excluded_files` | string[] | Same as scan (also present in `skipped_with_reason` as `excluded_by_config`, `filtered_by_only`). |
 | `warnings` | string[] | Config warnings (unknown keys/sections). |
 | `assets` | object[] | `{source, copied_to, referenced_by}` for every copied/planned asset; `copied_to` is the portable path under `assets/`. |
+| `custom_mappings_applied` | number | *(Optional, omitted when `0`)* Count of custom `[mappings.*]` rewrites applied during `port`. |
+| `unmapped_components` | object[] | *(Optional, omitted when empty)* Deterministic top-15 `{tag, count}` unrecognized PascalCase tags encountered during `port`. |
 
 ## doctor --json
 
@@ -305,8 +307,8 @@ Example (`setup --refresh --update-local-plugins --dry-run --json` with a market
 `rustport mcp` tool results include `structuredContent` whenever the tool
 text is a JSON object (scan, port, status, verify, update, doctor, frameworks). It is the same
 object as the CLI JSON above, and `schema_version: 1` is guaranteed: an
-object without the marker gains it as the first key. Convert tools return
-Rust source text only, so they have no `structuredContent`. All MCP tool outputs enforce a cumulative `32 KiB` (`32_768` bytes) cap: when a JSON tool payload exceeds `32 KiB` even after compact serialization, file and diagnostic arrays are deterministically truncated from the tail and additive `output_truncated` (boolean `true`) and `truncated_files_count` (number of dropped array entries across file and diagnostic arrays) fields are added to both text and `structuredContent`. The MCP server also advertises `prompts` (`prompts/list`, `prompts/get`) with built-in dry-run-first workflows (`port-project`, `continue-port`).
+object without the marker gains it as the first key. Other convert tools (`convert_jsx`, `convert_sfc`) return
+Rust source text only and have no `structuredContent`; `convert_html` returns a `schema_version: 1` JSON envelope (see below). All MCP tool outputs enforce a cumulative `32 KiB` (`32_768` bytes) cap: when a JSON tool payload exceeds `32 KiB` even after compact serialization, file and diagnostic arrays are deterministically truncated from the tail and additive `output_truncated` (boolean `true`) and `truncated_files_count` (number of dropped array entries across file and diagnostic arrays) fields are added to both text and `structuredContent`. The MCP server also advertises `prompts` (`prompts/list`, `prompts/get`) with built-in dry-run-first workflows (`port-project`, `continue-port`).
 
 ## Exit codes
 

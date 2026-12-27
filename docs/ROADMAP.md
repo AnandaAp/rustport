@@ -1,6 +1,6 @@
 # rustport Roadmap (`v0.2.x` -> `v0.4.x`)
 
-Current baseline: **`v0.3.3`** (interactive Native GUI state/`onClick` lowering for `egui`/`iced`, Slint `1.9` emitter + pure-`std` `verify` audit, monorepo workspace discovery + explicit `--workspace` multi-crate Cargo scaffolding + `rustport.toml` v2, and hybrid external plugin refresh `--update-local-plugins`, with full `@egm` Goldfish hardening and `343` passing tests; zero external dependencies, `std`-only CLI + MCP server).
+Current baseline: **`v0.3.4-rc.1`** (custom `[mappings.*]` rules in `rustport.toml` v2, Slint `1.9` `AppWindow` callback forwarding + `slint_callback_todo_count`, and stateless `convert_html` desktop GUI/`--mode`/`--interactive`/MCP JSON envelope ergonomics, with full `@egm` Goldfish Round 1–3 hardening and `363` passing tests; zero external dependencies, `std`-only CLI + MCP server).
 
 This roadmap defines the planned release sequence for `rustport` so human contributors and AI coding agents share the same scope, priorities, and invariants.
 
@@ -29,7 +29,9 @@ Feature work in `0.2.x` spans **`0.2.0` through `0.2.3`**, followed by **`0.2.4`
 | **`v0.3.0`** | Native GUI Hints, Verify & Auto-Update | Native GUI (`egui`/`iced`/`slint`) hints (`src/ui_hints.rs`), `verify` CLI/MCP drift loop, `setup --refresh`, safe interactive `update` |
 | **`v0.3.1`** | Unified UI & Tailwind Lowering | Unified Two-Tier Native GUI (`egui`/`iced`), pure-`std` Tailwind v3/v4 compiler & web config hooks, bounded React hooks, MCP 32 KiB cap |
 | **`v0.3.2`** | Setup Detection Hotfix & Hermes Agent | Multi-path Antigravity skill/plugin bundle & read-only native MCP detection across all harnesses (`setup` + `setup --refresh`), plus **Hermes Agent** (`hermes`, `mcp.hermes.yaml`) |
-| **`v0.3.3`-`v0.3.5`** | Interactive GUI, Slint, Monorepos & Reports | Native GUI interactive state/`onClick` lowering + `slint` + monorepo workspaces + `rustport.toml` v2 + local plugin refresh (`v0.3.3`), custom mapping rules (`v0.3.4`), static HTML reports (`v0.3.5`) |
+| **`v0.3.3`** | Interactive GUI, Slint & Monorepos | Native GUI interactive state/`onClick` lowering, Slint `1.9` emitter + `verify`, monorepo workspaces + `rustport.toml` v2, local plugin refresh |
+| **`v0.3.4`** | Custom Mappings, Slint Callbacks & `convert_html` | `[mappings.*]` v2 rules + `unmapped_components` discovery, Slint `AppWindow` callback forwarding (`slint_callback_todo_count`), `convert_html` desktop GUI/`--mode`/`--interactive`/MCP JSON envelope *(Implemented in `v0.3.4-rc.1`)* |
+| **`v0.3.5`** | Static HTML Reports *(Planned)* | Single-file, zero-JS HTML migration report generated from `PORTING_MANIFEST.json` |
 | **`v0.4.x`** | Rust 2024 Edition & MSRV `1.85+` | Migrate `rustport` and default generated scaffolds from Rust `edition = "2021"` (MSRV `1.70`) to `edition = "2024"` (MSRV `1.85+`), plus `v0.3.x` deprecation cleanup |
 
 ## `v0.2.x` Detailed Milestones
@@ -133,7 +135,7 @@ Focus: zero-npm agent onboarding ergonomics and a clean handoff to `0.3.x`.
 * **JSON schema contract:** Within `schema_version: 1`, fields are only added — never removed, renamed, or retyped. Any breaking change to CLI JSON, `PORTING_MANIFEST.json`, `PORTING_STATE.json`, or MCP `structuredContent` bumps `schema_version` to `2`.
 * **Compatibility flags & config migration:**
   * `setup --no-prompt` and the `/update` plugin command alias remain supported across `v0.3.x` with zero breaking behavior.
-  * `rustport.toml` v2 (introduced in `v0.3.3` for workspace config & target-crate `edition`, and planned for extension with custom mapping rules in `v0.3.4`) keeps all existing `v1` keys (`framework`, `copy_assets`, `max_files`, `exclude`) 100% backward-compatible with zero warnings on v1 files; unknown keys emit non-fatal `stderr` warnings rather than hard failures during `v0.3.x`.
+  * `rustport.toml` v2 (introduced in `v0.3.3` for workspace config & target-crate `edition`, and extended with custom mapping rules in `v0.3.4`) keeps all existing `v1` keys (`framework`, `copy_assets`, `max_files`, `exclude`) 100% backward-compatible with zero warnings on v1 files; unknown keys emit non-fatal `stderr` warnings rather than hard failures during `v0.3.x`.
 
 ## Working With This Roadmap (For AI Agents)
 

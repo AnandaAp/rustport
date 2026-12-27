@@ -135,7 +135,7 @@ For **Web, Desktop & Backend** apps, `rustport` provides a **deterministic, insp
 
 1. **Read-only project discovery** (`scan`) → detects stacks (React, Next.js, Vite, Vue, Nuxt, Svelte, SvelteKit, Angular, Astro, Electron, Tauri, Python Qt/Tk/FastAPI/Flask, Go, C/C++, C#), skips generated/dependency dirs (e.g., `.git`, `node_modules`, `target`), and recommends Rust targets.
 2. **Framework selector with trade-offs** (`frameworks`) → every supported Rust target includes a description, **pros**, **cons**, targets, and maturity.
-3. **Pure-Rust HTML/JSX/SFC → Rust UI conversion** (`convert-html`, `convert-jsx`, `convert-sfc`) → converts HTML markup, JSX/TSX components, and Vue/Svelte/Astro single-file components into `Dioxus rsx!`, `Leptos view!`, or `Yew html!`. Common JSX patterns (`useState`, `useEffect`, `useRef`, event handlers, `.map` lists, `&&`/ternary conditionals, `{children}`, spread props, conditional classes) map to target idioms; other expressions become clearly-marked placeholders and business logic is ported separately.
+3. **Pure-Rust HTML/JSX/SFC → Rust UI conversion** (`convert-html`, `convert-jsx`, `convert-sfc`) → converts HTML markup, JSX/TSX components, and Vue/Svelte/Astro single-file components into `Dioxus rsx!`, `Leptos view!`, or `Yew html!` (`convert-html` also supports native GUI targets `egui`, `iced`, and `slint`, `--mode <component|snippet>`, and `--interactive` click stubs). Common JSX patterns (`useState`, `useEffect`, `useRef`, event handlers, `.map` lists, `&&`/ternary conditionals, `{children}`, spread props, conditional classes) map to target idioms; other expressions become clearly-marked placeholders and business logic is ported separately.
 4. **Non-destructive project scaffolding & verification** (`port`, `verify`, `setup --refresh`, `update`) → generates `Cargo.toml`, `src/main.rs`, converted UI modules (`src/converted/*.rs` for `dioxus`/`leptos`/`yew`/`egui`/`iced` with interactive state/`onClick` lowering, and `ui/converted/*.slint` + `build.rs` + `ui/app.slint` for `slint`), native GUI layout/widget hints (`src/ui_hints.rs`), optional multi-crate monorepo Cargo workspaces (`--workspace`), copied static assets (optional), `PORTING_MANIFEST.json`, `PORTING_STATE.json`, and `PORTING_PLAN.md` into an isolated `--output` directory, with post-port drift verification (`verify --strict`) and safe interactive self-upgrade (`update` + automatic `setup --refresh` + opt-in `--update-local-plugins`).
 
 ### How `rustport` Compares
@@ -203,10 +203,10 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 - **Android:** `aarch64` (`.tar.gz`)
 
 ```bash
-# Example (Linux x86_64, latest stable release v0.3.2)
-curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.3.2/rustport-v0.3.2-linux-x86_64.tar.gz \
+# Example (Linux x86_64, latest stable release v0.3.3)
+curl -fsSL https://github.com/AnandaAp/rustport/releases/download/v0.3.3/rustport-v0.3.3-linux-x86_64.tar.gz \
   | tar -xz
-sudo mv rustport-v0.3.2-linux-x86_64/rustport /usr/local/bin/
+sudo mv rustport-v0.3.3-linux-x86_64/rustport /usr/local/bin/
 rustport --help
 ```
 
@@ -245,8 +245,9 @@ rustport scan --source ./my-web-app --json
 
 ```bash
 rustport convert-html --input ./index.html --target dioxus --component HomePage
-rustport convert-html --input ./index.html --target leptos --component HomePage
+rustport convert-html --input ./index.html --target leptos --component HomePage --mode snippet --interactive
 rustport convert-html --input ./index.html --target yew --component HomePage
+rustport convert-html --input ./index.html --target slint --component HomePage   # also: egui, iced
 cat ./index.html | rustport convert-html --target dioxus --component HomePage
 ```
 
@@ -341,7 +342,7 @@ UiButton = "button"           # map to closed 26-tag GUI allowlist
 CardShell = "section"
 ```
 
-Custom mapping tables (`[mappings.components]`, `[mappings.attributes]`, and `[mappings.gui_tags]`) are capped at `256` combined entries (`<= 128` chars per key/value), require `config_version = 2` (using them under `v1` emits a non-fatal warning), and apply strictly before URL/raw-HTML security filters during `rustport port`. If you downgrade a config containing quoted special-character keys (such as `"xlink:href"` or `"UiButton.variant"`) to `v0.3.3`, pass `--no-config`.
+Custom mapping tables (`[mappings.components]`, `[mappings.attributes]` with scoped `"Component.attr"` rules taking precedence over global `"attr"` rules, and `[mappings.gui_tags]`) are capped at `256` combined entries (`<= 128` chars per key/value), require `config_version = 2` (using them under `v1` emits a non-fatal warning), and apply strictly before URL/raw-HTML security filters during `rustport port`. If you downgrade a config containing quoted special-character keys (such as `"xlink:href"` or `"UiButton.variant"`) to `v0.3.3`, pass `--no-config`.
 
 Unknown keys warn in scan/port output, malformed config exits `2`, and excluded files are reported (`excluded_files`), never silently dropped. With `--copy-assets`, images/fonts/media referenced from converted files (and from copied CSS `url(...)`) are copied under `assets/` with relative structure preserved, references in generated code are rewritten where they are simple string matches, and every mapping is recorded in `PORTING_STATE.json` under `assets` with `referenced_by`. Unreferenced public assets are copied as before. See the committed example: [examples/ported-react-app](./examples/ported-react-app/README.md) (hand-written React source plus the generated Dioxus scaffold; excluded from the crates.io package).
 
@@ -371,7 +372,7 @@ Because `cargo install` does not execute interactive post-install hooks, running
 
 `rustport mcp` runs a Model Context Protocol server over stdio (JSON-RPC 2.0,
 zero dependencies), exposing 10 native tools (`scan`, `frameworks`, `doctor`,
-`convert_html`, `convert_jsx`, `convert_sfc`, `port` with `only`/`file`/`workspace`,
+`convert_html` supporting 6 targets `dioxus`/`leptos`/`yew`/`egui`/`iced`/`slint`, `mode`, `interactive`, and `known_classes` up to `1024` entries / `<= 128` chars with `{schema_version, framework, mode, code, warnings}` JSON envelope, `convert_jsx`, `convert_sfc`, `port` with `only`/`file`/`workspace`,
 `status`, `verify`, and strictly offline `update`) plus built-in MCP `prompts` (`prompts/list`,
 `prompts/get` with `port-project` and `continue-port` workflows). `port` is
 dry-run by default; a real write requires `dry_run: false` together with
@@ -419,7 +420,7 @@ Client configuration example (Claude Code / Muse / other MCP clients):
 
 ## Testing & Evidence
 
-`cargo test --locked` runs **343 tests** (**273** library unit tests, **1** binary unit test, and **69** integration & E2E tests across [tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), [tests/fixture_corpus.rs](./tests/fixture_corpus.rs), and [tests/real_world_cases.rs](./tests/real_world_cases.rs)) covering the 12 scaffold matrix fixtures, an **8-project** real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site, Express -> Axum 0.8, and Electron -> Tauri v2), **10** seeded-LCG mutation fuzz suites (HTML, JSX, SFC, backend routes, Tauri IPC, native GUI hints, glob/exclude ReDoS, `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization), semantic JSX/SFC conversion, Two-Tier native GUI interactive state/`onClick` lowering (`egui`/`iced`) and Slint `1.9` emission (`ui/converted/*.slint` + `build.rs` + `ui/app.slint` + pure-`std` `verify` audit), pure-`std` Tailwind v3/v4 compiler, bounded React hooks (`hook_todo_count`), monorepo workspace discovery (`package.json` / `pnpm-workspace.yaml`) + explicit `--workspace` multi-crate Cargo scaffolding + `rustport.toml` v2 (`config_version = 2`, `edition = "2021"|"2024"`), MCP 32 KiB output cap & `port.workspace`, two medium-scale real-world examples, `rustport verify` CLI & MCP drift/placeholder checks, stable JSON `schema_version: 1` key-set snapshots, `rustport setup` (`--refresh`, opt-in `--update-local-plugins` with fail-closed marketplace/git/symlink/lock gates, `--copy` vs `--symlink` canonical store, Windows `1314` fallback, interactive onboarding & `CI`/`RUSTPORT_NO_ONBOARD` guards), `rustport update` interactive live check / safe auto-upgrade / post-upgrade local plugin refresh prompt, `rustport status`, selective `--only`/`--file`, MCP server tools & prompts, CSS/Tailwind/asset pipelines, `--files-only`, `--resume`, `doctor`, and `completions`.
+`cargo test --locked` runs **363 tests** (**291** library unit tests, **1** binary unit test, and **71** integration & E2E tests across [tests/porting_matrix.rs](./tests/porting_matrix.rs), [tests/cli_instrumentation.rs](./tests/cli_instrumentation.rs), [tests/fixture_corpus.rs](./tests/fixture_corpus.rs), and [tests/real_world_cases.rs](./tests/real_world_cases.rs)) covering the 12 scaffold matrix fixtures, an **8-project** real-world fixture corpus (Vite React TS, Next.js, Vue, SvelteKit, Astro, static site, Express -> Axum 0.8, and Electron -> Tauri v2), **10** seeded-LCG mutation fuzz suites (HTML, JSX, SFC, backend routes, Tauri IPC, native GUI hints, glob/exclude ReDoS, `PORTING_STATE.json`, file-based routes, and cross-OS path sanitization), semantic JSX/SFC conversion, custom `[mappings.*]` rules in `rustport.toml` v2 (pre-sanitization ordering, `unmapped_components` discovery, Levenshtein hints, `--resume` drift), Two-Tier native GUI interactive state/`onClick` lowering (`egui`/`iced`) and Slint `1.9` emission (`ui/converted/*.slint` + `build.rs` + `ui/app.slint` + `AppWindow` callback forwarding + `slint_callback_todo_count` + pure-`std` `verify` audit), stateless `convert-html` desktop GUI targets/`--mode`/`--interactive` + MCP JSON envelope/`warnings[]`/`known_classes`, pure-`std` Tailwind v3/v4 compiler, bounded React hooks (`hook_todo_count`), monorepo workspace discovery (`package.json` / `pnpm-workspace.yaml`) + explicit `--workspace` multi-crate Cargo scaffolding + `rustport.toml` v2 (`config_version = 2`, `edition = "2021"|"2024"`), MCP 32 KiB output cap & `port.workspace`, two medium-scale real-world examples, `rustport verify` CLI & MCP drift/placeholder checks, stable JSON `schema_version: 1` key-set snapshots, `rustport setup` (`--refresh`, opt-in `--update-local-plugins` with fail-closed marketplace/git/symlink/lock gates, `--copy` vs `--symlink` canonical store, Windows `1314` fallback, interactive onboarding & `CI`/`RUSTPORT_NO_ONBOARD` guards), `rustport update` interactive live check / safe auto-upgrade / post-upgrade local plugin refresh prompt, `rustport status`, selective `--only`/`--file`, MCP server tools & prompts, CSS/Tailwind/asset pipelines, `--files-only`, `--resume`, `doctor`, and `completions`.
 
 | Stack / Language | Recommended Target | Scaffold Test |
 |---|---|---|
@@ -454,7 +455,7 @@ cargo test --test porting_matrix    # language/stack matrix only
 - [skills/rustport/SKILL.md](./skills/rustport/SKILL.md) → Reusable agent skill for porting projects with the `rustport` CLI.
 - [CHANGELOG.md](./CHANGELOG.md) → Release history (Keep a Changelog format).
 - [SECURITY.md](./SECURITY.md) → Vulnerability reporting policy.
-- [docs/SECURITY_AUDIT.md](./docs/SECURITY_AUDIT.md) → `v0.1.2`-`v0.3.3` security audit scope, findings, hardening, and residual risks.
+- [docs/SECURITY_AUDIT.md](./docs/SECURITY_AUDIT.md) → `v0.1.2`-`v0.3.4` security audit scope, findings, hardening, and residual risks.
 - [docs/ROADMAP.md](./docs/ROADMAP.md) → `v0.2.x` -> `v0.4.x` milestone plan and standing invariants.
 - [examples/README.md](./examples/README.md) → Committed `source/` + `ported/` examples and previews for all 8 target frameworks (`Dioxus`, `Leptos`, `Yew`, `egui`, `iced`, `Slint`, `Tauri v2`, `Axum 0.8`).
 - [examples/ported-react-app](./examples/ported-react-app/README.md) → Hand-written React source plus committed generated Dioxus scaffold.

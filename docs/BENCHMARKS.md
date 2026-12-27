@@ -6,7 +6,7 @@ End-to-end wall-clock benchmarks of the release binary (`cargo build --release -
 
 ## Methodology
 
-- **Binary**: `target/release/rustport` (v0.3.2 baseline — single-crate core pipeline unchanged in `v0.3.3`; pure-`std`, zero external runtime dependencies).
+- **Binary**: `target/release/rustport` (v0.3.2 baseline — single-crate core pipeline unchanged in `v0.3.3`, numbers not re-measured in `v0.3.4-rc.1`; pure-`std`, zero external runtime dependencies).
 - **Environment**: `Linux x86_64`, temporary local disk output per iteration.
 - **Measurement**: 1 warmup run + **5 timed runs** per example; values report the **median wall-clock time in milliseconds** for three full CLI process invocations (`rustport scan --json`, `rustport port --json`, `rustport verify --json`).
 - **Summary**: **22 / 22 runs verified `passed: true`** (`0` missing/orphaned/drift/symlink violations). `port` takes **1.15 ms – 4.94 ms**; full `scan → port → verify` takes **2.91 ms – 7.22 ms**.
