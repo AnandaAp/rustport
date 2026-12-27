@@ -40,7 +40,7 @@ fn print_help() -> ExitCode {
 USAGE:
   rustport frameworks [--json]
   rustport scan --source <DIR> [--max-files N] [--max-bytes N] [--no-config] [--json]
-  rustport convert-html [--input <FILE>] --target <dioxus|leptos|yew> [--component <NAME>]
+  rustport convert-html [--input <FILE>] --target <dioxus|leptos|yew|egui|iced|slint> [--component <NAME>] [--mode <component|snippet>] [--interactive]
   rustport convert-jsx [--input <FILE>] --target <dioxus|leptos|yew> [--component <NAME>]
   rustport convert-sfc [--input <FILE>] --target <dioxus|leptos|yew> [--format <vue|svelte|astro>] [--component <NAME>]
   rustport port --source <DIR> --output <DIR> [--framework <ID>]
@@ -244,6 +244,8 @@ fn cmd_convert(args: &[String], kind: ConvertCmd) -> ExitCode {
     let mut target: Option<String> = None;
     let mut format: Option<String> = None;
     let mut component = "ConvertedPage".to_string();
+    let mut mode = html_convert::ConvertHtmlMode::Component;
+    let mut interactive = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -263,6 +265,16 @@ fn cmd_convert(args: &[String], kind: ConvertCmd) -> ExitCode {
                 Ok(v) => component = v.to_string(),
                 Err(code) => return code,
             },
+            "--mode" if kind == ConvertCmd::Html => match next_val(args, &mut i, "--mode") {
+                Ok(v) => match html_convert::ConvertHtmlMode::parse(v) {
+                    Some(parsed) => mode = parsed,
+                    None => return usage_err("convert-html --mode must be <component|snippet>"),
+                },
+                Err(code) => return code,
+            },
+            "--interactive" if kind == ConvertCmd::Html => {
+                interactive = true;
+            }
             "--format" if kind == ConvertCmd::Sfc => match next_val(args, &mut i, "--format") {
                 Ok(v) => format = Some(v.to_string()),
                 Err(code) => return code,
@@ -276,11 +288,27 @@ fn cmd_convert(args: &[String], kind: ConvertCmd) -> ExitCode {
         return handle_err(&e);
     }
 
-    let html_target = match target.as_deref().map(|s| s.to_ascii_lowercase()).as_deref() {
-        Some("dioxus") => HtmlTarget::DioxusRsx,
-        Some("leptos") => HtmlTarget::LeptosView,
-        Some("yew") => HtmlTarget::YewHtml,
-        _ => return usage_err(&format!("{cmd_name} requires --target <dioxus|leptos|yew>")),
+    let target_lower = target.as_deref().map(|s| s.to_ascii_lowercase());
+    let native_gui_target = if kind == ConvertCmd::Html {
+        target_lower
+            .as_deref()
+            .and_then(rustport::gui_emit::NativeGuiTarget::from_framework_id)
+    } else {
+        None
+    };
+    let html_target = match target_lower.as_deref() {
+        Some("dioxus") => Some(HtmlTarget::DioxusRsx),
+        Some("leptos") => Some(HtmlTarget::LeptosView),
+        Some("yew") => Some(HtmlTarget::YewHtml),
+        _ if native_gui_target.is_some() => None,
+        _ => {
+            let expected = if kind == ConvertCmd::Html {
+                "<dioxus|leptos|yew|egui|iced|slint>"
+            } else {
+                "<dioxus|leptos|yew>"
+            };
+            return usage_err(&format!("{cmd_name} requires --target {expected}"));
+        }
     };
 
     // SFC format: --format wins, then the --input extension; stdin without
@@ -317,15 +345,33 @@ fn cmd_convert(args: &[String], kind: ConvertCmd) -> ExitCode {
 
     match kind {
         ConvertCmd::Html => {
-            write_stdout(&html_convert::convert_html(&html_src, html_target, &component))
+            if let Some(gui_target) = native_gui_target {
+                let doc = rustport::gui_ir::lower_html(
+                    &html_src,
+                    "input.html",
+                    &component,
+                    &rustport::tailwind::CustomTokenMap::default(),
+                );
+                write_stdout(&rustport::gui_emit::emit_gui_module(&doc, gui_target))
+            } else {
+                let opts = html_convert::ConvertHtmlOptions { mode, interactive };
+                write_stdout(&html_convert::convert_html_with_options(
+                    &html_src,
+                    html_target.expect("web target resolved above"),
+                    &component,
+                    opts,
+                ))
+            }
         }
-        ConvertCmd::Jsx => {
-            write_stdout(&jsx_convert::convert_jsx(&html_src, html_target, &component))
-        }
+        ConvertCmd::Jsx => write_stdout(&jsx_convert::convert_jsx(
+            &html_src,
+            html_target.expect("web target resolved above"),
+            &component,
+        )),
         ConvertCmd::Sfc => write_stdout(&sfc_convert::convert_sfc(
             &html_src,
             sfc_format.expect("sfc format resolved above"),
-            html_target,
+            html_target.expect("web target resolved above"),
             &component,
         )),
     }

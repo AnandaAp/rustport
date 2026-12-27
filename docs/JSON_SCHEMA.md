@@ -323,3 +323,30 @@ When selective porting flags (`--only <GLOB>` / `--file <PATH>`, or MCP `port`
 Errors (and optional one-line `hint:` suggestions on exit code `2`) go to stderr;
 JSON is only emitted on success with zero ANSI escape sequences, so a non-zero
 exit never carries a partial JSON object on stdout.
+
+## MCP `convert_html` Response Envelope (`schema_version: 1`)
+
+MCP `convert_html` returns a structured JSON object (automatically populated into `structuredContent` and bounded under the `32 KiB` MCP cap, with `warnings` registered in `priority_arrays`). CLI `convert-html` continues writing raw generated code directly to stdout.
+
+```json
+{
+  "schema_version": 1,
+  "framework": "leptos",
+  "mode": "snippet",
+  "code": "view! {
+    <button class="sb-item" type="button">"Home"</button>
+}
+",
+  "warnings": [
+    "interactive: 1 unwired interactive element(s) (1 <button>) lack event handlers"
+  ]
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schema_version` | number | `1`. |
+| `framework` | string | Resolved target id (`dioxus`, `leptos`, `yew`, `egui`, `iced`, `slint`). |
+| `mode` | string | Requested output mode (`component` or `snippet`). |
+| `code` | string | Generated Rust or Slint UI source code. |
+| `warnings` | string[] | Deterministic diagnostics (capped at 64 entries): accessibility gaps, unwired interactive elements, static `active` class hints, desktop `mode`/`interactive` no-op notes, native GUI `lowering_losses`, and undefined CSS classes when stateless `known_classes` (`<= 1,024` entries, `<= 128` chars) is supplied. |

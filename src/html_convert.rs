@@ -46,8 +46,346 @@ pub struct ComponentProp {
     pub optional: bool,
 }
 
+/// Output mode for stateless `convert_html`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConvertHtmlMode {
+    /// Emit the full component wrapper (`use ...; #[component] pub fn ...`).
+    #[default]
+    Component,
+    /// Emit only the inner macro block (`view! { ... }` / `rsx! { ... }` / `html! { ... }`).
+    Snippet,
+}
+
+impl ConvertHtmlMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "component" => Some(Self::Component),
+            "snippet" => Some(Self::Snippet),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Component => "component",
+            Self::Snippet => "snippet",
+        }
+    }
+}
+
+/// Ergonomic options for stateless `convert_html`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ConvertHtmlOptions {
+    pub mode: ConvertHtmlMode,
+    pub interactive: bool,
+}
+
+/// Hard cap on warnings emitted by [`analyze_html_warnings`].
+pub const MAX_HTML_WARNINGS: usize = 64;
+/// Hard cap on MCP `known_classes` entries.
+pub const MAX_KNOWN_CLASSES: usize = 1_024;
+/// Hard cap on character length of a single `known_classes` entry.
+pub const MAX_KNOWN_CLASS_CHARS: usize = 128;
+
 pub fn convert_html(html: &str, target: HtmlTarget, component_name: &str) -> String {
     convert_html_with_context(html, target, component_name, None)
+}
+
+/// Convert HTML into Rust UI markup with ergonomic options (`mode`, `interactive`).
+/// Stateless: never loads `rustport.toml` or touches the filesystem.
+pub fn convert_html_with_options(
+    html: &str,
+    target: HtmlTarget,
+    component_name: &str,
+    opts: ConvertHtmlOptions,
+) -> String {
+    let nodes = parse_nodes(html);
+    let mut body_nodes: Vec<Node> =
+        extract_body_or_all(&nodes).into_iter().cloned().collect();
+    if let Some(title) = find_title(&nodes) {
+        body_nodes.insert(
+            0,
+            Node::Comment(format!(
+                "document title (port to document head): {title}"
+            )),
+        );
+    }
+    convert_nodes_internal(
+        &body_nodes,
+        target,
+        component_name,
+        &[],
+        &[],
+        None,
+        opts,
+    )
+}
+
+/// Deterministic, read-only diagnostic pass over HTML markup for MCP `convert_html`.
+/// Reports accessibility gaps, unwired interactive elements, static `active` classes,
+/// and (when `known_classes` is provided) undefined CSS classes without touching the filesystem.
+pub fn analyze_html_warnings(html: &str, known_classes: Option<&[String]>) -> Vec<String> {
+    let nodes = parse_nodes(html);
+    let mut warnings: Vec<String> = Vec::new();
+    let mut unwired_buttons: usize = 0;
+    let mut unwired_inputs: usize = 0;
+    let mut unwired_forms: usize = 0;
+    let mut static_active_count: usize = 0;
+    let mut observed_classes: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+    fn walk(
+        nodes: &[Node],
+        warnings: &mut Vec<String>,
+        unwired_buttons: &mut usize,
+        unwired_inputs: &mut usize,
+        unwired_forms: &mut usize,
+        static_active_count: &mut usize,
+        observed_classes: &mut std::collections::BTreeSet<String>,
+    ) {
+        for node in nodes {
+            match node {
+                Node::Element {
+                    tag,
+                    attrs,
+                    children,
+                    ..
+                } => {
+                    let tag_lower = tag.to_ascii_lowercase();
+                    let has_attr = |needle: &str| {
+                        attrs.iter().any(|(k, v)| {
+                            k.eq_ignore_ascii_case(needle)
+                                && match v.as_deref() {
+                                    None => true,
+                                    Some(val) => !val.trim().is_empty(),
+                                }
+                        })
+                    };
+                    let has_event = attrs.iter().any(|(k, v)| {
+                        (k.len() > 2 && k[..2].eq_ignore_ascii_case("on"))
+                            || v.as_deref()
+                                .is_some_and(|val| val.starts_with(HANDLER_SENTINEL))
+                    });
+
+                    // Collect class tokens
+                    let mut has_active_class = false;
+                    for (k, v) in attrs {
+                        if k.eq_ignore_ascii_case("class") {
+                            if let Some(val) = v {
+                                for tok in val.split_whitespace() {
+                                    if tok == "active" {
+                                        has_active_class = true;
+                                    }
+                                    observed_classes.insert(tok.to_string());
+                                }
+                            }
+                        }
+                    }
+
+                    // 1. Accessibility checks
+                    if matches!(tag_lower.as_str(), "aside" | "nav")
+                        && !has_attr("aria-label")
+                        && !has_attr("aria-labelledby")
+                        && warnings.len() < MAX_HTML_WARNINGS
+                    {
+                        warnings.push(format!(
+                            "accessibility: <{tag_lower}> is missing an aria-label or aria-labelledby attribute"
+                        ));
+                    }
+                    if tag_lower == "button"
+                        && !element_has_visible_text(children)
+                        && !has_attr("aria-label")
+                        && !has_attr("aria-labelledby")
+                        && !has_attr("title")
+                        && warnings.len() < MAX_HTML_WARNINGS
+                    {
+                        warnings.push(
+                            "accessibility: <button> has no visible text, aria-label, or title"
+                                .to_string(),
+                        );
+                    }
+                    if tag_lower == "img"
+                        && !attrs.iter().any(|(k, _)| k.eq_ignore_ascii_case("alt"))
+                        && warnings.len() < MAX_HTML_WARNINGS
+                    {
+                        warnings.push(
+                            "accessibility: <img> is missing an alt attribute".to_string(),
+                        );
+                    }
+
+                    // 2. Unwired interactive elements
+                    if !has_event {
+                        match tag_lower.as_str() {
+                            "button" => *unwired_buttons += 1,
+                            "input" => *unwired_inputs += 1,
+                            "form" => *unwired_forms += 1,
+                            _ => {}
+                        }
+                    }
+
+                    // 3. Static `active` class on interactive elements
+                    if has_active_class
+                        && matches!(
+                            tag_lower.as_str(),
+                            "button" | "a" | "input" | "select" | "textarea"
+                        )
+                    {
+                        *static_active_count += 1;
+                    }
+
+                    walk(
+                        children,
+                        warnings,
+                        unwired_buttons,
+                        unwired_inputs,
+                        unwired_forms,
+                        static_active_count,
+                        observed_classes,
+                    );
+                }
+                Node::Fragment(children) => walk(
+                    children,
+                    warnings,
+                    unwired_buttons,
+                    unwired_inputs,
+                    unwired_forms,
+                    static_active_count,
+                    observed_classes,
+                ),
+                Node::Conditional { then, else_, .. } => {
+                    walk(
+                        then,
+                        warnings,
+                        unwired_buttons,
+                        unwired_inputs,
+                        unwired_forms,
+                        static_active_count,
+                        observed_classes,
+                    );
+                    walk(
+                        else_,
+                        warnings,
+                        unwired_buttons,
+                        unwired_inputs,
+                        unwired_forms,
+                        static_active_count,
+                        observed_classes,
+                    );
+                }
+                Node::List { body, .. } => walk(
+                    body,
+                    warnings,
+                    unwired_buttons,
+                    unwired_inputs,
+                    unwired_forms,
+                    static_active_count,
+                    observed_classes,
+                ),
+                Node::Text(_) | Node::Comment(_) | Node::Expr(_) | Node::Children => {}
+            }
+        }
+    }
+
+    walk(
+        &nodes,
+        &mut warnings,
+        &mut unwired_buttons,
+        &mut unwired_inputs,
+        &mut unwired_forms,
+        &mut static_active_count,
+        &mut observed_classes,
+    );
+
+    let total_unwired = unwired_buttons + unwired_inputs + unwired_forms;
+    if total_unwired > 0 && warnings.len() < MAX_HTML_WARNINGS {
+        let mut parts = Vec::new();
+        if unwired_buttons > 0 {
+            parts.push(format!("{unwired_buttons} <button>"));
+        }
+        if unwired_inputs > 0 {
+            parts.push(format!("{unwired_inputs} <input>"));
+        }
+        if unwired_forms > 0 {
+            parts.push(format!("{unwired_forms} <form>"));
+        }
+        warnings.push(format!(
+            "interactive: {total_unwired} unwired interactive element(s) ({}) lack event handlers",
+            parts.join(", ")
+        ));
+    }
+
+    if static_active_count > 0 && warnings.len() < MAX_HTML_WARNINGS {
+        warnings.push(format!(
+            "state: {static_active_count} interactive element(s) use static CSS class 'active' (consider wiring dynamic active state)"
+        ));
+    }
+
+    if let Some(known) = known_classes {
+        let known_set: std::collections::HashSet<&str> =
+            known.iter().map(String::as_str).collect();
+        let missing: Vec<&str> = observed_classes
+            .iter()
+            .map(String::as_str)
+            .filter(|c| !known_set.contains(*c))
+            .collect();
+        if !missing.is_empty() && warnings.len() < MAX_HTML_WARNINGS {
+            const MAX_SHOWN: usize = 20;
+            let shown = if missing.len() > MAX_SHOWN {
+                format!(
+                    "{} (+{} more)",
+                    missing[..MAX_SHOWN].join(", "),
+                    missing.len() - MAX_SHOWN
+                )
+            } else {
+                missing.join(", ")
+            };
+            warnings.push(format!(
+                "css: undefined class(es) not in known_classes: {shown}"
+            ));
+        }
+    }
+
+    warnings.truncate(MAX_HTML_WARNINGS);
+    warnings
+}
+
+fn element_has_visible_text(children: &[Node]) -> bool {
+    for ch in children {
+        match ch {
+            Node::Text(t) if !t.trim().is_empty() => return true,
+            Node::Element { children, .. } | Node::Fragment(children)
+                if element_has_visible_text(children) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn button_stub_label(children: &[Node]) -> String {
+    let mut parts = Vec::new();
+    for ch in children {
+        if let Node::Text(t) = ch {
+            let trimmed = t.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !trimmed.is_empty() {
+                parts.push(trimmed);
+            }
+        }
+    }
+    let raw = if parts.is_empty() {
+        "button".to_string()
+    } else {
+        parts.join(" ")
+    };
+    let clean = sanitize_block_comment(&raw);
+    if clean.len() > 40 {
+        clean.chars().take(40).collect()
+    } else if clean.is_empty() {
+        "button".to_string()
+    } else {
+        clean
+    }
 }
 
 /// Convert HTML into a Rust UI component using an optional `ConversionContext`
@@ -134,7 +472,27 @@ pub fn convert_nodes_with_context(
     component_name: &str,
     props: &[ComponentProp],
     prelude: &[String],
+    ctx: Option<&mut ConversionContext<'_>>,
+) -> String {
+    convert_nodes_internal(
+        nodes,
+        target,
+        component_name,
+        props,
+        prelude,
+        ctx,
+        ConvertHtmlOptions::default(),
+    )
+}
+
+fn convert_nodes_internal(
+    nodes: &[Node],
+    target: HtmlTarget,
+    component_name: &str,
+    props: &[ComponentProp],
+    prelude: &[String],
     mut ctx: Option<&mut ConversionContext<'_>>,
+    opts: ConvertHtmlOptions,
 ) -> String {
     let component_name = sanitize_component_name(component_name);
     let has_children = nodes.iter().any(node_has_children);
@@ -174,14 +532,20 @@ pub fn convert_nodes_with_context(
         s
     };
 
+    let base_indent = if opts.mode == ConvertHtmlMode::Snippet { 1 } else { 2 };
+    let empty_pad = "    ".repeat(base_indent);
+
     match target {
         HtmlTarget::DioxusRsx => {
             let mut inner = String::new();
             for node in nodes {
-                render_dioxus(node, 2, &mut inner, &mut ctx);
+                render_dioxus(node, base_indent, &mut inner, &mut ctx, opts.interactive);
             }
             if inner.is_empty() {
-                inner.push_str("        // empty HTML input\n");
+                inner.push_str(&format!("{empty_pad}// empty HTML input\n"));
+            }
+            if opts.mode == ConvertHtmlMode::Snippet {
+                return format!("rsx! {{\n{inner}}}\n");
             }
             let mut param_parts: Vec<String> = filtered_props
                 .iter()
@@ -199,10 +563,13 @@ pub fn convert_nodes_with_context(
             let leptos_signals = extract_leptos_signals(prelude);
             let mut inner = String::new();
             for node in nodes {
-                render_xml_macro(node, 2, &mut inner, XmlTarget::Leptos, &leptos_signals, &mut ctx);
+                render_xml_macro(node, base_indent, &mut inner, XmlTarget::Leptos, &leptos_signals, &mut ctx, opts.interactive);
             }
             if inner.is_empty() {
-                inner.push_str("        // empty HTML input\n");
+                inner.push_str(&format!("{empty_pad}// empty HTML input\n"));
+            }
+            if opts.mode == ConvertHtmlMode::Snippet {
+                return format!("view! {{\n{inner}}}\n");
             }
             let mut param_parts: Vec<String> = filtered_props
                 .iter()
@@ -225,10 +592,13 @@ pub fn convert_nodes_with_context(
         HtmlTarget::YewHtml => {
             let mut inner = String::new();
             for node in nodes {
-                render_xml_macro(node, 2, &mut inner, XmlTarget::Yew, &[], &mut ctx);
+                render_xml_macro(node, base_indent, &mut inner, XmlTarget::Yew, &[], &mut ctx, opts.interactive);
             }
             if inner.is_empty() {
-                inner.push_str("        // empty HTML input\n");
+                inner.push_str(&format!("{empty_pad}// empty HTML input\n"));
+            }
+            if opts.mode == ConvertHtmlMode::Snippet {
+                return format!("html! {{\n{inner}}}\n");
             }
             if !filtered_props.is_empty() || has_children {
                 let mut fields = String::new();
@@ -1153,7 +1523,7 @@ fn list_body_with_key(body: &[Node], key: &Option<String>, inject: bool) -> Vec<
     body
 }
 
-fn render_dioxus(node: &Node, indent: usize, out: &mut String, ctx: &mut Option<&mut ConversionContext<'_>>) {
+fn render_dioxus(node: &Node, indent: usize, out: &mut String, ctx: &mut Option<&mut ConversionContext<'_>>, interactive: bool) {
     let pad = "    ".repeat(indent);
     match node {
         Node::Text(t) => {
@@ -1170,7 +1540,7 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String, ctx: &mut Option<
         }
         Node::Fragment(children) => {
             for ch in children {
-                render_dioxus(ch, indent, out, ctx);
+                render_dioxus(ch, indent, out, ctx, interactive);
             }
         }
         Node::Expr(expr) => {
@@ -1196,14 +1566,14 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String, ctx: &mut Option<
             }
             out.push_str(&format!("{pad}if {rust_cond} {{\n"));
             for ch in then {
-                render_dioxus(ch, indent + 1, out, ctx);
+                render_dioxus(ch, indent + 1, out, ctx, interactive);
             }
             if else_.is_empty() {
                 out.push_str(&format!("{pad}}}\n"));
             } else {
                 out.push_str(&format!("{pad}}} else {{\n"));
                 for ch in else_ {
-                    render_dioxus(ch, indent + 1, out, ctx);
+                    render_dioxus(ch, indent + 1, out, ctx, interactive);
                 }
                 out.push_str(&format!("{pad}}}\n"));
             }
@@ -1234,7 +1604,7 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String, ctx: &mut Option<
                 None => out.push_str(&format!("{pad}for {item_name} in {coll} {{\n")),
             }
             for ch in list_body_with_key(body, key, true) {
-                render_dioxus(&ch, indent + 1, out, ctx);
+                render_dioxus(&ch, indent + 1, out, ctx, interactive);
             }
             out.push_str(&format!("{pad}}}\n"));
         }
@@ -1261,6 +1631,36 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String, ctx: &mut Option<
             } else {
                 effective_tag.to_ascii_lowercase()
             };
+            let wants_interactive_stub = interactive
+                && !is_component
+                && tag_ident == "button"
+                && !attrs.iter().any(|(k, v)| {
+                    (k.len() > 2 && k[..2].eq_ignore_ascii_case("on"))
+                        || v.as_deref()
+                            .is_some_and(|val| val.starts_with(HANDLER_SENTINEL))
+                });
+            if !*self_closing
+                && attrs.is_empty()
+                && !wants_interactive_stub
+                && children.len() == 1
+            {
+                if let Node::Text(t) = &children[0] {
+                    if !t.contains('\n') && !t.contains('\r') {
+                        let trimmed = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if !trimmed.is_empty() {
+                            let inline = format!(
+                                "{pad}{tag_ident} {{ \"{}\" }}",
+                                escape_dioxus_string(&trimmed)
+                            );
+                            if inline.len() <= 80 {
+                                out.push_str(&inline);
+                                out.push('\n');
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
             out.push_str(&format!("{pad}{tag_ident} {{\n"));
             for (raw_k, v) in attrs {
                 if let Some(spread) = v.as_deref().and_then(|val| val.strip_prefix(SPREAD_SENTINEL))
@@ -1435,9 +1835,15 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String, ctx: &mut Option<
                     }
                 }
             }
+            if wants_interactive_stub {
+                let label = button_stub_label(children);
+                out.push_str(&format!(
+                    "{pad}    onclick: move |_| {{ /* TODO(rustport): wire {label} */ }},\n"
+                ));
+            }
             if !*self_closing {
                 for ch in children {
-                    render_dioxus(ch, indent + 1, out, ctx);
+                    render_dioxus(ch, indent + 1, out, ctx, interactive);
                 }
             }
             out.push_str(&format!("{pad}}}\n"));
@@ -1445,7 +1851,7 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String, ctx: &mut Option<
     }
 }
 
-fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTarget, leptos_signals: &[String], ctx: &mut Option<&mut ConversionContext<'_>>) {
+fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTarget, leptos_signals: &[String], ctx: &mut Option<&mut ConversionContext<'_>>, interactive: bool) {
     let pad = "    ".repeat(indent);
     match node {
         Node::Text(t) => {
@@ -1468,7 +1874,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
         Node::Fragment(children) => {
             out.push_str(&format!("{pad}<>\n"));
             for ch in children {
-                render_xml_macro(ch, indent + 1, out, target, leptos_signals, ctx);
+                render_xml_macro(ch, indent + 1, out, target, leptos_signals, ctx, interactive);
             }
             out.push_str(&format!("{pad}</>\n"));
         }
@@ -1508,12 +1914,12 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                             "{pad}<Show when=move || {leptos_cond} fallback=|| view! {{\n"
                         ));
                         for ch in else_ {
-                            render_xml_macro(ch, indent + 2, out, target, leptos_signals, ctx);
+                            render_xml_macro(ch, indent + 2, out, target, leptos_signals, ctx, interactive);
                         }
                         out.push_str(&format!("{pad}    }}>\n"));
                     }
                     for ch in then {
-                        render_xml_macro(ch, indent + 1, out, target, leptos_signals, ctx);
+                        render_xml_macro(ch, indent + 1, out, target, leptos_signals, ctx, interactive);
                     }
                     out.push_str(&format!("{pad}</Show>\n"));
                 }
@@ -1522,7 +1928,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                     out.push_str(&format!("{pad}    html! {{\n"));
                     out.push_str(&format!("{pad}        <>\n"));
                     for ch in then {
-                        render_xml_macro(ch, indent + 3, out, target, leptos_signals, ctx);
+                        render_xml_macro(ch, indent + 3, out, target, leptos_signals, ctx, interactive);
                     }
                     out.push_str(&format!("{pad}        </>\n"));
                     out.push_str(&format!("{pad}    }}\n"));
@@ -1534,7 +1940,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                         out.push_str(&format!("{pad}    html! {{\n"));
                         out.push_str(&format!("{pad}        <>\n"));
                         for ch in else_ {
-                            render_xml_macro(ch, indent + 3, out, target, leptos_signals, ctx);
+                            render_xml_macro(ch, indent + 3, out, target, leptos_signals, ctx, interactive);
                         }
                         out.push_str(&format!("{pad}        </>\n"));
                         out.push_str(&format!("{pad}    }}\n"));
@@ -1594,7 +2000,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                         "{pad}    children=move |{item_name}| view! {{\n"
                     ));
                     for ch in list_body_with_key(body, key, false) {
-                        render_xml_macro(&ch, indent + 2, out, target, leptos_signals, ctx);
+                        render_xml_macro(&ch, indent + 2, out, target, leptos_signals, ctx, interactive);
                     }
                     out.push_str(&format!("{pad}    }}\n"));
                     out.push_str(&format!("{pad}/>\n"));
@@ -1609,7 +2015,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                     };
                     out.push_str(&format!("{pad}{{ for {iter_expr}\n"));
                     for ch in list_body_with_key(body, key, true) {
-                        render_xml_macro(&ch, indent + 1, out, target, leptos_signals, ctx);
+                        render_xml_macro(&ch, indent + 1, out, target, leptos_signals, ctx, interactive);
                     }
                     out.push_str(&format!("{pad}}}) }}\n"));
                 }
@@ -1842,6 +2248,25 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                     }
                 }
             }
+            if interactive
+                && !is_component
+                && tag_name == "button"
+                && !attrs.iter().any(|(k, v)| {
+                    (k.len() > 2 && k[..2].eq_ignore_ascii_case("on"))
+                        || v.as_deref()
+                            .is_some_and(|val| val.starts_with(HANDLER_SENTINEL))
+                })
+            {
+                let label = button_stub_label(children);
+                match target {
+                    XmlTarget::Leptos => attr_str.push_str(&format!(
+                        " on:click=move |_| {{ /* TODO(rustport): wire {label} */ }}"
+                    )),
+                    XmlTarget::Yew => attr_str.push_str(&format!(
+                        " onclick={{Callback::from(|_| {{ /* TODO(rustport): wire {label} */ }})}}"
+                    )),
+                }
+            }
             for comment in pre_comments {
                 out.push_str(&format!("{pad}// {}\n", sanitize_comment(&comment)));
             }
@@ -1852,9 +2277,32 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                     out.push_str(&format!("{pad}<{tag_name}{attr_str}></{tag_name}>\n"));
                 }
             } else {
+                if children.len() == 1 {
+                    if let Node::Text(t) = &children[0] {
+                        if !t.contains('\n') && !t.contains('\r') {
+                            let trimmed = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                            if !trimmed.is_empty() {
+                                let esc = escape_rust_string(&trimmed);
+                                let inline = match target {
+                                    XmlTarget::Leptos => {
+                                        format!("{pad}<{tag_name}{attr_str}>\"{esc}\"</{tag_name}>")
+                                    }
+                                    XmlTarget::Yew => {
+                                        format!("{pad}<{tag_name}{attr_str}>{{ \"{esc}\" }}</{tag_name}>")
+                                    }
+                                };
+                                if inline.len() <= 80 {
+                                    out.push_str(&inline);
+                                    out.push('\n');
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
                 out.push_str(&format!("{pad}<{tag_name}{attr_str}>\n"));
                 for ch in children {
-                    render_xml_macro(ch, indent + 1, out, target, leptos_signals, ctx);
+                    render_xml_macro(ch, indent + 1, out, target, leptos_signals, ctx, interactive);
                 }
                 out.push_str(&format!("{pad}</{tag_name}>\n"));
             }
@@ -2303,5 +2751,86 @@ UiLink = "a"
             assert_eq!(stats.applied.total(), 4);
             assert_eq!(stats.unmapped_counts.get("Card").copied(), Some(1));
         }
+    }
+
+    #[test]
+    fn convert_html_snippet_inline_leaves_interactive_and_warnings_on_sidebar_fixture() {
+        let sidebar = r#"<aside class="nada-sidebar"><nav><button class="sb-item active" type="button">Home</button><button class="sb-item" type="button">Settings</button></nav><div class="sb-footer">v1</div></aside>"#;
+
+        // 1. Leptos snippet mode: raw view! block + compact inline leaf, no wrapper
+        let leptos_snip = convert_html_with_options(
+            sidebar,
+            HtmlTarget::LeptosView,
+            "Sidebar",
+            ConvertHtmlOptions {
+                mode: ConvertHtmlMode::Snippet,
+                interactive: false,
+            },
+        );
+        assert!(leptos_snip.starts_with("view! {\n"), "{leptos_snip}");
+        assert!(!leptos_snip.contains("use leptos::prelude::*;"), "{leptos_snip}");
+        assert!(!leptos_snip.contains("#[component]"), "{leptos_snip}");
+        assert!(
+            leptos_snip.contains("<button class=\"sb-item\" type=\"button\">\"Settings\"</button>"),
+            "short single-text leaf should render inline: {leptos_snip}"
+        );
+        assert!(!leptos_snip.contains("on:click"), "default interactive=false must not inject click stub: {leptos_snip}");
+
+        // 2. Leptos default component mode preserves wrapper
+        let leptos_comp = convert_html_with_options(
+            sidebar,
+            HtmlTarget::LeptosView,
+            "Sidebar",
+            ConvertHtmlOptions::default(),
+        );
+        assert!(leptos_comp.contains("use leptos::prelude::*;"), "{leptos_comp}");
+        assert!(leptos_comp.contains("#[component]\npub fn Sidebar() -> impl IntoView"), "{leptos_comp}");
+
+        // 3. Interactive stubs across Leptos, Dioxus, and Yew
+        let leptos_int = convert_html_with_options(
+            sidebar,
+            HtmlTarget::LeptosView,
+            "Sidebar",
+            ConvertHtmlOptions {
+                mode: ConvertHtmlMode::Snippet,
+                interactive: true,
+            },
+        );
+        assert!(leptos_int.contains("on:click=move |_| { /* TODO(rustport): wire Home */ }"), "{leptos_int}");
+
+        let dioxus_int = convert_html_with_options(
+            sidebar,
+            HtmlTarget::DioxusRsx,
+            "Sidebar",
+            ConvertHtmlOptions {
+                mode: ConvertHtmlMode::Snippet,
+                interactive: true,
+            },
+        );
+        assert!(dioxus_int.starts_with("rsx! {\n"), "{dioxus_int}");
+        assert!(dioxus_int.contains("onclick: move |_| { /* TODO(rustport): wire Home */ },"), "{dioxus_int}");
+
+        let yew_int = convert_html_with_options(
+            sidebar,
+            HtmlTarget::YewHtml,
+            "Sidebar",
+            ConvertHtmlOptions {
+                mode: ConvertHtmlMode::Snippet,
+                interactive: true,
+            },
+        );
+        assert!(yew_int.starts_with("html! {\n"), "{yew_int}");
+        assert!(yew_int.contains("onclick={Callback::from(|_| { /* TODO(rustport): wire Home */ })}"), "{yew_int}");
+
+        // 4. Deterministic warnings including known_classes check
+        let known = vec!["nada-sidebar".to_string(), "sb-item".to_string()];
+        let warnings = analyze_html_warnings(sidebar, Some(&known));
+        assert!(warnings.iter().any(|w| w.contains("<aside>") && w.contains("aria-label")), "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("2 unwired interactive element(s)")), "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("static CSS class 'active'")), "{warnings:?}");
+        assert!(
+            warnings.iter().any(|w| w.contains("undefined class(es)") && w.contains("active") && w.contains("sb-footer")),
+            "{warnings:?}"
+        );
     }
 }
