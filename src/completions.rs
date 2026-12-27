@@ -31,6 +31,8 @@ pub const FLAGS: &[&str] = &[
     "--target",
     "--component",
     "--format",
+    "--mode",
+    "--interactive",
     "--files-only",
     "--copy-assets",
     "--resume",

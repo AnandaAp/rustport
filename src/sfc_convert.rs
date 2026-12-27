@@ -10,6 +10,7 @@
 //! rendered through `html_convert`. Anything not trivially mappable stays a
 //! visible TODO placeholder; nothing is silently dropped.
 
+use crate::config::ConversionContext;
 use crate::frameworks::HtmlTarget;
 use crate::html_convert::{
     self, ComponentProp, BOOL_EXPR_SENTINEL, COND_CLASS_SENTINEL, HANDLER_SENTINEL, KEY_SENTINEL,
@@ -71,6 +72,17 @@ pub fn convert_sfc(
     target: HtmlTarget,
     component_name: &str,
 ) -> String {
+    convert_sfc_with_context(source, format, target, component_name, None)
+}
+
+/// Convert one SFC source file into a Rust component with an optional `ConversionContext`.
+pub fn convert_sfc_with_context(
+    source: &str,
+    format: SfcFormat,
+    target: HtmlTarget,
+    component_name: &str,
+    ctx: Option<&mut ConversionContext<'_>>,
+) -> String {
     let clean_source = html_convert::strip_internal_sentinels(source);
     let (markup, scripts, mut notes) = extract_sfc_parts(&clean_source, format);
     let (props, prelude) = extract_script_semantics(&scripts, format, target);
@@ -84,12 +96,13 @@ pub fn convert_sfc(
             format.as_str()
         )));
     }
-    html_convert::convert_nodes_with_props_and_prelude(
+    html_convert::convert_nodes_with_context(
         &nodes,
         target,
         component_name,
         &props,
         &prelude,
+        ctx,
     )
 }
 

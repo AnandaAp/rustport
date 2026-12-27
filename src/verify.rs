@@ -31,7 +31,7 @@ pub const DEFAULT_VERIFY_LIMIT: usize = 50;
 pub const MAX_VERIFY_LIMIT: usize = 500;
 
 const MAX_JSON_FILE_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_SOURCE_FILE_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const MAX_SOURCE_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_TOTAL_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SCAN_RS_FILES: usize = 2_000;
 const MAX_SCAN_DIR_ENTRIES: usize = 10_000;
@@ -41,6 +41,41 @@ const PLACEHOLDER_NEEDLE: &str = "{{rustport:";
 const TODO_NEEDLE: &str = "TODO(rustport)";
 const HOOK_TODO_NEEDLE: &str = "TODO(rustport): hook";
 const CLEANUP_TODO_NEEDLE: &str = "TODO(rustport): cleanup";
+pub(crate) const SLINT_CALLBACK_TODO_NEEDLE: &str = "TODO(rustport): slint-callback";
+
+/// Bounded, symlink-safe scan of `src/main.rs` for `TODO(rustport): slint-callback` stubs.
+/// Returns `0` when `src/main.rs` is absent, symlinked, non-regular, or exceeds `MAX_SOURCE_FILE_BYTES`.
+pub(crate) fn count_slint_callback_todos(out_root: &Path) -> usize {
+    if safety::ensure_no_symlink_components(out_root, Path::new("src/main.rs")).is_err() {
+        return 0;
+    }
+    let path = out_root.join("src").join("main.rs");
+    let Ok(mut file) = safety::open_file_nofollow(&path) else {
+        return 0;
+    };
+    let Ok(meta) = file.metadata() else {
+        return 0;
+    };
+    if !meta.is_file() || meta.len() > MAX_SOURCE_FILE_BYTES {
+        return 0;
+    }
+    let mut bytes = Vec::new();
+    if file
+        .by_ref()
+        .take(MAX_SOURCE_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return 0;
+    }
+    if bytes.len() as u64 > MAX_SOURCE_FILE_BYTES {
+        return 0;
+    }
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .filter(|line| line.contains(SLINT_CALLBACK_TODO_NEEDLE))
+        .count()
+}
 const GATED_ARTIFACTS: &[&str] = &["src/routes.rs", "src/commands.rs", "src/ui_hints.rs"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +99,7 @@ pub struct VerifyReport {
     pub symlink_violations_count: usize,
     pub placeholder_total: usize,
     pub hook_todo_count: usize,
+    pub slint_callback_todo_count: usize,
     pub lowering_loss_count: usize,
     pub missing_modules: Vec<String>,
     pub missing_assets: Vec<String>,
@@ -110,6 +146,7 @@ impl VerifyReport {
                 "  \"symlink_violations_count\": {},\n",
                 "  \"placeholder_total\": {},\n",
                 "  \"hook_todo_count\": {},\n",
+                "{}",
                 "  \"lowering_loss_count\": {},\n",
                 "  \"missing_modules\": {},\n",
                 "  \"missing_assets\": {},\n",
@@ -131,6 +168,11 @@ impl VerifyReport {
             self.symlink_violations_count,
             self.placeholder_total,
             self.hook_todo_count,
+            if self.slint_callback_todo_count > 0 {
+                format!("  \"slint_callback_todo_count\": {},\n", self.slint_callback_todo_count)
+            } else {
+                String::new()
+            },
             self.lowering_loss_count,
             json::string_array(&self.missing_modules),
             json::string_array(&self.missing_assets),
@@ -149,8 +191,13 @@ impl VerifyReport {
             sanitize_terminal_echo(&self.framework),
             sanitize_terminal_echo(&self.output_dir),
         ));
+        let slint_cb_note = if self.slint_callback_todo_count > 0 {
+            format!(" | slint callback todos: {}", self.slint_callback_todo_count)
+        } else {
+            String::new()
+        };
         out.push_str(&format!(
-            "  expected modules: {} | missing modules: {} | missing assets: {} | orphaned: {} | manifest drift: {} | symlinks: {} | placeholders: {} | hook todos: {} | lowering losses: {}\n",
+            "  expected modules: {} | missing modules: {} | missing assets: {} | orphaned: {} | manifest drift: {} | symlinks: {} | placeholders: {} | hook todos: {}{} | lowering losses: {}\n",
             self.expected_modules_count,
             self.missing_modules_count,
             self.missing_assets_count,
@@ -159,6 +206,7 @@ impl VerifyReport {
             self.symlink_violations_count,
             self.placeholder_total,
             self.hook_todo_count,
+            slint_cb_note,
             self.lowering_loss_count,
         ));
         if !self.missing_modules.is_empty() {
@@ -1072,6 +1120,12 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
         }
     }
 
+    let slint_callback_todo_count = if framework == "slint" {
+        count_slint_callback_todos(&canon)
+    } else {
+        0
+    };
+
     Ok(finalize_report(
         display_dir,
         framework,
@@ -1084,6 +1138,7 @@ pub fn verify_port_output(output_dir: &Path, limit: usize) -> Result<VerifyRepor
         placeholders,
         placeholder_total,
         hook_todo_count,
+        slint_callback_todo_count,
         lowering_loss_count,
         scan_truncated,
         limit,
@@ -1330,6 +1385,7 @@ fn finalize_report(
     placeholders: Vec<PlaceholderHit>,
     placeholder_total: usize,
     hook_todo_count: usize,
+    slint_callback_todo_count: usize,
     lowering_loss_count: usize,
     scan_truncated: bool,
     limit: usize,
@@ -1374,6 +1430,7 @@ fn finalize_report(
         symlink_violations_count,
         placeholder_total,
         hook_todo_count,
+        slint_callback_todo_count,
         lowering_loss_count,
         missing_modules,
         missing_assets,
@@ -1840,5 +1897,30 @@ mod tests {
         assert!(!is_safe_module_path("src/converted/app.rs", true));
         assert!(is_safe_module_path("src/converted/app.rs", false));
         assert!(!is_safe_module_path("ui/converted/app.slint", false));
+    }
+
+    #[test]
+    fn count_slint_callback_todos_handles_missing_and_present_main_rs() {
+        let dir = env::temp_dir().join(format!("rustport_verify_slint_cb_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(count_slint_callback_todos(&dir), 0, "missing src/main.rs must return 0");
+
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("src/main.rs"),
+            "fn main() {
+    app.on_a(|| {
+        // TODO(rustport): slint-callback
+    });
+    app.on_b(|| {
+        // TODO(rustport): slint-callback
+    });
+}
+",
+        )
+        .unwrap();
+        assert_eq!(count_slint_callback_todos(&dir), 2);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

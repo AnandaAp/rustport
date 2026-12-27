@@ -8,6 +8,7 @@
 //! All passes are deterministic, single-pass `O(n)`, and bounded by
 //! [`MAX_GUI_IR_DEPTH`] and [`MAX_IR_NODES`].
 
+use crate::config::ConversionContext;
 use crate::html_parser::{self, Node};
 use crate::jsx_convert;
 use crate::safety::{
@@ -261,8 +262,19 @@ pub fn lower_html(
     component_name: &str,
     custom: &CustomTokenMap,
 ) -> GuiDocument {
+    lower_html_with_context(source, source_file, component_name, custom, None)
+}
+
+/// Lower standalone HTML source into a [`GuiDocument`] with an optional `ConversionContext`.
+pub fn lower_html_with_context(
+    source: &str,
+    source_file: &str,
+    component_name: &str,
+    custom: &CustomTokenMap,
+    mapping_ctx: Option<&mut ConversionContext<'_>>,
+) -> GuiDocument {
     let nodes = html_parser::parse_nodes(source);
-    lower_parsed_nodes(&nodes, source_file, component_name, custom)
+    lower_parsed_nodes_with_bindings(&nodes, source_file, component_name, custom, &[], mapping_ctx)
 }
 
 /// Lower JSX/TSX source into a [`GuiDocument`].
@@ -272,9 +284,27 @@ pub fn lower_jsx(
     component_name: &str,
     custom: &CustomTokenMap,
 ) -> GuiDocument {
+    lower_jsx_with_context(source, source_file, component_name, custom, None)
+}
+
+/// Lower JSX/TSX source into a [`GuiDocument`] with an optional `ConversionContext`.
+pub fn lower_jsx_with_context(
+    source: &str,
+    source_file: &str,
+    component_name: &str,
+    custom: &CustomTokenMap,
+    mapping_ctx: Option<&mut ConversionContext<'_>>,
+) -> GuiDocument {
     let nodes = jsx_convert::extract_jsx_roots(source);
     let bindings = extract_top_level_state_bindings(source, false);
-    lower_parsed_nodes_with_bindings(&nodes, source_file, component_name, custom, &bindings)
+    lower_parsed_nodes_with_bindings(
+        &nodes,
+        source_file,
+        component_name,
+        custom,
+        &bindings,
+        mapping_ctx,
+    )
 }
 
 /// Lower a Vue, Svelte, or Astro SFC into a [`GuiDocument`].
@@ -284,6 +314,18 @@ pub fn lower_sfc(
     source_file: &str,
     component_name: &str,
     custom: &CustomTokenMap,
+) -> GuiDocument {
+    lower_sfc_with_context(source, format, source_file, component_name, custom, None)
+}
+
+/// Lower a Vue, Svelte, or Astro SFC into a [`GuiDocument`] with an optional `ConversionContext`.
+pub fn lower_sfc_with_context(
+    source: &str,
+    format: SfcFormat,
+    source_file: &str,
+    component_name: &str,
+    custom: &CustomTokenMap,
+    mapping_ctx: Option<&mut ConversionContext<'_>>,
 ) -> GuiDocument {
     let (nodes, scripts) = sfc_convert::extract_sfc_nodes(source, format);
     let mut bindings = Vec::new();
@@ -297,8 +339,14 @@ pub fn lower_sfc(
             }
         }
     }
-    let mut doc =
-        lower_parsed_nodes_with_bindings(&nodes, source_file, component_name, custom, &bindings);
+    let mut doc = lower_parsed_nodes_with_bindings(
+        &nodes,
+        source_file,
+        component_name,
+        custom,
+        &bindings,
+        mapping_ctx,
+    );
     for script in scripts {
         if doc.script_summaries.len() >= MAX_BLOCK_SUMMARIES {
             break;
@@ -320,7 +368,7 @@ pub fn lower_parsed_nodes(
     component_name: &str,
     custom: &CustomTokenMap,
 ) -> GuiDocument {
-    lower_parsed_nodes_with_bindings(nodes, source_file, component_name, custom, &[])
+    lower_parsed_nodes_with_bindings(nodes, source_file, component_name, custom, &[], None)
 }
 
 fn lower_parsed_nodes_with_bindings(
@@ -329,10 +377,12 @@ fn lower_parsed_nodes_with_bindings(
     component_name: &str,
     custom: &CustomTokenMap,
     state_bindings: &[ExtractedStateBinding],
+    mapping_ctx: Option<&mut ConversionContext<'_>>,
 ) -> GuiDocument {
     let mut ctx = LowerCtx {
         _source_file: source_file,
         custom,
+        mapping_ctx,
         node_count: 0,
         contract: InteractionContract::default(),
         style_summaries: Vec::new(),
@@ -485,9 +535,10 @@ struct StateBindingEntry {
     slot_ident: String,
 }
 
-struct LowerCtx<'a> {
+struct LowerCtx<'a, 'b> {
     _source_file: &'a str,
     custom: &'a CustomTokenMap,
+    mapping_ctx: Option<&'a mut ConversionContext<'b>>,
     node_count: usize,
     contract: InteractionContract,
     style_summaries: Vec<String>,
@@ -499,7 +550,7 @@ struct LowerCtx<'a> {
     binding_map: Vec<StateBindingEntry>,
 }
 
-impl<'a> LowerCtx<'a> {
+impl<'a, 'b> LowerCtx<'a, 'b> {
     fn record_opaque(&mut self, kind: OpaqueSpanKind, token: &str, reason: OpaqueSpanReason) {
         self.losses.record(LoweringLossCategory::UnmappedToken, token);
         if self.opaque_spans.len() < MAX_IR_OPAQUE_SPANS {
@@ -727,6 +778,13 @@ impl<'a> LowerCtx<'a> {
             }
             return;
         }
+
+        // Single-hop ASCII-case-insensitive `[mappings.gui_tags]` lookup into closed 26-tag allowlist.
+        let lower_tag = self
+            .mapping_ctx
+            .as_deref_mut()
+            .and_then(|c| c.resolve_gui_tag(tag))
+            .unwrap_or(lower_tag);
 
         // Compile Tailwind classes from `class` or `className`. If the attribute
         // carries internal JSX expression sentinels (`\u{2}...`), extract any
@@ -2164,4 +2222,44 @@ export function EdgePanel() {
         assert_eq!(det_count, 1, "compound call must not lower deterministically: {:?}", doc.contract.actions);
     }
 
+
+    #[test]
+    fn gui_tags_mapping_lowers_leaf_and_container_across_egui_iced_and_slint() {
+        let cfg = crate::config::parse_config(
+            r#"
+config_version = 2
+[mappings.gui_tags]
+UiButton = "button"
+CardShell = "section"
+"#,
+        )
+        .unwrap();
+        let src = r#"<CardShell><UiButton>Save</UiButton><UnknownWidget>Hi</UnknownWidget></CardShell>"#;
+        let mut stats = crate::config::MappingStats::default();
+        let mut ctx = crate::config::ConversionContext {
+            rules: &cfg.mappings,
+            stats: Some(&mut stats),
+        };
+        let doc = lower_html_with_context(
+            src,
+            "page.html",
+            "Page",
+            &CustomTokenMap::default(),
+            Some(&mut ctx),
+        );
+        assert_eq!(stats.applied.gui_tags, 2);
+        assert_eq!(stats.unmapped_counts.get("UnknownWidget").copied(), Some(1));
+
+        for target in [
+            crate::gui_emit::NativeGuiTarget::Egui,
+            crate::gui_emit::NativeGuiTarget::Iced,
+            crate::gui_emit::NativeGuiTarget::Slint,
+        ] {
+            let emitted = crate::gui_emit::emit_gui_module(&doc, target);
+            assert!(
+                emitted.contains("Save"),
+                "expected lowered button label for {target:?}: {emitted}"
+            );
+        }
+    }
 }

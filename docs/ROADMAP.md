@@ -1,6 +1,6 @@
 # rustport Roadmap (`v0.2.x` -> `v0.4.x`)
 
-Current baseline: **`v0.3.3`** (interactive Native GUI state/`onClick` lowering for `egui`/`iced`, Slint `1.9` emitter + pure-`std` `verify` audit, monorepo workspace discovery + explicit `--workspace` multi-crate Cargo scaffolding + `rustport.toml` v2, and hybrid external plugin refresh `--update-local-plugins`, with full `@egm` Goldfish hardening and `343` passing tests; zero external dependencies, `std`-only CLI + MCP server).
+Current baseline: **`v0.3.4`** (custom `[mappings.*]` rules in `rustport.toml` v2, Slint `1.9` `AppWindow` callback forwarding + `slint_callback_todo_count`, and stateless `convert_html` desktop GUI/`--mode`/`--interactive`/MCP JSON envelope ergonomics, with full `@egm` Goldfish Round 1–3 hardening and `366` passing tests; zero external dependencies, `std`-only CLI + MCP server).
 
 This roadmap defines the planned release sequence for `rustport` so human contributors and AI coding agents share the same scope, priorities, and invariants.
 
@@ -29,7 +29,9 @@ Feature work in `0.2.x` spans **`0.2.0` through `0.2.3`**, followed by **`0.2.4`
 | **`v0.3.0`** | Native GUI Hints, Verify & Auto-Update | Native GUI (`egui`/`iced`/`slint`) hints (`src/ui_hints.rs`), `verify` CLI/MCP drift loop, `setup --refresh`, safe interactive `update` |
 | **`v0.3.1`** | Unified UI & Tailwind Lowering | Unified Two-Tier Native GUI (`egui`/`iced`), pure-`std` Tailwind v3/v4 compiler & web config hooks, bounded React hooks, MCP 32 KiB cap |
 | **`v0.3.2`** | Setup Detection Hotfix & Hermes Agent | Multi-path Antigravity skill/plugin bundle & read-only native MCP detection across all harnesses (`setup` + `setup --refresh`), plus **Hermes Agent** (`hermes`, `mcp.hermes.yaml`) |
-| **`v0.3.3`-`v0.3.5`** | Interactive GUI, Slint, Monorepos & Reports | Native GUI interactive state/`onClick` lowering + `slint` + monorepo workspaces + `rustport.toml` v2 + local plugin refresh (`v0.3.3`), custom mapping rules (`v0.3.4`), static HTML reports (`v0.3.5`) |
+| **`v0.3.3`** | Interactive GUI, Slint & Monorepos | Native GUI interactive state/`onClick` lowering, Slint `1.9` emitter + `verify`, monorepo workspaces + `rustport.toml` v2, local plugin refresh |
+| **`v0.3.4`** | Custom Mappings, Slint Callbacks & `convert_html` | `[mappings.*]` v2 rules + `unmapped_components` discovery, Slint `AppWindow` callback forwarding (`slint_callback_todo_count`), `convert_html` desktop GUI/`--mode`/`--interactive`/MCP JSON envelope *(Implemented in `v0.3.4`)* |
+| **`v0.3.5`** | Static HTML Reports *(Planned)* | Single-file, zero-JS HTML migration report generated from `PORTING_MANIFEST.json` |
 | **`v0.4.x`** | Rust 2024 Edition & MSRV `1.85+` | Migrate `rustport` and default generated scaffolds from Rust `edition = "2021"` (MSRV `1.70`) to `edition = "2024"` (MSRV `1.85+`), plus `v0.3.x` deprecation cleanup |
 
 ## `v0.2.x` Detailed Milestones
@@ -110,8 +112,10 @@ Focus: zero-npm agent onboarding ergonomics and a clean handoff to `0.3.x`.
   * **Slint native GUI emitter:** Extend the Two-Tier GUI IR emitter to generate `.slint` / Rust bindings alongside `egui` and `iced`.
   * **Monorepo & multi-crate workspaces:** Detect `pnpm-workspace`, Turborepo, Nx, and Yarn workspaces and scaffold multi-crate Cargo workspaces (`crates/web`, `crates/api`, `crates/shared`), plus `rustport.toml` v2 workspace config (including optional target `edition = "2021" | "2024"` for generated scaffolds while keeping `2021` as the compatible default).
   * **External plugin version check & opt-in local bundle refresh (`src/setup.rs`, `src/update.rs`):** Hybrid A+B refresh for harness plugin bundles (`~/.gemini/config/plugins/rustport/plugin.json`): parse `"version"` read-only during `setup --refresh` so outdated bundles report `external_outdated` instead of false `up_to_date`, and add an opt-in `--update-local-plugins` flag (plus an interactive `[y/N]` prompt during `rustport update`) to atomically refresh local unmanaged plugin bundles (hard-blocked if marketplace-managed in `config.json` `installedFrom` or `remote_plugin_sync_state.json`, inside a `.git` checkout, or behind symlinks/reparse points; `mcp_config.json` stays strictly read-only).
-* **`v0.3.4` — Custom Mapping Rules:**
-  * User-defined component, attribute, and import mappings in `rustport.toml` for internal design systems without forking `rustport`.
+* **`v0.3.4` — Custom Mapping Rules, Slint `AppWindow` Callbacks & `convert_html` Ergonomics *(Implemented in `v0.3.4`)*:**
+  * **Custom mapping rules in `rustport.toml` v2 (`src/config.rs`, `src/html_convert.rs`, `src/jsx_convert.rs`, `src/sfc_convert.rs`, `src/gui_ir.rs`):** User-defined `[mappings.components]`, `[mappings.attributes]` (global and `"Component.attr"` scoped, rename or drop via `""`), and closed 26-tag `[mappings.gui_tags]` tables with quote-aware LHS keys, global `256`-entry / `128`-char caps, pre-sanitization rewrite ordering, self-bootstrapping `unmapped_components` discovery on `port`/`port --dry-run`, zero-hit rule warnings with bounded Levenshtein typo hints, and `--resume` `mappings_fingerprint` drift detection.
+  * **Slint `AppWindow` callback forwarding (`src/gui_emit.rs`, `src/templates.rs`, `src/porter/mod.rs`, `src/verify.rs`):** Forward non-deterministic child callbacks through `ui/app.slint` into `app.on_<ident>(|| { // TODO(rustport): slint-callback })` stubs in `src/main.rs` (capped at `256` with collision/keyword guards), surface additive `slint_callback_todo_count` in `status` and `verify`, and warn on `--resume` callback drift.
+  * **Stateless `convert_html` ergonomics (`src/html_convert.rs`, `src/main.rs`, `src/mcp.rs`):** Extend CLI `convert-html` and MCP `convert_html` with native GUI targets (`egui`, `iced`, `slint`), `--mode <component|snippet>`, compact single-text inline leaves (`<= 80` chars), opt-in `--interactive` click stubs, deterministic `warnings[]` (including MCP-only stateless `known_classes` CSS checks), and a structured MCP JSON envelope `{"schema_version": 1, "framework", "mode", "code", "warnings"}` (keeping CLI `convert-html` raw stdout unchanged).
 * **`v0.3.5` — Rich Static Migration Reports:**
   * Single-file, zero-JS HTML migration report generated from `PORTING_MANIFEST.json` for team review.
 
@@ -131,7 +135,7 @@ Focus: zero-npm agent onboarding ergonomics and a clean handoff to `0.3.x`.
 * **JSON schema contract:** Within `schema_version: 1`, fields are only added — never removed, renamed, or retyped. Any breaking change to CLI JSON, `PORTING_MANIFEST.json`, `PORTING_STATE.json`, or MCP `structuredContent` bumps `schema_version` to `2`.
 * **Compatibility flags & config migration:**
   * `setup --no-prompt` and the `/update` plugin command alias remain supported across `v0.3.x` with zero breaking behavior.
-  * `rustport.toml` v2 (introduced in `v0.3.3` for workspace config & target-crate `edition`, and planned for extension with custom mapping rules in `v0.3.4`) keeps all existing `v1` keys (`framework`, `copy_assets`, `max_files`, `exclude`) 100% backward-compatible with zero warnings on v1 files; unknown keys emit non-fatal `stderr` warnings rather than hard failures during `v0.3.x`.
+  * `rustport.toml` v2 (introduced in `v0.3.3` for workspace config & target-crate `edition`, and extended with custom mapping rules in `v0.3.4`) keeps all existing `v1` keys (`framework`, `copy_assets`, `max_files`, `exclude`) 100% backward-compatible with zero warnings on v1 files; unknown keys emit non-fatal `stderr` warnings rather than hard failures during `v0.3.x`.
 
 ## Working With This Roadmap (For AI Agents)
 

@@ -65,6 +65,8 @@ relative to the source root with `/` separators unless noted.
 | `excluded_files` | string[] | Same as scan (also present in `skipped_with_reason` as `excluded_by_config`, `filtered_by_only`). |
 | `warnings` | string[] | Config warnings (unknown keys/sections). |
 | `assets` | object[] | `{source, copied_to, referenced_by}` for every copied/planned asset; `copied_to` is the portable path under `assets/`. |
+| `custom_mappings_applied` | object | *(Optional, omitted when empty)* `{components, attributes, gui_tags, total}` counts of custom `[mappings.*]` rewrites applied during `port`. |
+| `unmapped_components` | object[] | *(Optional, omitted when empty)* Deterministic top-15 `{tag, count}` unrecognized PascalCase tags encountered during `port`. |
 
 ## doctor --json
 
@@ -95,7 +97,7 @@ Both carry `schema_version: 1` and `tool: "rustport"`. Note that MSRV `1.70` app
 `source_root`, the full `framework` object (same shape as one
 `frameworks --json` entry), `target_crate_version` (pinned minor version string such as `"0.31"` for `egui`/`eframe`, `"0.13"` for `iced`, or `"1.9"` for `slint`, or `null` when not pinned), `tailwind_version` (`"v3"`, `"v4"`, or `null` when no Tailwind markers are detected), `detected_stacks`, the scanned
 `html_files`/`jsx_files`/`sfc_files`/`css_files`/`asset_files`,
-`code_files_pending_port`, `excluded_files`, `warnings`, `lowering_loss_totals` (per-category totals always emitting all four canonical keys `{cosmetic_breakpoint, css_effect, inline_style, unmapped_token}`, populated by native GUI lowering), and `lowering_losses` (bounded array of at most `64` unique `{category, token, occurrences}` sample entries per project; per-file generated comments are separately capped at `12` unique tokens plus `+K more`). The state file lists `framework` (id),
+`code_files_pending_port`, `excluded_files`, `warnings`, `custom_mappings_applied` (optional additive `{components, attributes, gui_tags, total}` rewrite counts, omitted when 0), `unmapped_components` (optional additive top-15 `[{tag, count}]` unrecognized PascalCase tags, omitted when empty; also registered in MCP `priority_arrays`), `mappings_fingerprint` (optional FNV-1a hex digest of `[mappings.*]` rules for `--resume` drift detection), `slint_callbacks_fingerprint` (optional FNV-1a hex digest of planned Slint `AppWindow` callbacks), `lowering_loss_totals` (per-category totals always emitting all four canonical keys `{cosmetic_breakpoint, css_effect, inline_style, unmapped_token}`, populated by native GUI lowering), and `lowering_losses` (bounded array of at most `64` unique `{category, token, occurrences}` sample entries per project; per-file generated comments are separately capped at `12` unique tokens plus `+K more`). The state file lists `framework` (id),
 `truncated`, `converted_modules`, `preexisting_modules`,
 `module_sources` (`{module, source}`), `styles`
 (`{source, copied_to, used_by}`), `assets`
@@ -137,7 +139,7 @@ Safely reads `<output>/PORTING_STATE.json` (read-only, symlink-safe, 16 MiB cap)
 }
 ```
 
-`hook_todo_count` (number) counts `TODO(rustport): hook` and `TODO(rustport): cleanup` lines across deduplicated `converted_modules` and `preexisting_modules` (bounded by a 16 MiB cumulative read cap; a warning is appended to `warnings` if the cap is reached).
+`hook_todo_count` (number) counts `TODO(rustport): hook` and `TODO(rustport): cleanup` lines across deduplicated `converted_modules` and `preexisting_modules` (bounded by a 16 MiB cumulative read cap; a warning is appended to `warnings` if the cap is reached). For `slint` projects, an optional additive `slint_callback_todo_count` (number, omitted when `0`) reports `TODO(rustport): slint-callback` stubs in `src/main.rs` (bounded by a 2 MiB nofollow read cap).
 
 ## `verify --json`
 
@@ -160,6 +162,7 @@ Read-only, symlink-safe output auditor (`rustport verify --output <DIR> [--limit
 | `symlink_violations_count` | number | Deduplicated symlink/reparse or non-regular-file violations. |
 | `placeholder_total` | number | Total `{{rustport:` occurrences scanned across `src/` (plus unresolved `TODO(rustport)` placeholders in present `src/routes.rs`, `src/commands.rs`, and `src/ui_hints.rs`). |
 | `hook_todo_count` | number | Count of emitted `TODO(rustport): hook` and `TODO(rustport): cleanup` stubs across `src/`. |
+| `slint_callback_todo_count` | number (optional) | Present only when `> 0` on `slint` targets; count of `TODO(rustport): slint-callback` stubs in `src/main.rs` (bounded 2 MiB nofollow read). |
 | `lowering_loss_count` | number | Total non-mappable or overridden styling tokens recorded in `PORTING_MANIFEST.json`. |
 | `missing_modules` | string[] | Up to `limit` missing module paths. |
 | `missing_assets` | string[] | Up to `limit` missing asset paths. |
@@ -304,8 +307,8 @@ Example (`setup --refresh --update-local-plugins --dry-run --json` with a market
 `rustport mcp` tool results include `structuredContent` whenever the tool
 text is a JSON object (scan, port, status, verify, update, doctor, frameworks). It is the same
 object as the CLI JSON above, and `schema_version: 1` is guaranteed: an
-object without the marker gains it as the first key. Convert tools return
-Rust source text only, so they have no `structuredContent`. All MCP tool outputs enforce a cumulative `32 KiB` (`32_768` bytes) cap: when a JSON tool payload exceeds `32 KiB` even after compact serialization, file and diagnostic arrays are deterministically truncated from the tail and additive `output_truncated` (boolean `true`) and `truncated_files_count` (number of dropped array entries across file and diagnostic arrays) fields are added to both text and `structuredContent`. The MCP server also advertises `prompts` (`prompts/list`, `prompts/get`) with built-in dry-run-first workflows (`port-project`, `continue-port`).
+object without the marker gains it as the first key. Other convert tools (`convert_jsx`, `convert_sfc`) return
+Rust source text only and have no `structuredContent`; `convert_html` returns a `schema_version: 1` JSON envelope (see below). All MCP tool outputs enforce a cumulative `32 KiB` (`32_768` bytes) cap: when a JSON tool payload exceeds `32 KiB` even after compact serialization, file and diagnostic arrays are deterministically truncated from the tail and additive `output_truncated` (boolean `true`) and `truncated_files_count` (number of dropped array entries across file and diagnostic arrays) fields are added to both text and `structuredContent`. The MCP server also advertises `prompts` (`prompts/list`, `prompts/get`) with built-in dry-run-first workflows (`port-project`, `continue-port`).
 
 ## Exit codes
 
@@ -322,3 +325,27 @@ When selective porting flags (`--only <GLOB>` / `--file <PATH>`, or MCP `port`
 Errors (and optional one-line `hint:` suggestions on exit code `2`) go to stderr;
 JSON is only emitted on success with zero ANSI escape sequences, so a non-zero
 exit never carries a partial JSON object on stdout.
+
+## MCP `convert_html` Response Envelope (`schema_version: 1`)
+
+MCP `convert_html` returns a structured JSON object (automatically populated into `structuredContent` and bounded under the `32 KiB` MCP cap, with `warnings` registered in `priority_arrays`). CLI `convert-html` continues writing raw generated code directly to stdout.
+
+```json
+{
+  "schema_version": 1,
+  "framework": "leptos",
+  "mode": "snippet",
+  "code": "view! {\n    <button class=\"sb-item\" type=\"button\">\"Home\"</button>\n}\n",
+  "warnings": [
+    "interactive: 1 unwired interactive element(s) (1 <button>) lack event handlers"
+  ]
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schema_version` | number | `1`. |
+| `framework` | string | Resolved target id (`dioxus`, `leptos`, `yew`, `egui`, `iced`, `slint`). |
+| `mode` | string | Requested output mode (`component` or `snippet`). |
+| `code` | string | Generated Rust or Slint UI source code. |
+| `warnings` | string[] | Deterministic diagnostics (capped at 64 entries): accessibility gaps, unwired interactive elements, static `active` class hints, desktop `mode`/`interactive` no-op notes, native GUI `lowering_losses`, and undefined CSS classes when stateless `known_classes` (`<= 1,024` entries, `<= 128` chars) is supplied. |

@@ -1328,3 +1328,235 @@ fn derive_workspace_crate_slugs_dedupes_hyphen_vs_underscore_collisions() {
         slugs
     );
 }
+
+#[test]
+fn custom_mappings_dry_run_discovery_zero_hit_levenshtein_and_resume_drift() {
+    let base = test_dir("mappings_e2e");
+    let src = base.join("src_app");
+    let out = base.join("out_app");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(
+        src.join("App.jsx"),
+        r#"export default function App() {
+  return <CardShell><UiButton variant="solid">Save</UiButton><UnmappedTag /></CardShell>;
+}"#,
+    )
+    .unwrap();
+    let fw = crate::frameworks::find("dioxus").unwrap();
+
+    // 1. Dry-run without mappings discovers unrecognized PascalCase tags without writing files.
+    let dry_cfg = crate::config::Config::default();
+    let dry_opts = PortOptions {
+        source: src.clone(),
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        limits: SafetyLimits {
+            dry_run: true,
+            ..SafetyLimits::default()
+        },
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let dry_report = run_port_with_config(&dry_opts, fw, &[], &dry_cfg, None, false).unwrap();
+    assert!(!out.exists());
+    assert!(
+        dry_report.unmapped_components.iter().any(|u| u.tag == "CardShell"),
+        "expected CardShell in dry-run unmapped_components: {:?}",
+        dry_report.unmapped_components
+    );
+
+    // 2. Real port with live mapping + near-miss typo rule -> emits manifest stats & Levenshtein hint.
+    let cfg_v1 = crate::config::parse_config(
+        r#"
+config_version = 2
+[mappings.components]
+UiButton = "button"
+CardShll = "section"
+[mappings.attributes]
+"UiButton.variant" = ""
+"#,
+    )
+    .unwrap();
+    let live_opts = PortOptions {
+        limits: SafetyLimits::default(),
+        ..dry_opts.clone()
+    };
+    let live_report = run_port_with_config(&live_opts, fw, &[], &cfg_v1, None, false).unwrap();
+    assert_eq!(live_report.custom_mappings_applied.components, 1);
+    assert_eq!(live_report.custom_mappings_applied.attributes, 1);
+    assert_eq!(live_report.custom_mappings_applied.total(), 2);
+    assert!(
+        live_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("unused mapping in this port run: mappings.components.CardShll")
+                && w.contains("did you mean 'CardShell'?")),
+        "expected Levenshtein typo hint, got: {:?}",
+        live_report.warnings
+    );
+    let manifest_text = fs::read_to_string(out.join("PORTING_MANIFEST.json")).unwrap();
+    assert!(manifest_text.contains("\"custom_mappings_applied\""));
+    assert!(manifest_text.contains("\"mappings_fingerprint\""));
+    assert!(manifest_text.contains("\"unmapped_components\""));
+
+    // 3. --resume after editing [mappings.*] emits non-fatal drift warning and preserves converted module.
+    let cfg_v2 = crate::config::parse_config(
+        r#"
+config_version = 2
+[mappings.components]
+UiButton = "button"
+CardShell = "section"
+"#,
+    )
+    .unwrap();
+    let resume_opts = PortOptions {
+        resume: true,
+        ..live_opts
+    };
+    let resume_report = run_port_with_config(&resume_opts, fw, &[], &cfg_v2, None, false).unwrap();
+    assert!(resume_report.resumed);
+    assert!(
+        resume_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("mappings_fingerprint")),
+        "expected mappings_fingerprint drift warning on --resume: {:?}",
+        resume_report.warnings
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn slint_appwindow_callback_forwarding_status_verify_and_resume_drift() {
+    let base = std::env::temp_dir().join(format!(
+        "rustport_slint_callbacks_{}",
+        std::process::id()
+    ));
+    let src = base.join("src_app");
+    let out = base.join("out_slint");
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(
+        src.join("package.json"),
+        r#"{"name":"slint-cb-demo","dependencies":{"react":"18.3.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/Toolbar.tsx"),
+        r#"export function Toolbar() {
+  const [open, setOpen] = useState(false);
+  const [count, setCount] = useState(0);
+  return (
+    <div>
+      <button onClick={() => setOpen(!open)}>Toggle</button>
+      <button onClick={() => setCount(7)}>Set</button>
+      <button onClick={handleSave}>Save</button>
+      <button onClick={handleExport}>Export</button>
+    </div>
+  );
+}
+"#,
+    )
+    .unwrap();
+
+    let fw = frameworks::find("slint").unwrap();
+    let opts = PortOptions {
+        source: src.clone(),
+        output: out.clone(),
+        limits: SafetyLimits::default(),
+        files_only: false,
+        copy_assets: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert!(!report.written_files.is_empty());
+
+    let app_slint = fs::read_to_string(out.join("ui/app.slint")).unwrap();
+    let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
+    let manifest = fs::read_to_string(out.join("PORTING_MANIFEST.json")).unwrap();
+
+    assert!(app_slint.contains("callback toolbar_"), "{app_slint}");
+    assert!(app_slint.contains("=> { root.toolbar_"), "{app_slint}");
+    assert_eq!(
+        main_rs.matches("// TODO(rustport): slint-callback").count(),
+        2,
+        "expected 2 non-deterministic callback stubs in main.rs: {main_rs}"
+    );
+    assert!(
+        manifest.contains("\"slint_callbacks_fingerprint\""),
+        "manifest must persist slint_callbacks_fingerprint: {manifest}"
+    );
+
+    // Status and verify must report aligned hook_todo_count and slint_callback_todo_count == 2
+    let status = read_port_status(&out, DEFAULT_STATUS_BATCH_LIMIT).unwrap();
+    let verify = crate::verify::verify_port_output(&out, crate::verify::DEFAULT_VERIFY_LIMIT).unwrap();
+    assert!(verify.passed, "fresh Slint port must pass verify: {verify:?}");
+    assert_eq!(status.hook_todo_count, verify.hook_todo_count);
+    assert_eq!(status.slint_callback_todo_count, 2);
+    assert_eq!(verify.slint_callback_todo_count, 2);
+    assert!(status.to_json().contains("\"slint_callback_todo_count\": 2"));
+    assert!(verify.to_json().contains("\"slint_callback_todo_count\": 2"));
+
+    // Add a second component with a new callback and run --resume without --force.
+    // Existing ui/app.slint and src/main.rs must remain untouched, and a non-fatal drift warning must fire.
+    fs::write(
+        src.join("src/Sidebar.tsx"),
+        r#"export function Sidebar() {
+  return <button onClick={handleArchive}>Archive</button>;
+}
+"#,
+    )
+    .unwrap();
+    let resume_opts = PortOptions {
+        resume: true,
+        ..opts
+    };
+    let resume_report = run_port(&resume_opts, fw).unwrap();
+    assert!(resume_report.resumed);
+    assert_eq!(
+        fs::read_to_string(out.join("ui/app.slint")).unwrap(),
+        app_slint,
+        "existing ui/app.slint must remain untouched on --resume without --force"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("src/main.rs")).unwrap(),
+        main_rs,
+        "existing src/main.rs must remain untouched on --resume without --force"
+    );
+    assert!(
+        resume_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("slint_callbacks_fingerprint") && w.contains("--force")),
+        "expected slint_callbacks_fingerprint drift warning on --resume: {:?}",
+        resume_report.warnings
+    );
+
+    // 4. --resume --force with a newly added 0-callback component overwrites entrypoints
+    //    and must clear the stale slint_callbacks_fingerprint in PORTING_MANIFEST.json.
+    fs::write(
+        src.join("src/Banner.tsx"),
+        "export function Banner() { return <div><p>Static</p></div>; }\n",
+    )
+    .unwrap();
+    let force_opts = PortOptions {
+        limits: SafetyLimits {
+            allow_overwrite: true,
+            ..resume_opts.limits
+        },
+        ..resume_opts
+    };
+    let force_report = run_port(&force_opts, fw).unwrap();
+    assert!(!force_report.dry_run);
+    let manifest_after_force = fs::read_to_string(out.join("PORTING_MANIFEST.json")).unwrap();
+    assert!(
+        !manifest_after_force.contains("\"slint_callbacks_fingerprint\""),
+        "forced overwrite with 0-callback batch must not preserve stale slint_callbacks_fingerprint:\n{manifest_after_force}"
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}

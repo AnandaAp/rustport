@@ -14,6 +14,7 @@ mod tests;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::config::{ConversionContext, CustomMappingsApplied, MappingStats, UnmappedComponentCount};
 use crate::frameworks::{FrameworkInfo, HtmlTarget};
 use crate::html_convert;
 use crate::json;
@@ -81,6 +82,10 @@ pub struct PortReport {
     pub assets: Vec<AssetMapping>,
     /// Multi-crate workspace member mappings when `--workspace` / `mode = "multi"` is active.
     pub workspace_crates: Vec<WorkspaceCrateMapping>,
+    /// Flat aggregate counts of custom `[mappings.*]` rule applications (omitted from JSON when 0).
+    pub custom_mappings_applied: CustomMappingsApplied,
+    /// Top-15 unrecognized PascalCase component tags observed during this run (omitted when empty).
+    pub unmapped_components: Vec<UnmappedComponentCount>,
 }
 
 /// One scaffolded Cargo workspace member crate under `crates/<crate_name>/`.
@@ -130,7 +135,7 @@ impl PortReport {
                 "  \"skipped_with_reason\": [{}],\n",
                 "  \"excluded_files\": {},\n",
                 "  \"warnings\": {},\n",
-                "  \"assets\": [{}]{}\n",
+                "  \"assets\": [{}]{}{}{}\n",
                 "}}"
             ),
             self.dry_run,
@@ -200,6 +205,27 @@ impl PortReport {
                     })
                     .collect();
                 format!(",\n  \"workspace_crates\": [{}]", items.join(", "))
+            },
+            if self.custom_mappings_applied.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    ",\n  \"custom_mappings_applied\": {{\"components\": {}, \"attributes\": {}, \"gui_tags\": {}, \"total\": {}}}",
+                    self.custom_mappings_applied.components,
+                    self.custom_mappings_applied.attributes,
+                    self.custom_mappings_applied.gui_tags,
+                    self.custom_mappings_applied.total(),
+                )
+            },
+            if self.unmapped_components.is_empty() {
+                String::new()
+            } else {
+                let items: Vec<String> = self
+                    .unmapped_components
+                    .iter()
+                    .map(|u| format!("{{\"tag\": {}, \"count\": {}}}", json::escape(&u.tag), u.count))
+                    .collect();
+                format!(",\n  \"unmapped_components\": [{}]", items.join(", "))
             },
         )
     }
@@ -427,10 +453,10 @@ pub fn run_port_with_config(
     } else {
         None
     };
-    let persisted_target_version = if opts.resume && resume_state.is_some() {
-        manifest::load_manifest_target_version(&out_root)?
+    let persisted_manifest_meta = if opts.resume && resume_state.is_some() {
+        manifest::load_manifest_resume_meta(&out_root)?
     } else {
-        None
+        manifest::ManifestResumeMeta::default()
     };
 
     let mut report = PortReport {
@@ -454,6 +480,8 @@ pub fn run_port_with_config(
         warnings: opts.warnings.clone(),
         assets: Vec::new(),
         workspace_crates: Vec::new(),
+        custom_mappings_applied: CustomMappingsApplied::default(),
+        unmapped_components: Vec::new(),
     };
     for excluded in &scan.excluded_files {
         report
@@ -501,19 +529,32 @@ pub fn run_port_with_config(
     // PORTING_STATE.json so resume can match modules to sources exactly.
     let mut module_sources: Vec<(String, String)> = Vec::new();
     let mut planned_modules: Vec<PlannedModule> = Vec::new();
+    let mut mapping_stats = MappingStats::default();
     let mut module_infos: Vec<ModuleInfo> = Vec::new();
     let mut styles: Vec<StyleMapping> = Vec::new();
     if let Some(state) = &resume_state {
         report.resumed = true;
-        if let (Some(persisted), Some(expected)) =
-            (persisted_target_version.as_deref(), fw.target_crate_version())
-        {
+        if let (Some(persisted), Some(expected)) = (
+            persisted_manifest_meta.target_crate_version.as_deref(),
+            fw.target_crate_version(),
+        ) {
             if persisted != expected {
                 report.warnings.push(format!(
                     "PORTING_MANIFEST.json recorded target_crate_version '{persisted}' for '{}', which differs from current pin '{expected}'",
                     fw.id
                 ));
             }
+        }
+        let current_mappings_fp = cfg.mappings.fingerprint();
+        if persisted_manifest_meta.mappings_fingerprint != current_mappings_fp {
+            let old_fp = persisted_manifest_meta
+                .mappings_fingerprint
+                .as_deref()
+                .unwrap_or("none");
+            let new_fp = current_mappings_fp.as_deref().unwrap_or("none");
+            report.warnings.push(format!(
+                "PORTING_MANIFEST.json recorded mappings_fingerprint '{old_fp}', which differs from current [mappings.*] rules '{new_fp}'; previously converted modules were preserved (pass --force to regenerate)"
+            ));
         }
         let actionable: Vec<&String> = scan
             .html_files
@@ -542,6 +583,7 @@ pub fn run_port_with_config(
 
     let native_gui_target = crate::gui_emit::NativeGuiTarget::from_framework_id(fw.id);
     let is_slint = native_gui_target == Some(crate::gui_emit::NativeGuiTarget::Slint);
+    let mut slint_interfaces: Vec<crate::gui_emit::SlintComponentInterface> = Vec::new();
     let mut lowering_losses = crate::tailwind::LoweringLossCollector::new();
     let custom_tokens = if native_gui_target.is_some() {
         let mut config_candidates: Vec<String> = Vec::new();
@@ -676,43 +718,64 @@ pub fn run_port_with_config(
             } else {
                 to_pascal_case(&mod_name)
             };
+            let mut conv_ctx = ConversionContext {
+                rules: &cfg.mappings,
+                stats: Some(&mut mapping_stats),
+            };
             let converted = if let Some(gui_target) = native_gui_target {
                 let doc = match kind {
-                    ConvertKind::Html => crate::gui_ir::lower_html(
+                    ConvertKind::Html => crate::gui_ir::lower_html_with_context(
                         &source_text,
                         rel_html,
                         &component_name,
                         &custom_tokens,
+                        Some(&mut conv_ctx),
                     ),
-                    ConvertKind::Jsx => crate::gui_ir::lower_jsx(
+                    ConvertKind::Jsx => crate::gui_ir::lower_jsx_with_context(
                         &source_text,
                         rel_html,
                         &component_name,
                         &custom_tokens,
+                        Some(&mut conv_ctx),
                     ),
-                    ConvertKind::Sfc(format) => crate::gui_ir::lower_sfc(
+                    ConvertKind::Sfc(format) => crate::gui_ir::lower_sfc_with_context(
                         &source_text,
                         format,
                         rel_html,
                         &component_name,
                         &custom_tokens,
+                        Some(&mut conv_ctx),
                     ),
                 };
                 lowering_losses.merge(&doc.losses);
-                crate::gui_emit::emit_gui_module(&doc, gui_target)
+                if gui_target == crate::gui_emit::NativeGuiTarget::Slint {
+                    let mut slint_out = crate::gui_emit::emit_slint_with_interface(&doc);
+                    slint_out.interface.mod_name = mod_name.clone();
+                    slint_interfaces.push(slint_out.interface);
+                    slint_out.slint_source
+                } else {
+                    crate::gui_emit::emit_gui_module(&doc, gui_target)
+                }
             } else {
                 match kind {
-                    ConvertKind::Html => {
-                        html_convert::convert_html(&source_text, fw.html_target, &component_name)
-                    }
-                    ConvertKind::Jsx => {
-                        jsx_convert::convert_jsx(&source_text, fw.html_target, &component_name)
-                    }
-                    ConvertKind::Sfc(format) => sfc_convert::convert_sfc(
+                    ConvertKind::Html => html_convert::convert_html_with_context(
+                        &source_text,
+                        fw.html_target,
+                        &component_name,
+                        Some(&mut conv_ctx),
+                    ),
+                    ConvertKind::Jsx => jsx_convert::convert_jsx_with_context(
+                        &source_text,
+                        fw.html_target,
+                        &component_name,
+                        Some(&mut conv_ctx),
+                    ),
+                    ConvertKind::Sfc(format) => sfc_convert::convert_sfc_with_context(
                         &source_text,
                         format,
                         fw.html_target,
                         &component_name,
+                        Some(&mut conv_ctx),
                     ),
                 }
             };
@@ -728,6 +791,14 @@ pub fn run_port_with_config(
             byte_budget_used = byte_budget_used.saturating_add(meta.len());
         }
     }
+
+    if !cfg.mappings.is_empty() && (!report.resumed || !planned_modules.is_empty()) {
+        for warn in mapping_stats.zero_hit_warnings(&cfg.mappings) {
+            report.warnings.push(warn);
+        }
+    }
+    report.custom_mappings_applied = mapping_stats.applied.clone();
+    report.unmapped_components = mapping_stats.top_unmapped();
 
     if fw.html_target == HtmlTarget::None && native_gui_target.is_none() {
         for rel in scan
@@ -1092,16 +1163,26 @@ pub fn run_port_with_config(
         &mut report,
     )?;
     let cargo_skipped = report.skipped_files.len() > before_cargo_skip;
+    let slint_callback_plan = if is_slint {
+        Some(crate::templates::plan_slint_app_callbacks(&slint_interfaces))
+    } else {
+        None
+    };
+    let planned_slint_fp = slint_callback_plan
+        .as_ref()
+        .and_then(|plan| plan.fingerprint());
+
     let before_main_skip = report.skipped_files.len();
     write_guarded(
         &out_root,
         Path::new("src/main.rs"),
-        crate::templates::main_rs_with_styles(
-            fw.id,
-            &scan.project_name,
-            &main_mod_list,
-            &wired_styles,
-        )
+        crate::templates::main_rs_with_options(&crate::templates::MainRsOptions {
+            framework_id: fw.id,
+            app_title: &scan.project_name,
+            converted_mods: &main_mod_list,
+            styles: &wired_styles,
+            slint_callbacks: slint_callback_plan.as_ref(),
+        })
         .as_bytes(),
         &opts.limits,
         &mut report,
@@ -1134,6 +1215,7 @@ pub fn run_port_with_config(
             );
         }
     }
+    let mut app_slint_skipped = false;
     if is_slint {
         write_guarded(
             &out_root,
@@ -1147,16 +1229,37 @@ pub fn run_port_with_config(
         write_guarded(
             &out_root,
             Path::new("ui/app.slint"),
-            crate::templates::slint_app_file(&scan.project_name, &slint_mods).as_bytes(),
+            crate::templates::slint_app_file(
+                &scan.project_name,
+                &slint_mods,
+                slint_callback_plan.as_ref(),
+            )
+            .as_bytes(),
             &opts.limits,
             &mut report,
         )?;
-        let app_slint_skipped = report.skipped_files.len() > before_app_slint_skip;
+        app_slint_skipped = report.skipped_files.len() > before_app_slint_skip;
         if opts.resume && !opts.limits.allow_overwrite && slint_modules_written && app_slint_skipped {
             report.warnings.push(
                 "New ui/converted/*.slint modules were generated during --resume while existing ui/app.slint was preserved; re-run with --force or import the new components in ui/app.slint manually."
                     .to_string(),
             );
+        }
+        if opts.resume
+            && !opts.limits.allow_overwrite
+            && !slint_interfaces.is_empty()
+            && (app_slint_skipped || main_skipped)
+            && planned_slint_fp.is_some()
+            && planned_slint_fp != persisted_manifest_meta.slint_callbacks_fingerprint
+        {
+            let old_fp = persisted_manifest_meta
+                .slint_callbacks_fingerprint
+                .as_deref()
+                .unwrap_or("none");
+            let new_fp = planned_slint_fp.as_deref().unwrap_or("none");
+            report.warnings.push(format!(
+                "PORTING_MANIFEST.json recorded slint_callbacks_fingerprint '{old_fp}', which differs from newly planned Slint callbacks '{new_fp}' while existing ui/app.slint or src/main.rs was preserved; re-run with --force or wire the updated callbacks manually."
+            ));
         }
     }
     if let Some(html) = crate::templates::index_html(fw.id, &scan.project_name, &wired_styles) {
@@ -1251,7 +1354,25 @@ pub fn run_port_with_config(
     }
 
     // 5. Write agent-friendly manifest and human migration guide.
-    let manifest_json = build_porting_manifest(&scan, fw, &report, &lowering_losses);
+    let manifest_slint_fp = if is_slint
+        && report.resumed
+        && (app_slint_skipped
+            || main_skipped
+            || (!opts.limits.allow_overwrite && slint_interfaces.is_empty()))
+    {
+        persisted_manifest_meta.slint_callbacks_fingerprint.as_deref()
+    } else {
+        planned_slint_fp.as_deref()
+    };
+    let manifest_json = build_porting_manifest(
+        &scan,
+        fw,
+        &report,
+        &lowering_losses,
+        Some(&mapping_stats),
+        cfg.mappings.fingerprint().as_deref(),
+        manifest_slint_fp,
+    );
     write_guarded(
         &out_root,
         Path::new("PORTING_MANIFEST.json"),
@@ -1823,7 +1944,7 @@ fn run_port_workspace(
                 )?;
             }
             Some(mfw) => {
-                let main_rs = crate::templates::main_rs_with_styles(mfw.id, slug, &[], &[]);
+                let main_rs = crate::templates::main_rs_with_options(&crate::templates::MainRsOptions { framework_id: mfw.id, app_title: slug, converted_mods: &[], styles: &[], slint_callbacks: None });
                 write_guarded(
                     out_root,
                     &PathBuf::from(&crate_dir).join("src/main.rs"),
@@ -1842,7 +1963,7 @@ fn run_port_workspace(
                     write_guarded(
                         out_root,
                         &PathBuf::from(&crate_dir).join("ui/app.slint"),
-                        crate::templates::slint_app_file(slug, &[]).as_bytes(),
+                        crate::templates::slint_app_file(slug, &[], None).as_bytes(),
                         &opts.limits,
                         &mut report,
                     )?;
@@ -1871,7 +1992,7 @@ fn run_port_workspace(
     }
 
     // 3. Write PORTING_MANIFEST.json, PORTING_STATE.json, PORTING_PLAN.md
-    let manifest_json = build_porting_manifest(scan, fw, &report, &crate::tailwind::LoweringLossCollector::default());
+    let manifest_json = build_porting_manifest(scan, fw, &report, &crate::tailwind::LoweringLossCollector::default(), None, cfg.mappings.fingerprint().as_deref(), None);
     write_guarded(
         out_root,
         Path::new("PORTING_MANIFEST.json"),

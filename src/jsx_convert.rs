@@ -9,6 +9,7 @@
 //! classes, identifier children); anything else becomes a clearly-marked
 //! placeholder so a human or agent ports the logic separately.
 
+use crate::config::ConversionContext;
 use crate::frameworks::HtmlTarget;
 use crate::html_convert;
 use crate::html_parser::{is_void_tag, Node};
@@ -18,6 +19,16 @@ const MAX_PLACEHOLDER_CHARS: usize = 80;
 
 /// Convert JSX/TSX source into a Rust component for `target`.
 pub fn convert_jsx(source: &str, target: HtmlTarget, component_name: &str) -> String {
+    convert_jsx_with_context(source, target, component_name, None)
+}
+
+/// Convert JSX/TSX source into a Rust component with an optional `ConversionContext`.
+pub fn convert_jsx_with_context(
+    source: &str,
+    target: HtmlTarget,
+    component_name: &str,
+    ctx: Option<&mut ConversionContext<'_>>,
+) -> String {
     let roots = extract_jsx_roots(source);
     let props = extract_component_props(source, target);
     let prelude = extract_hook_prelude(source, target);
@@ -25,20 +36,22 @@ pub fn convert_jsx(source: &str, target: HtmlTarget, component_name: &str) -> St
         let note = vec![Node::Comment(
             "no JSX found in source; port this component manually".to_string(),
         )];
-        return html_convert::convert_nodes_with_props_and_prelude(
+        return html_convert::convert_nodes_with_context(
             &note,
             target,
             component_name,
             &props,
             &prelude,
+            ctx,
         );
     }
-    html_convert::convert_nodes_with_props_and_prelude(
+    html_convert::convert_nodes_with_context(
         &roots,
         target,
         component_name,
         &props,
         &prelude,
+        ctx,
     )
 }
 

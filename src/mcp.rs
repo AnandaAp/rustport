@@ -368,6 +368,7 @@ fn enforce_mcp_output_cap(text: String) -> (String, Option<Value>) {
                 "converted_modules",
                 "preexisting_modules",
                 "lowering_losses",
+                "unmapped_components",
                 "placeholders",
                 "next_batch",
                 "warnings",
@@ -436,6 +437,52 @@ fn enforce_mcp_output_cap(text: String) -> (String, Option<Value>) {
                         "truncated_files_count",
                         Value::Number(truncated_count as f64),
                     );
+                    serialized = serialize_object_fields(fields);
+                }
+            }
+            if serialized.len() > MAX_MCP_TOOL_OUTPUT_BYTES {
+                if let Some((_, Value::String(code_val))) =
+                    fields.iter_mut().find(|(k, _)| k == "code")
+                {
+                    const CODE_TRAILER: &str =
+                        "\n// ... truncated by rustport MCP 32 KiB output cap";
+                    let original = std::mem::take(code_val);
+                    set_or_insert_field(fields, "output_truncated", Value::Bool(true));
+                    let mut hi = original.len();
+                    let mut lo = 0usize;
+                    let mut best_end = 0usize;
+                    while lo <= hi {
+                        let mid_raw = lo + (hi - lo) / 2;
+                        let mut mid = mid_raw;
+                        while mid > 0 && !original.is_char_boundary(mid) {
+                            mid -= 1;
+                        }
+                        let mut candidate = String::with_capacity(mid + CODE_TRAILER.len());
+                        candidate.push_str(&original[..mid]);
+                        candidate.push_str(CODE_TRAILER);
+                        if let Some((_, Value::String(slot))) =
+                            fields.iter_mut().find(|(k, _)| k == "code")
+                        {
+                            *slot = candidate;
+                        }
+                        let cand_len = serialize_object_fields(fields).len();
+                        if cand_len <= MAX_MCP_TOOL_OUTPUT_BYTES {
+                            best_end = mid;
+                            lo = mid_raw.saturating_add(1);
+                        } else if mid_raw == 0 {
+                            break;
+                        } else {
+                            hi = mid_raw - 1;
+                        }
+                    }
+                    let mut final_code = String::with_capacity(best_end + CODE_TRAILER.len());
+                    final_code.push_str(&original[..best_end]);
+                    final_code.push_str(CODE_TRAILER);
+                    if let Some((_, Value::String(slot))) =
+                        fields.iter_mut().find(|(k, _)| k == "code")
+                    {
+                        *slot = final_code;
+                    }
                     serialized = serialize_object_fields(fields);
                 }
             }
@@ -756,12 +803,15 @@ fn tools_list() -> Value {
         ),
         tool(
             "convert_html",
-            "Convert HTML source text to a Rust UI component (dioxus/leptos/yew).",
+            "Convert HTML source text to Rust UI code (dioxus/leptos/yew/egui/iced/slint). Returns JSON {schema_version, framework, mode, code, warnings}.",
             schema(
                 vec![
                     ("input", "string", "HTML source text"),
-                    ("framework", "string", "dioxus (default), leptos, or yew"),
+                    ("framework", "string", "dioxus (default), leptos, yew, egui, iced, or slint"),
                     ("component", "string", "Component name (default ConvertedPage)"),
+                    ("mode", "string", "component (default) or snippet (inner macro block for web targets; no-op with warning on desktop GUI targets)"),
+                    ("interactive", "boolean", "Inject compiling click-handler stubs on unwired web <button> elements (default false; no-op with warning on desktop GUI targets)"),
+                    ("known_classes", "array", "Optional list of known CSS class names (max 1024 entries, <=128 chars each) to flag undefined classes in warnings"),
                 ],
                 &["input"],
             ),
@@ -914,7 +964,8 @@ fn allowed_args_for_tool(name: &str) -> Option<&'static [&'static str]> {
     match name {
         "scan" => Some(&["source", "no_config"]),
         "frameworks" | "doctor" => Some(&[]),
-        "convert_html" | "convert_jsx" => Some(&["input", "framework", "component"]),
+        "convert_html" => Some(&["input", "framework", "component", "mode", "interactive", "known_classes"]),
+        "convert_jsx" => Some(&["input", "framework", "component"]),
         "convert_sfc" => Some(&["input", "framework", "component", "kind"]),
         "port" => Some(&[
             "source",
@@ -992,7 +1043,128 @@ fn call_tool(params: &Value) -> Value {
                 let is_error = !report.all_passed();
                 Ok((report.to_json(), is_error))
             }
-            "convert_html" | "convert_jsx" | "convert_sfc" => {
+            "convert_html" => {
+                let input = req_str(&args, "input")?;
+                if input.len() > MAX_CONVERT_INPUT_BYTES {
+                    return Err("input exceeds 8 MiB convert limit".into());
+                }
+                let fw_raw = opt_str(&args, "framework")?.unwrap_or("dioxus");
+                let fw_lower = fw_raw.to_ascii_lowercase();
+                let native_gui = crate::gui_emit::NativeGuiTarget::from_framework_id(&fw_lower);
+                let web_target = match fw_lower.as_str() {
+                    "dioxus" => Some(HtmlTarget::DioxusRsx),
+                    "leptos" => Some(HtmlTarget::LeptosView),
+                    "yew" => Some(HtmlTarget::YewHtml),
+                    _ if native_gui.is_some() => None,
+                    _ => {
+                        return Err(format!(
+                            "framework must be dioxus, leptos, yew, egui, iced, or slint (got '{}')",
+                            truncate_for_error(fw_raw)
+                        ));
+                    }
+                };
+                let component = opt_str(&args, "component")?.unwrap_or("ConvertedPage");
+                crate::safety::validate_component_name(component).map_err(|e| e.message)?;
+                let mode_raw = opt_str(&args, "mode")?.unwrap_or("component");
+                let mode = html_convert::ConvertHtmlMode::parse(mode_raw).ok_or_else(|| {
+                    format!(
+                        "mode must be 'component' or 'snippet' (got '{}')",
+                        truncate_for_error(mode_raw)
+                    )
+                })?;
+                let interactive = opt_bool(&args, "interactive", false)?;
+                let known_classes = match args.get("known_classes") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Array(items)) => {
+                        if items.len() > html_convert::MAX_KNOWN_CLASSES {
+                            return Err(format!(
+                                "known_classes exceeds maximum of {} entries (got {})",
+                                html_convert::MAX_KNOWN_CLASSES,
+                                items.len()
+                            ));
+                        }
+                        let mut list = Vec::with_capacity(items.len());
+                        for item in items {
+                            let Some(s) = item.as_str() else {
+                                return Err("known_classes must contain only strings".into());
+                            };
+                            let trimmed = s.trim();
+                            if trimmed.is_empty()
+                                || trimmed.chars().count() > html_convert::MAX_KNOWN_CLASS_CHARS
+                                || trimmed
+                                    .chars()
+                                    .any(|c| crate::safety::is_control_or_bidi(c) || c == '\u{2060}')
+                            {
+                                return Err(format!(
+                                    "known_classes entries must be non-empty, <={} chars, and free of control or BiDi characters",
+                                    html_convert::MAX_KNOWN_CLASS_CHARS
+                                ));
+                            }
+                            list.push(trimmed.to_string());
+                        }
+                        Some(list)
+                    }
+                    Some(_) => return Err("argument 'known_classes' must be an array of strings".into()),
+                };
+
+                let mut warnings: Vec<String> = Vec::new();
+                let code = if let Some(gui_target) = native_gui {
+                    if mode == html_convert::ConvertHtmlMode::Snippet {
+                        warnings.push(format!(
+                            "mode 'snippet' is a no-op for desktop GUI target '{fw_lower}'; emitted full module"
+                        ));
+                    }
+                    if interactive {
+                        warnings.push(format!(
+                            "interactive=true is a no-op for desktop GUI target '{fw_lower}'; native GUI emitter lowers interactions automatically"
+                        ));
+                    }
+                    let doc = crate::gui_ir::lower_html(
+                        input,
+                        "input.html",
+                        component,
+                        &crate::tailwind::CustomTokenMap::default(),
+                    );
+                    for comment in doc.losses.format_file_comments() {
+                        if warnings.len() >= html_convert::MAX_HTML_WARNINGS {
+                            break;
+                        }
+                        let cleaned = comment
+                            .trim_start_matches("// ")
+                            .trim_start_matches("TODO(rustport): ")
+                            .trim()
+                            .to_string();
+                        if !cleaned.is_empty() {
+                            warnings.push(format!("lowering_loss: {cleaned}"));
+                        }
+                    }
+                    for w in html_convert::analyze_html_warnings(input, known_classes.as_deref()) {
+                        if warnings.len() >= html_convert::MAX_HTML_WARNINGS {
+                            break;
+                        }
+                        warnings.push(w);
+                    }
+                    crate::gui_emit::emit_gui_module(&doc, gui_target)
+                } else {
+                    warnings = html_convert::analyze_html_warnings(input, known_classes.as_deref());
+                    html_convert::convert_html_with_options(
+                        input,
+                        web_target.expect("web target resolved above"),
+                        component,
+                        html_convert::ConvertHtmlOptions { mode, interactive },
+                    )
+                };
+                warnings.truncate(html_convert::MAX_HTML_WARNINGS);
+                let envelope = format!(
+                    "{{\n  \"schema_version\": 1,\n  \"framework\": {},\n  \"mode\": {},\n  \"code\": {},\n  \"warnings\": {}\n}}\n",
+                    json::escape(&fw_lower),
+                    json::escape(mode.as_str()),
+                    json::escape(&code),
+                    json::string_array(&warnings),
+                );
+                Ok((envelope, false))
+            }
+            "convert_jsx" | "convert_sfc" => {
                 let input = req_str(&args, "input")?;
                 if input.len() > MAX_CONVERT_INPUT_BYTES {
                     return Err("input exceeds 8 MiB convert limit".into());
@@ -1001,7 +1173,6 @@ fn call_tool(params: &Value) -> Value {
                 let component = opt_str(&args, "component")?.unwrap_or("ConvertedPage");
                 crate::safety::validate_component_name(component).map_err(|e| e.message)?;
                 let code = match name.as_str() {
-                    "convert_html" => html_convert::convert_html(input, target, component),
                     "convert_jsx" => jsx_convert::convert_jsx(input, target, component),
                     _ => {
                         let kind = opt_str(&args, "kind")?.unwrap_or("vue");
@@ -1620,5 +1791,128 @@ mod tests {
                 "inputSchema.properties drifted from call_tool allowed args for tool '{name}'"
             );
         }
+    }
+
+    #[test]
+    fn enforce_mcp_output_cap_truncates_unmapped_components_preserving_totals() {
+        let mut unmapped = Vec::new();
+        for i in 0..800 {
+            unmapped.push(format!(
+                "{{\"tag\": \"VeryLongCustomDesignSystemComponentName{i:04}\", \"count\": {}}}",
+                1000 - i
+            ));
+        }
+        let payload = format!(
+            "{{\"schema_version\": 1, \"custom_mappings_applied\": {{\"components\": 12, \"attributes\": 5, \"gui_tags\": 3, \"total\": 20}}, \"unmapped_components\": [{}]}}",
+            unmapped.join(", ")
+        );
+        assert!(payload.len() > MAX_MCP_TOOL_OUTPUT_BYTES);
+        let (capped, structured) = enforce_mcp_output_cap(payload);
+        assert!(capped.len() <= MAX_MCP_TOOL_OUTPUT_BYTES);
+        let val = structured.expect("structured JSON");
+        assert_eq!(val.get("output_truncated"), Some(&Value::Bool(true)));
+        let applied = val.get("custom_mappings_applied").expect("totals preserved");
+        assert_eq!(applied.get("total"), Some(&Value::Number(20.0)));
+    }
+
+    #[test]
+    fn mcp_convert_html_supports_desktop_targets_envelope_warnings_and_known_classes_cap() {
+        let sidebar = r#"<aside class="nada-sidebar blur-md"><nav><button class="sb-item active" type="button">Home</button></nav><div class="sb-footer">v1</div></aside>"#;
+
+        // 1. Desktop GUI targets (egui, iced, slint) with snippet + interactive no-op warnings
+        for (fw, expected_snippet) in [
+            ("egui", "egui::Button::new(\"Home\")"),
+            ("iced", "button("),
+            ("slint", "export component Sidebar"),
+        ] {
+            let req = format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"convert_html","arguments":{{"input":{},"framework":"{fw}","component":"Sidebar","mode":"snippet","interactive":true,"known_classes":["nada-sidebar","sb-item"]}}}}}}"#,
+                json::escape(sidebar)
+            );
+            let resp = handle_message(&req).expect("response");
+            let parsed = json::parse(&resp).expect("valid rpc json");
+            let result = parsed.get("result").expect("result");
+            assert_eq!(result.get("isError"), Some(&Value::Bool(false)), "{resp}");
+            let sc = result.get("structuredContent").expect("structuredContent envelope");
+            assert_eq!(sc.get("schema_version"), Some(&Value::Number(1.0)));
+            assert_eq!(sc.get("framework"), Some(&Value::String(fw.to_string())));
+            assert_eq!(sc.get("mode"), Some(&Value::String("snippet".to_string())));
+            let code = sc.get("code").and_then(|v| v.as_str()).expect("code");
+            assert!(code.contains(expected_snippet), "{fw}: {code}");
+            let warnings = match sc.get("warnings") {
+                Some(Value::Array(arr)) => arr
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .collect::<Vec<_>>(),
+                other => panic!("expected warnings array, got {other:?}"),
+            };
+            assert!(warnings.iter().any(|w| w.contains("no-op") && w.contains("snippet")), "{warnings:?}");
+            assert!(warnings.iter().any(|w| w.contains("no-op") && w.contains("interactive=true")), "{warnings:?}");
+            assert!(warnings.iter().any(|w| w.contains("lowering_loss:")), "{warnings:?}");
+            assert!(warnings.iter().any(|w| w.contains("sb-footer")), "{warnings:?}");
+        }
+
+        // 2. Exceeding 1,024 known_classes cap is rejected cleanly naming 1024
+        let too_many: Vec<String> = (0..1025).map(|i| format!("\"c{i}\"")).collect();
+        let over_req = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"convert_html","arguments":{{"input":"<div>hi</div>","known_classes":[{}]}}}}}}"#,
+            too_many.join(",")
+        );
+        let over_resp = handle_message(&over_req).expect("response");
+        assert!(over_resp.contains("1024"), "must name 1024 cap: {over_resp}");
+        assert!(over_resp.contains("\"isError\":true"), "{over_resp}");
+        let req_bidi = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"convert_html","arguments":{"input":"<div class=\"a\"></div>","framework":"leptos","known_classes":["ok\u202Ebad"]}}}"#;
+        let resp_bidi = handle_message(req_bidi).expect("response");
+        assert!(resp_bidi.contains("\"isError\":true"), "{resp_bidi}");
+
+        let req_wj = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"convert_html","arguments":{"input":"<div class=\"a\"></div>","framework":"leptos","known_classes":["ok\u2060bad"]}}}"#;
+        let resp_wj = handle_message(req_wj).expect("response");
+        assert!(resp_wj.contains("\"isError\":true"), "{resp_wj}");
+
+        // 128 multi-byte Unicode scalar values should pass; 129 should fail
+        let ok_utf8 = "é".repeat(html_convert::MAX_KNOWN_CLASS_CHARS);
+        let req_utf8_ok = format!(
+            r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"convert_html","arguments":{{"input":"<div class=\"a\"></div>","framework":"leptos","known_classes":["{ok_utf8}"]}}}}}}"#
+        );
+        let resp_utf8_ok = handle_message(&req_utf8_ok).expect("response");
+        assert!(!resp_utf8_ok.contains("\"isError\":true"), "{resp_utf8_ok}");
+
+        let bad_utf8 = "é".repeat(html_convert::MAX_KNOWN_CLASS_CHARS + 1);
+        let req_utf8_bad = format!(
+            r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"convert_html","arguments":{{"input":"<div class=\"a\"></div>","framework":"leptos","known_classes":["{bad_utf8}"]}}}}}}"#
+        );
+        let resp_utf8_bad = handle_message(&req_utf8_bad).expect("response");
+        assert!(resp_utf8_bad.contains("\"isError\":true"), "{resp_utf8_bad}");
+
+        // 3. convert_jsx must reject convert_html-only arguments (split in allowed_args_for_tool)
+        let jsx_req = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"convert_jsx","arguments":{"input":"<div>hi</div>","mode":"snippet"}}}"#;
+        let jsx_resp = handle_message(jsx_req).expect("response");
+        assert!(jsx_resp.contains("unknown argument 'mode'"), "{jsx_resp}");
+    }
+
+    #[test]
+    fn enforce_mcp_output_cap_truncates_oversized_convert_html_code_preserving_envelope() {
+        let big_code = "let label = \"héllo\";\n".repeat(2500);
+        let structured = Value::Object(vec![
+            ("schema_version".into(), Value::Number(1.0)),
+            ("framework".into(), Value::String("leptos".into())),
+            ("mode".into(), Value::String("snippet".into())),
+            ("code".into(), Value::String(big_code)),
+            (
+                "warnings".into(),
+                Value::Array(vec![Value::String("sample warning".into())]),
+            ),
+        ]);
+        let raw = structured.to_json();
+        assert!(raw.len() > MAX_MCP_TOOL_OUTPUT_BYTES);
+        let (capped, capped_val) = enforce_mcp_output_cap(raw);
+        assert!(capped.len() <= MAX_MCP_TOOL_OUTPUT_BYTES, "len={}", capped.len());
+        let val = capped_val.expect("structured");
+        assert_eq!(val.get("framework").and_then(Value::as_str), Some("leptos"));
+        assert_eq!(val.get("mode").and_then(Value::as_str), Some("snippet"));
+        assert_eq!(val.get("output_truncated").and_then(Value::as_bool), Some(true));
+        let code = val.get("code").and_then(Value::as_str).expect("code preserved");
+        assert!(code.contains("truncated by rustport MCP 32 KiB output cap"), "{code}");
+        assert!(code.starts_with("let label ="), "{code}");
     }
 }

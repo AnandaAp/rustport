@@ -154,7 +154,7 @@ fn json_schema_key_sets_are_stable() {
             "converted_sfc_count", "copied_assets_count", "truncated", "resumed",
             "already_done", "retried", "newly_converted", "written_files",
             "skipped_files", "skipped_with_reason", "excluded_files",
-            "warnings", "assets",
+            "warnings", "assets", "unmapped_components",
         ]
     );
     assert_eq!(port.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));
@@ -2149,4 +2149,168 @@ fn v033_alpha03_workspace_cli_flags_stderr_hint_and_mcp_e2e() {
     assert!(mcp_stdout.contains("crates/web"), "{mcp_stdout}");
 
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn v034_convert_html_desktop_snippet_interactive_and_mcp_envelope_e2e() {
+    use rustport::json::Value;
+    let sidebar_html = r#"<aside class="sidebar mystery-class">
+  <button class="nav-btn active">Home</button>
+  <button class="icon-btn"><svg></svg></button>
+</aside>"#;
+
+    // 1. CLI convert-html --target leptos --mode snippet --interactive outputs raw Rust (not JSON)
+    let mut child = Command::new(bin())
+        .args([
+            "convert-html",
+            "--target",
+            "leptos",
+            "--mode",
+            "snippet",
+            "--interactive",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(sidebar_html.as_bytes())
+        .unwrap();
+    let out_leptos = child.wait_with_output().unwrap();
+    assert_eq!(
+        out_leptos.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_leptos.stderr)
+    );
+    let leptos_stdout = String::from_utf8(out_leptos.stdout).unwrap();
+    assert!(
+        !leptos_stdout.trim_start().starts_with('{'),
+        "CLI convert-html must keep raw stdout, not JSON envelope:\n{leptos_stdout}"
+    );
+    assert!(!leptos_stdout.contains("#[component]"), "{leptos_stdout}");
+    assert!(leptos_stdout.contains("on:click="), "{leptos_stdout}");
+
+    // 2. CLI convert-html supports desktop GUI targets (egui, slint)
+    for (target, expected) in [("egui", "egui::Button::new"), ("slint", "export component")] {
+        let mut c = Command::new(bin())
+            .args(["convert-html", "--target", target])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin
+            .as_mut()
+            .unwrap()
+            .write_all(sidebar_html.as_bytes())
+            .unwrap();
+        let o = c.wait_with_output().unwrap();
+        assert_eq!(
+            o.status.code(),
+            Some(0),
+            "target {target} stderr: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let s = String::from_utf8(o.stdout).unwrap();
+        assert!(s.contains(expected), "target {target} stdout:\n{s}");
+    }
+
+    // 2b. Desktop GUI targets warn on stderr when --mode snippet or --interactive is passed
+    let mut gui_warn = Command::new(bin())
+        .args(["convert-html", "--target", "slint", "--mode", "snippet", "--interactive"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    gui_warn
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"<button>Save</button>")
+        .unwrap();
+    let gw_out = gui_warn.wait_with_output().unwrap();
+    assert_eq!(gw_out.status.code(), Some(0));
+    let gw_err = String::from_utf8_lossy(&gw_out.stderr);
+    assert!(gw_err.contains("--mode snippet"), "stderr: {gw_err}");
+    assert!(gw_err.contains("--interactive"), "stderr: {gw_err}");
+
+    // 3. Invalid --mode exits 2
+    let mut bad = Command::new(bin())
+        .args(["convert-html", "--target", "leptos", "--mode", "bogus"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if let Err(err) = bad.stdin.take().unwrap().write_all(b"<p>hi</p>") {
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+    let bad_out = bad.wait_with_output().unwrap();
+    assert_eq!(bad_out.status.code(), Some(2));
+
+    // 4. MCP convert_html returns JSON envelope with schema_version, framework, mode, code, warnings
+    let req1 = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"convert_html\",\"arguments\":{{\"input\":{},\"framework\":\"leptos\",\"mode\":\"snippet\",\"interactive\":true,\"known_classes\":[\"sidebar\",\"nav-btn\",\"icon-btn\",\"active\"]}}}}}}\n",
+        rustport::json::escape(sidebar_html),
+    );
+    let req2 = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"convert_html\",\"arguments\":{{\"input\":{},\"framework\":\"slint\",\"mode\":\"snippet\",\"interactive\":true}}}}}}\n",
+        rustport::json::escape(sidebar_html),
+    );
+    let mut mcp = Command::new(bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mcp.stdin
+        .as_mut()
+        .unwrap()
+        .write_all(format!("{req1}{req2}").as_bytes())
+        .unwrap();
+    let mcp_out = mcp.wait_with_output().unwrap();
+    assert_eq!(mcp_out.status.code(), Some(0));
+    let lines: Vec<String> = String::from_utf8(mcp_out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| l.to_string())
+        .collect();
+    assert_eq!(lines.len(), 2, "lines: {lines:?}");
+
+    let v1 = rustport::json::parse(&lines[0]).unwrap();
+    let sc1 = v1.get("result").and_then(|r| r.get("structuredContent")).unwrap();
+    assert_eq!(sc1.get("schema_version"), Some(&Value::Number(1.0)));
+    assert_eq!(sc1.get("framework"), Some(&Value::String("leptos".into())));
+    assert_eq!(sc1.get("mode"), Some(&Value::String("snippet".into())));
+    let code1 = match sc1.get("code") {
+        Some(Value::String(s)) => s.as_str(),
+        other => panic!("expected code string, got {other:?}"),
+    };
+    assert!(code1.contains("on:click="), "{code1}");
+    assert!(
+        lines[0].contains("mystery-class"),
+        "expected undefined CSS class warning for mystery-class: {}",
+        lines[0]
+    );
+    assert!(
+        lines[0].contains("aria-label"),
+        "expected icon-only button aria-label warning: {}",
+        lines[0]
+    );
+
+    let v2 = rustport::json::parse(&lines[1]).unwrap();
+    let sc2 = v2.get("result").and_then(|r| r.get("structuredContent")).unwrap();
+    assert_eq!(sc2.get("framework"), Some(&Value::String("slint".into())));
+    assert!(
+        lines[1].contains("no-op") || lines[1].contains("ignored"),
+        "expected desktop no-op warning in slint response: {}",
+        lines[1]
+    );
 }

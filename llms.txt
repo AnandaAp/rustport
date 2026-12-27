@@ -25,11 +25,15 @@
 
 ## Agent interfaces
 - MCP server: `rustport mcp` (stdio, JSON-RPC 2.0). 10 tools: scan, frameworks,
-  doctor, convert_html, convert_jsx, convert_sfc, port (supports selective
-  only/file globs and optional workspace bool), status, verify, update (strictly offline/read-only). Built-in
+  doctor, convert_html (supports dioxus/leptos/yew/egui/iced/slint, mode
+  component|snippet, interactive bool, known_classes capped at 1024 entries /
+  <=128 chars, returning a schema_version=1 JSON envelope {schema_version,
+  framework, mode, code, warnings}), convert_jsx, convert_sfc, port (supports
+  selective only/file globs and optional workspace bool), status, verify, update
+  (strictly offline/read-only). Built-in
   MCP prompts (`prompts/list`, `prompts/get`): `port-project` and `continue-port`.
   Port is dry-run by default; a real write requires dry_run=false and confirm=true.
-- CLI with --json on scan, frameworks, port (--workspace/--no-workspace,
+- CLI: convert-html (--target dioxus|leptos|yew|egui|iced|slint, --mode component|snippet, --interactive), convert-jsx, convert-sfc, plus --json on scan, frameworks, port (--workspace/--no-workspace,
   --only/--file/--resume), status, verify (--output, --limit, --strict),
   update (/update, --no-prompt; interactive TTY also supports live HTTPS check +
   safe cargo auto-upgrade + auto setup --refresh + opt-in [y/N] local plugin refresh),
@@ -44,7 +48,9 @@
   TTY-only stderr progress; zero ANSI codes on pipes or --json). Exit codes:
   0 ok, 1 runtime error, 2 usage or safety violation.
 - Optional rustport.toml (v1 or v2 with config_version = 2, target-crate
-  edition = "2021"|"2024", [workspace], and [workspace.members."<rel_path>"])
+  edition = "2021"|"2024", [workspace], [workspace.members."<rel_path>"], and
+  [mappings.components] / [mappings.attributes] / [mappings.gui_tags] capped at
+  256 combined entries / <=128 chars)
   sets framework, copy_assets, max_files, and exclude patterns; CLI flags
   override it, --no-config disables it, excluded files are reported not dropped.
   scan also discovers monorepo workspaces (package.json / pnpm-workspace.yaml,
@@ -59,5 +65,5 @@
   guardrails (blocking javascript:/vbscript:/data:text/html URLs, raw HTML
   sinks, and sentinel spoofing); complex expressions
   become clearly marked placeholders for a human or agent to finish.
-- Native GUI targets `egui` (`eframe 0.31`), `iced` (`0.13`), and `slint` (`1.9`) lower HTML/JSX/SFC + Tailwind utilities via the Two-Tier GUI IR (`src/converted/*.rs` with typed state/`onClick` lowering for `egui`/`iced`, and `ui/converted/*.slint` + `build.rs` + `ui/app.slint` for `slint`, recording `lowering_losses` in `PORTING_MANIFEST.json` alongside diagnostic `src/ui_hints.rs`). MCP tool responses enforce a deterministic 32 KiB cap (`truncated_files_count`), and `rustport verify --output <DIR> --strict --json` audits drift, orphans, `hook_todo_count`, and remaining `{{rustport:...}}` placeholders.
+- Native GUI targets `egui` (`eframe 0.31`), `iced` (`0.13`), and `slint` (`1.9`) lower HTML/JSX/SFC + Tailwind utilities via the Two-Tier GUI IR (`src/converted/*.rs` with typed state/`onClick` lowering for `egui`/`iced`, and `ui/converted/*.slint` + `build.rs` + `ui/app.slint` for `slint`, recording `lowering_losses` in `PORTING_MANIFEST.json` alongside diagnostic `src/ui_hints.rs`). MCP tool responses enforce a deterministic 32 KiB cap (`truncated_files_count`), and `rustport verify --output <DIR> --strict --json` audits drift, orphans, `hook_todo_count`, `slint_callback_todo_count`, and remaining `{{rustport:...}}` placeholders.
 - Business logic is ported separately; rustport converts UI structure.
