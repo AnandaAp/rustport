@@ -2228,7 +2228,9 @@ fn v034_convert_html_desktop_snippet_interactive_and_mcp_envelope_e2e() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    bad.stdin.as_mut().unwrap().write_all(b"<p>hi</p>").unwrap();
+    if let Err(err) = bad.stdin.take().unwrap().write_all(b"<p>hi</p>") {
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
     let bad_out = bad.wait_with_output().unwrap();
     assert_eq!(bad_out.status.code(), Some(2));
 
