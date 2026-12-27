@@ -65,7 +65,7 @@ relative to the source root with `/` separators unless noted.
 | `excluded_files` | string[] | Same as scan (also present in `skipped_with_reason` as `excluded_by_config`, `filtered_by_only`). |
 | `warnings` | string[] | Config warnings (unknown keys/sections). |
 | `assets` | object[] | `{source, copied_to, referenced_by}` for every copied/planned asset; `copied_to` is the portable path under `assets/`. |
-| `custom_mappings_applied` | number | *(Optional, omitted when `0`)* Count of custom `[mappings.*]` rewrites applied during `port`. |
+| `custom_mappings_applied` | object | *(Optional, omitted when empty)* `{components, attributes, gui_tags, total}` counts of custom `[mappings.*]` rewrites applied during `port`. |
 | `unmapped_components` | object[] | *(Optional, omitted when empty)* Deterministic top-15 `{tag, count}` unrecognized PascalCase tags encountered during `port`. |
 
 ## doctor --json
