@@ -4,12 +4,7 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.4-rc.2] - 2026-12-27
-
-### Fixed
-- **PR #30 EGM Goldfish review hardening (`src/config.rs`, `src/html_convert.rs`, `src/main.rs`, `src/mcp.rs`, `src/porter/mod.rs`, `src/templates.rs`, `tests/cli_instrumentation.rs`)**: Resolved all 9 review findings plus final `[P2]` parity hardening: enforced explicit `AppWindow` callback identifier validation (`!binding.app_ident.contains('-')` and `is_valid_slint_callback_ident`) consistently across `slint_app_file` and `main_rs_with_options`; tightened `[mappings.*]` parsing and validation edge cases; hardened `convert_html` CLI/MCP validation and regression coverage; and synced `README.md`, `CONTEXT.md`, `docs/ROADMAP.md`, and `docs/TEST_EVIDENCE.md` parity.
-
-## [0.3.4-rc.1] - 2026-12-27
+## [0.3.4] - 2026-12-27
 
 ### Added
 - **Custom mapping rules in `rustport.toml` v2 (`src/config.rs`, `src/html_convert.rs`, `src/jsx_convert.rs`, `src/sfc_convert.rs`, `src/gui_ir.rs`, `src/porter/`)**: Added `[mappings.components]`, two-tier `[mappings.attributes]` (scoped `"Component.attr"` taking precedence over global `"attr"`, rename or drop via `""`), and closed 26-tag `[mappings.gui_tags]` tables with quote-aware LHS keys, global `256`-entry / `128`-char caps, pre-sanitization rewrite ordering via `ConversionContext`, `MappingStats` tracking, self-bootstrapping `unmapped_components` discovery on `port`/`port --dry-run` (top-15 `{tag, count}` in `PORTING_MANIFEST.json` and `port --json`), zero-hit rule warnings with bounded Levenshtein typo hints, `--resume` `mappings_fingerprint` drift detection, and MCP `32 KiB` truncation preserving totals.
@@ -17,11 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Stateless `convert_html` ergonomics (`src/html_convert.rs`, `src/main.rs`, `src/mcp.rs`)**: Extended CLI `convert-html` and MCP `convert_html` with native GUI targets (`egui`, `iced`, `slint`), `--mode <component|snippet>` (`ConvertHtmlMode`), compact inline single-text leaves (`<= 80` chars), opt-in `--interactive` click stubs, deterministic `warnings[]` (`MAX_HTML_WARNINGS = 64`), MCP-only stateless `known_classes` CSS checks (`MAX_KNOWN_CLASSES = 1_024`, `<= 128` chars), and a `schema_version: 1` MCP JSON envelope (`{schema_version, framework, mode, code, warnings}`) while keeping CLI `convert-html` raw stdout unchanged.
 - **E2E & regression coverage (`tests/porting_matrix.rs`, `tests/cli_instrumentation.rs`)**: Expanded the test suite to **366 passing tests** (`294` lib, `1` bin, `71` integration/E2E).
 
-### Security
-- **Round 1–3 EGM Goldfish hardening (`src/html_convert.rs`, `src/config.rs`, `src/templates.rs`, `src/porter/mod.rs`, `src/mcp.rs`)**: Replaced byte-slice event-attribute checks with UTF-8-safe `is_on_event_attr`; hardened `sanitize_comment` and iterative `sanitize_block_comment` against nested `/*` and BiDi/C1 characters; added `strip_internal_sentinels` at `convert_html_with_options`/`convert_html_with_context`/`analyze_html_warnings` entry; enforced URL sanitization on lowercase HTML tags remapped to PascalCase components; rejected `FORBIDDEN_MAPPING_TAGS` on `[mappings.components]` source keys and `U+2060` (Word Joiner) + `chars().count()` bounds on MCP `known_classes`; guarded `slint_app_file` with `is_valid_slint_callback_ident` across both `AppWindow` callback declarations and component bindings; and prevented `--resume` 0-callback Slint drift false positives while preserving persisted `slint_callbacks_fingerprint`.
+### Security & Hardening
+- **EGM Goldfish review hardening (`src/html_convert.rs`, `src/config.rs`, `src/templates.rs`, `src/porter/mod.rs`, `src/mcp.rs`, `src/main.rs`)**: Replaced byte-slice event-attribute checks with UTF-8-safe `is_on_event_attr`; hardened `sanitize_comment` and iterative `sanitize_block_comment` against nested `/*` and BiDi/C1 characters; added `strip_internal_sentinels` at `convert_html_with_options`/`convert_html_with_context`/`analyze_html_warnings` entry; enforced URL sanitization on lowercase HTML tags remapped to PascalCase components; rejected `FORBIDDEN_MAPPING_TAGS` on `[mappings.components]` source keys and `U+2060` (Word Joiner) + `chars().count()` bounds on MCP `known_classes`; enforced `is_valid_slint_callback_ident` and `!binding.app_ident.contains('-')` parity across both `slint_app_file` and `main_rs_with_options`; and prevented `--resume` 0-callback Slint drift false positives while preserving persisted `slint_callbacks_fingerprint`.
 
 ### Documentation
-- **Full `v0.3.4-rc.1` documentation, schema & audit parity**: Synced `README.md`, `AGENTS.md`, `CONTEXT.md` (all 33 modules with live line counts), `llms.txt`, `SECURITY.md`, `skills/rustport/SKILL.md`, `docs/JSON_SCHEMA.md`, `docs/ROADMAP.md`, `docs/TEST_EVIDENCE.md`, `docs/SECURITY_AUDIT.md`, `docs/BENCHMARKS.md`, and all 12 manifests via `_tools/sync_check.py`.
+- **Full `v0.3.4` documentation, schema & audit parity**: Synced `README.md`, `AGENTS.md`, `CONTEXT.md` (all 33 modules with live line counts), `llms.txt`, `SECURITY.md`, `skills/rustport/SKILL.md`, `docs/JSON_SCHEMA.md`, `docs/ROADMAP.md`, `docs/TEST_EVIDENCE.md`, `docs/SECURITY_AUDIT.md`, `docs/BENCHMARKS.md`, and all 12 manifests via `_tools/sync_check.py`.
 
 ## [0.3.3] - 2026-12-27
 
