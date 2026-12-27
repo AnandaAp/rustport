@@ -943,5 +943,47 @@ UiButton = "button"
         "expected slint_callback_todo_count: 1 in verify:\n{verify_stdout}"
     );
 
+    // 4. --resume adding a 0-callback Slint module must NOT emit a false-positive
+    //    slint_callbacks_fingerprint drift warning and must preserve the original fingerprint.
+    let manifest_before = fs::read_to_string(out_slint.join("PORTING_MANIFEST.json")).unwrap();
+    let fp_line_before = manifest_before
+        .lines()
+        .find(|l| l.contains("slint_callbacks_fingerprint"))
+        .expect("initial slint_callbacks_fingerprint present")
+        .to_string();
+    fs::write(
+        src.join("src/Banner.tsx"),
+        "export function Banner() { return <div><span>Static banner</span></div>; }
+",
+    )
+    .unwrap();
+    let resume_res = run(&[
+        "port",
+        "--source",
+        src.to_str().unwrap(),
+        "--output",
+        out_slint.to_str().unwrap(),
+        "--framework",
+        "slint",
+        "--resume",
+        "--json",
+    ]);
+    assert_eq!(
+        resume_res.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&resume_res.stderr)
+    );
+    let resume_stdout = String::from_utf8_lossy(&resume_res.stdout);
+    assert!(
+        !resume_stdout.contains("slint_callbacks_fingerprint"),
+        "0-callback resumed module must not trigger drift warning:\n{resume_stdout}"
+    );
+    let manifest_after = fs::read_to_string(out_slint.join("PORTING_MANIFEST.json")).unwrap();
+    assert!(
+        manifest_after.contains(&fp_line_before),
+        "expected preserved {fp_line_before} in PORTING_MANIFEST.json:\n{manifest_after}"
+    );
+
     let _ = fs::remove_dir_all(&base);
 }

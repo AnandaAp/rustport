@@ -1044,8 +1044,10 @@ fn call_tool(params: &Value) -> Value {
                             };
                             let trimmed = s.trim();
                             if trimmed.is_empty()
-                                || trimmed.len() > html_convert::MAX_KNOWN_CLASS_CHARS
-                                || trimmed.chars().any(crate::safety::is_control_or_bidi)
+                                || trimmed.chars().count() > html_convert::MAX_KNOWN_CLASS_CHARS
+                                || trimmed
+                                    .chars()
+                                    .any(|c| crate::safety::is_control_or_bidi(c) || c == '\u{2060}')
                             {
                                 return Err(format!(
                                     "known_classes entries must be non-empty, <={} chars, and free of control or BiDi characters",
@@ -1816,6 +1818,25 @@ mod tests {
         let req_bidi = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"convert_html","arguments":{"input":"<div class=\"a\"></div>","framework":"leptos","known_classes":["ok\u202Ebad"]}}}"#;
         let resp_bidi = handle_message(req_bidi).expect("response");
         assert!(resp_bidi.contains("\"isError\":true"), "{resp_bidi}");
+
+        let req_wj = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"convert_html","arguments":{"input":"<div class=\"a\"></div>","framework":"leptos","known_classes":["ok\u2060bad"]}}}"#;
+        let resp_wj = handle_message(req_wj).expect("response");
+        assert!(resp_wj.contains("\"isError\":true"), "{resp_wj}");
+
+        // 128 multi-byte Unicode scalar values should pass; 129 should fail
+        let ok_utf8 = "é".repeat(html_convert::MAX_KNOWN_CLASS_CHARS);
+        let req_utf8_ok = format!(
+            r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"convert_html","arguments":{{"input":"<div class=\"a\"></div>","framework":"leptos","known_classes":["{ok_utf8}"]}}}}}}"#
+        );
+        let resp_utf8_ok = handle_message(&req_utf8_ok).expect("response");
+        assert!(!resp_utf8_ok.contains("\"isError\":true"), "{resp_utf8_ok}");
+
+        let bad_utf8 = "é".repeat(html_convert::MAX_KNOWN_CLASS_CHARS + 1);
+        let req_utf8_bad = format!(
+            r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"convert_html","arguments":{{"input":"<div class=\"a\"></div>","framework":"leptos","known_classes":["{bad_utf8}"]}}}}}}"#
+        );
+        let resp_utf8_bad = handle_message(&req_utf8_bad).expect("response");
+        assert!(resp_utf8_bad.contains("\"isError\":true"), "{resp_utf8_bad}");
 
         // 3. convert_jsx must reject convert_html-only arguments (split in allowed_args_for_tool)
         let jsx_req = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"convert_jsx","arguments":{"input":"<div>hi</div>","mode":"snippet"}}}"#;

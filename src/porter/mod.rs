@@ -1249,6 +1249,7 @@ pub fn run_port_with_config(
             && !opts.limits.allow_overwrite
             && !slint_interfaces.is_empty()
             && (app_slint_skipped || main_skipped)
+            && planned_slint_fp.is_some()
             && planned_slint_fp != persisted_manifest_meta.slint_callbacks_fingerprint
         {
             let old_fp = persisted_manifest_meta
@@ -1356,7 +1357,6 @@ pub fn run_port_with_config(
     let manifest_slint_fp = if is_slint
         && report.resumed
         && (slint_interfaces.is_empty() || app_slint_skipped || main_skipped)
-        && persisted_manifest_meta.slint_callbacks_fingerprint.is_some()
     {
         persisted_manifest_meta.slint_callbacks_fingerprint.as_deref()
     } else {

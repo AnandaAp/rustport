@@ -1052,6 +1052,11 @@ pub fn slint_app_file(
     ));
     if let Some(plan) = slint_callbacks {
         for binding in &plan.bindings {
+            if !is_valid_slint_callback_ident(&binding.comp_callback)
+                || !is_valid_slint_callback_ident(&binding.app_ident)
+            {
+                continue;
+            }
             out.push_str(&format!("    callback {}();\n", binding.app_ident));
         }
         if plan.overflow_count > 0 {
@@ -1072,18 +1077,22 @@ pub fn slint_app_file(
     } else {
         for (m, _, local_name) in &resolved {
             let comp_bindings: Vec<&SlintAppCallbackBinding> = slint_callbacks
-                .map(|plan| plan.bindings.iter().filter(|b| b.mod_name == *m).collect())
+                .map(|plan| {
+                    plan.bindings
+                        .iter()
+                        .filter(|b| {
+                            b.mod_name == *m
+                                && is_valid_slint_callback_ident(&b.comp_callback)
+                                && is_valid_slint_callback_ident(&b.app_ident)
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
             if comp_bindings.is_empty() {
                 out.push_str(&format!("        {local_name} {{ }}\n"));
             } else {
                 out.push_str(&format!("        {local_name} {{\n"));
                 for b in comp_bindings {
-                    if !is_valid_slint_callback_ident(&b.comp_callback)
-                        || !is_valid_slint_callback_ident(&b.app_ident)
-                    {
-                        continue;
-                    }
                     out.push_str(&format!(
                         "            {} => {{ root.{}(); }}\n",
                         b.comp_callback, b.app_ident
@@ -1445,6 +1454,36 @@ mod tests {
             1,
             "{big_main}"
         );
+    }
+
+    #[test]
+    fn slint_app_file_skips_hostile_callback_idents() {
+        let hostile_plan = SlintAppCallbackPlan {
+            bindings: vec![
+                SlintAppCallbackBinding {
+                    mod_name: "hero".to_string(),
+                    comp_callback: "save_clicked".to_string(),
+                    app_ident: "ok(); } // injected".to_string(),
+                },
+                SlintAppCallbackBinding {
+                    mod_name: "hero".to_string(),
+                    comp_callback: "bad => { panic }".to_string(),
+                    app_ident: "hero_dangling".to_string(),
+                },
+                SlintAppCallbackBinding {
+                    mod_name: "hero".to_string(),
+                    comp_callback: "valid_cb".to_string(),
+                    app_ident: "hero_valid_cb".to_string(),
+                },
+            ],
+            overflow_count: 0,
+        };
+        let app_slint = slint_app_file("Demo", &["hero".to_string()], Some(&hostile_plan));
+        assert!(!app_slint.contains("injected"), "{app_slint}");
+        assert!(!app_slint.contains("hero_dangling"), "{app_slint}");
+        assert!(!app_slint.contains("panic"), "{app_slint}");
+        assert!(app_slint.contains("callback hero_valid_cb();"), "{app_slint}");
+        assert!(app_slint.contains("valid_cb => { root.hero_valid_cb(); }"), "{app_slint}");
     }
 
 }
