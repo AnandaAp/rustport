@@ -4,6 +4,11 @@ All notable changes to `rustport` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.4-rc.2] - 2026-12-27
+
+### Fixed
+- **PR #30 EGM Goldfish review hardening (`src/config.rs`, `src/html_convert.rs`, `src/main.rs`, `src/mcp.rs`, `src/porter/mod.rs`, `src/templates.rs`, `tests/cli_instrumentation.rs`)**: Resolved all 9 review findings plus final `[P2]` parity hardening: enforced explicit `AppWindow` callback identifier validation (`!binding.app_ident.contains('-')` and `is_valid_slint_callback_ident`) consistently across `slint_app_file` and `main_rs_with_options`; tightened `[mappings.*]` parsing and validation edge cases; hardened `convert_html` CLI/MCP validation and regression coverage; and synced `README.md`, `CONTEXT.md`, `docs/ROADMAP.md`, and `docs/TEST_EVIDENCE.md` parity.
+
 ## [0.3.4-rc.1] - 2026-12-27
 
 ### Added

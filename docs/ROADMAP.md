@@ -1,6 +1,6 @@
 # rustport Roadmap (`v0.2.x` -> `v0.4.x`)
 
-Current baseline: **`v0.3.4-rc.1`** (custom `[mappings.*]` rules in `rustport.toml` v2, Slint `1.9` `AppWindow` callback forwarding + `slint_callback_todo_count`, and stateless `convert_html` desktop GUI/`--mode`/`--interactive`/MCP JSON envelope ergonomics, with full `@egm` Goldfish Round 1–3 hardening and `366` passing tests; zero external dependencies, `std`-only CLI + MCP server).
+Current baseline: **`v0.3.4-rc.2`** (custom `[mappings.*]` rules in `rustport.toml` v2, Slint `1.9` `AppWindow` callback forwarding + `slint_callback_todo_count`, and stateless `convert_html` desktop GUI/`--mode`/`--interactive`/MCP JSON envelope ergonomics, with full `@egm` Goldfish Round 1–3 hardening and `366` passing tests; zero external dependencies, `std`-only CLI + MCP server).
 
 This roadmap defines the planned release sequence for `rustport` so human contributors and AI coding agents share the same scope, priorities, and invariants.
 
@@ -30,7 +30,7 @@ Feature work in `0.2.x` spans **`0.2.0` through `0.2.3`**, followed by **`0.2.4`
 | **`v0.3.1`** | Unified UI & Tailwind Lowering | Unified Two-Tier Native GUI (`egui`/`iced`), pure-`std` Tailwind v3/v4 compiler & web config hooks, bounded React hooks, MCP 32 KiB cap |
 | **`v0.3.2`** | Setup Detection Hotfix & Hermes Agent | Multi-path Antigravity skill/plugin bundle & read-only native MCP detection across all harnesses (`setup` + `setup --refresh`), plus **Hermes Agent** (`hermes`, `mcp.hermes.yaml`) |
 | **`v0.3.3`** | Interactive GUI, Slint & Monorepos | Native GUI interactive state/`onClick` lowering, Slint `1.9` emitter + `verify`, monorepo workspaces + `rustport.toml` v2, local plugin refresh |
-| **`v0.3.4`** | Custom Mappings, Slint Callbacks & `convert_html` | `[mappings.*]` v2 rules + `unmapped_components` discovery, Slint `AppWindow` callback forwarding (`slint_callback_todo_count`), `convert_html` desktop GUI/`--mode`/`--interactive`/MCP JSON envelope *(Implemented in `v0.3.4-rc.1`)* |
+| **`v0.3.4`** | Custom Mappings, Slint Callbacks & `convert_html` | `[mappings.*]` v2 rules + `unmapped_components` discovery, Slint `AppWindow` callback forwarding (`slint_callback_todo_count`), `convert_html` desktop GUI/`--mode`/`--interactive`/MCP JSON envelope *(Implemented in `v0.3.4-rc.2`)* |
 | **`v0.3.5`** | Static HTML Reports *(Planned)* | Single-file, zero-JS HTML migration report generated from `PORTING_MANIFEST.json` |
 | **`v0.4.x`** | Rust 2024 Edition & MSRV `1.85+` | Migrate `rustport` and default generated scaffolds from Rust `edition = "2021"` (MSRV `1.70`) to `edition = "2024"` (MSRV `1.85+`), plus `v0.3.x` deprecation cleanup |
 

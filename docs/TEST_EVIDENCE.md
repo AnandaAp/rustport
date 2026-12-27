@@ -374,7 +374,7 @@ Verification of the `v0.3.3` Interactive Native GUI Lowering, Slint `1.9` Emitte
 - **Manifest & doc sync:** `python3 _tools/sync_check.py` -> `OK` (`12 manifests, 33 modules, 8 frameworks`).
 - **Security & hygiene invariants (`src_rs_files=33`):** **0** `unsafe` blocks in `src/`, **1** package only in `Cargo.lock` (`rustport`, zero external crates), and `std::process::Command` strictly isolated to `src/update.rs`.
 
-## v0.3.4-rc.1 Verification Summary
+## v0.3.4-rc.2 Verification Summary
 
 - **Test totals (`cargo test --locked`):** **366 passed, 0 failed** (**294** library unit tests + **1** binary unit test + **71** integration/E2E tests):
   - `tests/cli_instrumentation.rs`: **33 passed** (adds `v034_convert_html_desktop_snippet_interactive_and_mcp_envelope_e2e`)
@@ -383,5 +383,5 @@ Verification of the `v0.3.3` Interactive Native GUI Lowering, Slint `1.9` Emitte
   - `tests/real_world_cases.rs`: **21 passed**
 - **Lint & MSRV (`1.70`):** `cargo clippy --all-targets -- -D warnings` -> **0 warnings, 0 errors**.
 - **Rustdoc:** `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked` -> **0 warnings, 0 errors**.
-- **Manifest & doc sync:** `python3 _tools/sync_check.py` -> `OK` (`version=0.3.4-rc.1, 12 manifests, 33 modules, 8 frameworks`).
+- **Manifest & doc sync:** `python3 _tools/sync_check.py` -> `OK` (`version=0.3.4-rc.2, 12 manifests, 33 modules, 8 frameworks`).
 - **Security & hygiene invariants (`src_rs_files=33`):** **0** `unsafe` blocks in `src/`, **1** package only in `Cargo.lock` (`rustport`, zero external crates), and `std::process::Command` strictly isolated to `src/update.rs`.
