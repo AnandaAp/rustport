@@ -974,6 +974,10 @@ UiButton = "button"
         "stderr: {}",
         String::from_utf8_lossy(&resume_res.stderr)
     );
+    assert!(
+        out_slint.join("ui/converted/banner.slint").exists(),
+        "expected resumed 0-callback module ui/converted/banner.slint to be generated"
+    );
     let resume_stdout = String::from_utf8_lossy(&resume_res.stdout);
     assert!(
         !resume_stdout.contains("slint_callbacks_fingerprint"),

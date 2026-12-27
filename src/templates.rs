@@ -1475,15 +1475,26 @@ mod tests {
                     comp_callback: "valid_cb".to_string(),
                     app_ident: "hero_valid_cb".to_string(),
                 },
+                SlintAppCallbackBinding {
+                    mod_name: "only_bad".to_string(),
+                    comp_callback: "evil();".to_string(),
+                    app_ident: "only_bad_evil".to_string(),
+                },
             ],
             overflow_count: 0,
         };
-        let app_slint = slint_app_file("Demo", &["hero".to_string()], Some(&hostile_plan));
+        let app_slint = slint_app_file(
+            "Demo",
+            &["hero".to_string(), "only_bad".to_string()],
+            Some(&hostile_plan),
+        );
         assert!(!app_slint.contains("injected"), "{app_slint}");
         assert!(!app_slint.contains("hero_dangling"), "{app_slint}");
         assert!(!app_slint.contains("panic"), "{app_slint}");
+        assert!(!app_slint.contains("only_bad_evil"), "{app_slint}");
         assert!(app_slint.contains("callback hero_valid_cb();"), "{app_slint}");
         assert!(app_slint.contains("valid_cb => { root.hero_valid_cb(); }"), "{app_slint}");
+        assert!(app_slint.contains("OnlyBad { }"), "{app_slint}");
     }
 
 }
