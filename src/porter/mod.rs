@@ -1356,7 +1356,9 @@ pub fn run_port_with_config(
     // 5. Write agent-friendly manifest and human migration guide.
     let manifest_slint_fp = if is_slint
         && report.resumed
-        && (slint_interfaces.is_empty() || app_slint_skipped || main_skipped)
+        && (app_slint_skipped
+            || main_skipped
+            || (!opts.limits.allow_overwrite && slint_interfaces.is_empty()))
     {
         persisted_manifest_meta.slint_callbacks_fingerprint.as_deref()
     } else {

@@ -1,6 +1,6 @@
 # rustport Roadmap (`v0.2.x` -> `v0.4.x`)
 
-Current baseline: **`v0.3.4-rc.1`** (custom `[mappings.*]` rules in `rustport.toml` v2, Slint `1.9` `AppWindow` callback forwarding + `slint_callback_todo_count`, and stateless `convert_html` desktop GUI/`--mode`/`--interactive`/MCP JSON envelope ergonomics, with full `@egm` Goldfish Round 1–3 hardening and `363` passing tests; zero external dependencies, `std`-only CLI + MCP server).
+Current baseline: **`v0.3.4-rc.1`** (custom `[mappings.*]` rules in `rustport.toml` v2, Slint `1.9` `AppWindow` callback forwarding + `slint_callback_todo_count`, and stateless `convert_html` desktop GUI/`--mode`/`--interactive`/MCP JSON envelope ergonomics, with full `@egm` Goldfish Round 1–3 hardening and `366` passing tests; zero external dependencies, `std`-only CLI + MCP server).
 
 This roadmap defines the planned release sequence for `rustport` so human contributors and AI coding agents share the same scope, priorities, and invariants.
 

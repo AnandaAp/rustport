@@ -848,6 +848,20 @@ pub fn main() -> iced::Result {{
             let mut callback_stubs = String::new();
             if let Some(plan) = opts.slint_callbacks {
                 for binding in &plan.bindings {
+                    let valid_mod = !binding.mod_name.is_empty()
+                        && binding.mod_name.len() <= 128
+                        && binding
+                            .mod_name
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        && !crate::paths::is_windows_reserved(&binding.mod_name);
+                    if !valid_mod
+                        || !is_valid_slint_callback_ident(&binding.comp_callback)
+                        || !is_valid_slint_callback_ident(&binding.app_ident)
+                        || binding.app_ident.contains('-')
+                    {
+                        continue;
+                    }
                     callback_stubs.push_str(&format!(
                         "    app.on_{}(|| {{\n        // TODO(rustport): slint-callback\n    }});\n",
                         binding.app_ident
@@ -1050,10 +1064,14 @@ pub fn slint_app_file(
          \x20\x20\x20\x20width: 800px;\n\
          \x20\x20\x20\x20height: 600px;\n"
     ));
+    let resolved_mods: std::collections::HashSet<&str> =
+        resolved.iter().map(|(m, _, _)| *m).collect();
     if let Some(plan) = slint_callbacks {
         for binding in &plan.bindings {
-            if !is_valid_slint_callback_ident(&binding.comp_callback)
+            if !resolved_mods.contains(binding.mod_name.as_str())
+                || !is_valid_slint_callback_ident(&binding.comp_callback)
                 || !is_valid_slint_callback_ident(&binding.app_ident)
+                || binding.app_ident.contains('-')
             {
                 continue;
             }
@@ -1084,6 +1102,7 @@ pub fn slint_app_file(
                             b.mod_name == *m
                                 && is_valid_slint_callback_ident(&b.comp_callback)
                                 && is_valid_slint_callback_ident(&b.app_ident)
+                                && !b.app_ident.contains('-')
                         })
                         .collect()
                 })
@@ -1497,4 +1516,49 @@ mod tests {
         assert!(app_slint.contains("OnlyBad { }"), "{app_slint}");
     }
 
+    #[test]
+    fn main_rs_and_slint_app_file_skip_unresolved_empty_and_hyphenated_callback_idents() {
+        let plan = SlintAppCallbackPlan {
+            bindings: vec![
+                SlintAppCallbackBinding {
+                    mod_name: "hero".to_string(),
+                    comp_callback: "on_save".to_string(),
+                    app_ident: "hero_on_save".to_string(),
+                },
+                SlintAppCallbackBinding {
+                    mod_name: "hero".to_string(),
+                    comp_callback: "bad-cb".to_string(),
+                    app_ident: "hero-bad".to_string(),
+                },
+                SlintAppCallbackBinding {
+                    mod_name: "".to_string(),
+                    comp_callback: "orphan".to_string(),
+                    app_ident: "orphan_cb".to_string(),
+                },
+                SlintAppCallbackBinding {
+                    mod_name: "missing_mod".to_string(),
+                    comp_callback: "click".to_string(),
+                    app_ident: "missing_click".to_string(),
+                },
+            ],
+            overflow_count: 0,
+        };
+        let mods = vec!["hero".to_string()];
+        let app = slint_app_file("Demo", &mods, Some(&plan));
+        assert!(app.contains("callback hero_on_save();"), "{app}");
+        assert!(!app.contains("hero-bad"), "{app}");
+        assert!(!app.contains("orphan_cb"), "{app}");
+        assert!(!app.contains("missing_click"), "{app}");
+
+        let main = main_rs_with_options(&MainRsOptions {
+            framework_id: "slint",
+            app_title: "Demo",
+            converted_mods: &[],
+            styles: &[],
+            slint_callbacks: Some(&plan),
+        });
+        assert!(main.contains("app.on_hero_on_save(|| {"), "{main}");
+        assert!(!main.contains("hero-bad"), "{main}");
+        assert!(!main.contains("orphan_cb"), "{main}");
+    }
 }

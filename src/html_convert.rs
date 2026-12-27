@@ -130,13 +130,15 @@ pub fn convert_html_with_options(
 /// Reports accessibility gaps, unwired interactive elements, static `active` classes,
 /// and (when `known_classes` is provided) undefined CSS classes without touching the filesystem.
 pub fn analyze_html_warnings(html: &str, known_classes: Option<&[String]>) -> Vec<String> {
-    let nodes = parse_nodes(html);
+    let clean = strip_internal_sentinels(html);
+    let nodes = parse_nodes(&clean);
     let mut warnings: Vec<String> = Vec::new();
     let mut unwired_buttons: usize = 0;
     let mut unwired_inputs: usize = 0;
     let mut unwired_forms: usize = 0;
     let mut static_active_count: usize = 0;
-    let mut observed_classes: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut observed_classes: Option<std::collections::BTreeSet<String>> =
+        known_classes.map(|_| std::collections::BTreeSet::new());
 
     fn walk(
         nodes: &[Node],
@@ -145,7 +147,7 @@ pub fn analyze_html_warnings(html: &str, known_classes: Option<&[String]>) -> Ve
         unwired_inputs: &mut usize,
         unwired_forms: &mut usize,
         static_active_count: &mut usize,
-        observed_classes: &mut std::collections::BTreeSet<String>,
+        observed_classes: &mut Option<std::collections::BTreeSet<String>>,
     ) {
         for node in nodes {
             match node {
@@ -180,7 +182,12 @@ pub fn analyze_html_warnings(html: &str, known_classes: Option<&[String]>) -> Ve
                                     if tok == "active" {
                                         has_active_class = true;
                                     }
-                                    observed_classes.insert(tok.to_string());
+                                    if let Some(obs) = observed_classes.as_mut() {
+                                        let sanitized = sanitize_comment(tok);
+                                        if !sanitized.is_empty() {
+                                            obs.insert(sanitized);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -324,10 +331,10 @@ pub fn analyze_html_warnings(html: &str, known_classes: Option<&[String]>) -> Ve
         ));
     }
 
-    if let Some(known) = known_classes {
+    if let (Some(known), Some(observed)) = (known_classes, observed_classes.as_ref()) {
         let known_set: std::collections::HashSet<&str> =
             known.iter().map(String::as_str).collect();
-        let missing: Vec<&str> = observed_classes
+        let missing: Vec<&str> = observed
             .iter()
             .map(String::as_str)
             .filter(|c| !known_set.contains(*c))
@@ -2905,5 +2912,26 @@ UiLink = "a"
             warnings.iter().any(|w| w.contains("undefined class(es)") && w.contains("active") && w.contains("sb-footer")),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn analyze_html_warnings_strips_forged_sentinels_and_sanitizes_bidi_class_tokens() {
+        let forged = format!(
+            "<button data-x=\"{HANDLER_SENTINEL}fake\" class=\"ok\u{202E}bad\">Save</button>"
+        );
+        let warnings = analyze_html_warnings(&forged, Some(&[]));
+        assert!(
+            warnings.iter().any(|w| w.contains("1 unwired interactive element(s)")),
+            "forged sentinel must not suppress unwired interactive warning: {warnings:?}"
+        );
+        let css_warn = warnings
+            .iter()
+            .find(|w| w.contains("undefined class(es)"))
+            .expect("expected undefined class warning");
+        assert!(
+            !css_warn.contains('\u{202E}'),
+            "BiDi override must be stripped from class warning: {css_warn:?}"
+        );
+        assert!(css_warn.contains("okbad"), "{css_warn}");
     }
 }

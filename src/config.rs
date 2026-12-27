@@ -113,38 +113,34 @@ impl MappingRules {
             }
         };
         for (k, v) in &self.components {
-            mix(&mut h, b"C");
+            mix(&mut h, b"C\x1f");
             mix(&mut h, k.as_bytes());
-            mix(&mut h, b"");
+            mix(&mut h, b"\x1e");
             mix(&mut h, v.as_bytes());
-            mix(&mut h, b"
-");
+            mix(&mut h, b"\n");
         }
         for ((comp, attr), v) in &self.attributes_scoped {
-            mix(&mut h, b"AS");
+            mix(&mut h, b"AS\x1f");
             mix(&mut h, comp.as_bytes());
             mix(&mut h, b".");
             mix(&mut h, attr.as_bytes());
-            mix(&mut h, b"");
+            mix(&mut h, b"\x1e");
             mix(&mut h, v.as_bytes());
-            mix(&mut h, b"
-");
+            mix(&mut h, b"\n");
         }
         for (k, v) in &self.attributes_global {
-            mix(&mut h, b"AG");
+            mix(&mut h, b"AG\x1f");
             mix(&mut h, k.as_bytes());
-            mix(&mut h, b"");
+            mix(&mut h, b"\x1e");
             mix(&mut h, v.as_bytes());
-            mix(&mut h, b"
-");
+            mix(&mut h, b"\n");
         }
         for (k, v) in &self.gui_tags {
-            mix(&mut h, b"G");
+            mix(&mut h, b"G\x1f");
             mix(&mut h, k.as_bytes());
-            mix(&mut h, b"");
+            mix(&mut h, b"\x1e");
             mix(&mut h, v.as_bytes());
-            mix(&mut h, b"
-");
+            mix(&mut h, b"\n");
         }
         Some(format!("{h:016x}"))
     }

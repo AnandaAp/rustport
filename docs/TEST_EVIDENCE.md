@@ -376,7 +376,7 @@ Verification of the `v0.3.3` Interactive Native GUI Lowering, Slint `1.9` Emitte
 
 ## v0.3.4-rc.1 Verification Summary
 
-- **Test totals (`cargo test --locked`):** **363 passed, 0 failed** (**291** library unit tests + **1** binary unit test + **71** integration/E2E tests):
+- **Test totals (`cargo test --locked`):** **366 passed, 0 failed** (**294** library unit tests + **1** binary unit test + **71** integration/E2E tests):
   - `tests/cli_instrumentation.rs`: **33 passed** (adds `v034_convert_html_desktop_snippet_interactive_and_mcp_envelope_e2e`)
   - `tests/fixture_corpus.rs`: **8 passed**
   - `tests/porting_matrix.rs`: **9 passed** (adds `v034_custom_mappings_web_gui_and_slint_appwindow_callbacks` incl. `--resume` 0-callback Slint regression)

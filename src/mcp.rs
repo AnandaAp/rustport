@@ -441,6 +441,52 @@ fn enforce_mcp_output_cap(text: String) -> (String, Option<Value>) {
                 }
             }
             if serialized.len() > MAX_MCP_TOOL_OUTPUT_BYTES {
+                if let Some((_, Value::String(code_val))) =
+                    fields.iter_mut().find(|(k, _)| k == "code")
+                {
+                    const CODE_TRAILER: &str =
+                        "\n// ... truncated by rustport MCP 32 KiB output cap";
+                    let original = std::mem::take(code_val);
+                    set_or_insert_field(fields, "output_truncated", Value::Bool(true));
+                    let mut hi = original.len();
+                    let mut lo = 0usize;
+                    let mut best_end = 0usize;
+                    while lo <= hi {
+                        let mid_raw = lo + (hi - lo) / 2;
+                        let mut mid = mid_raw;
+                        while mid > 0 && !original.is_char_boundary(mid) {
+                            mid -= 1;
+                        }
+                        let mut candidate = String::with_capacity(mid + CODE_TRAILER.len());
+                        candidate.push_str(&original[..mid]);
+                        candidate.push_str(CODE_TRAILER);
+                        if let Some((_, Value::String(slot))) =
+                            fields.iter_mut().find(|(k, _)| k == "code")
+                        {
+                            *slot = candidate;
+                        }
+                        let cand_len = serialize_object_fields(fields).len();
+                        if cand_len <= MAX_MCP_TOOL_OUTPUT_BYTES {
+                            best_end = mid;
+                            lo = mid_raw.saturating_add(1);
+                        } else if mid_raw == 0 {
+                            break;
+                        } else {
+                            hi = mid_raw - 1;
+                        }
+                    }
+                    let mut final_code = String::with_capacity(best_end + CODE_TRAILER.len());
+                    final_code.push_str(&original[..best_end]);
+                    final_code.push_str(CODE_TRAILER);
+                    if let Some((_, Value::String(slot))) =
+                        fields.iter_mut().find(|(k, _)| k == "code")
+                    {
+                        *slot = final_code;
+                    }
+                    serialized = serialize_object_fields(fields);
+                }
+            }
+            if serialized.len() > MAX_MCP_TOOL_OUTPUT_BYTES {
                 let summary = Value::Object(vec![
                     ("schema_version".into(), Value::Number(1.0)),
                     ("output_truncated".into(), Value::Bool(true)),
@@ -1842,5 +1888,31 @@ mod tests {
         let jsx_req = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"convert_jsx","arguments":{"input":"<div>hi</div>","mode":"snippet"}}}"#;
         let jsx_resp = handle_message(jsx_req).expect("response");
         assert!(jsx_resp.contains("unknown argument 'mode'"), "{jsx_resp}");
+    }
+
+    #[test]
+    fn enforce_mcp_output_cap_truncates_oversized_convert_html_code_preserving_envelope() {
+        let big_code = "let label = \"héllo\";\n".repeat(2500);
+        let structured = Value::Object(vec![
+            ("schema_version".into(), Value::Number(1.0)),
+            ("framework".into(), Value::String("leptos".into())),
+            ("mode".into(), Value::String("snippet".into())),
+            ("code".into(), Value::String(big_code)),
+            (
+                "warnings".into(),
+                Value::Array(vec![Value::String("sample warning".into())]),
+            ),
+        ]);
+        let raw = structured.to_json();
+        assert!(raw.len() > MAX_MCP_TOOL_OUTPUT_BYTES);
+        let (capped, capped_val) = enforce_mcp_output_cap(raw);
+        assert!(capped.len() <= MAX_MCP_TOOL_OUTPUT_BYTES, "len={}", capped.len());
+        let val = capped_val.expect("structured");
+        assert_eq!(val.get("framework").and_then(Value::as_str), Some("leptos"));
+        assert_eq!(val.get("mode").and_then(Value::as_str), Some("snippet"));
+        assert_eq!(val.get("output_truncated").and_then(Value::as_bool), Some(true));
+        let code = val.get("code").and_then(Value::as_str).expect("code preserved");
+        assert!(code.contains("truncated by rustport MCP 32 KiB output cap"), "{code}");
+        assert!(code.starts_with("let label ="), "{code}");
     }
 }

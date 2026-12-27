@@ -2220,6 +2220,26 @@ fn v034_convert_html_desktop_snippet_interactive_and_mcp_envelope_e2e() {
         assert!(s.contains(expected), "target {target} stdout:\n{s}");
     }
 
+    // 2b. Desktop GUI targets warn on stderr when --mode snippet or --interactive is passed
+    let mut gui_warn = Command::new(bin())
+        .args(["convert-html", "--target", "slint", "--mode", "snippet", "--interactive"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    gui_warn
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"<button>Save</button>")
+        .unwrap();
+    let gw_out = gui_warn.wait_with_output().unwrap();
+    assert_eq!(gw_out.status.code(), Some(0));
+    let gw_err = String::from_utf8_lossy(&gw_out.stderr);
+    assert!(gw_err.contains("--mode snippet"), "stderr: {gw_err}");
+    assert!(gw_err.contains("--interactive"), "stderr: {gw_err}");
+
     // 3. Invalid --mode exits 2
     let mut bad = Command::new(bin())
         .args(["convert-html", "--target", "leptos", "--mode", "bogus"])

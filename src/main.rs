@@ -346,6 +346,18 @@ fn cmd_convert(args: &[String], kind: ConvertCmd) -> ExitCode {
     match kind {
         ConvertCmd::Html => {
             if let Some(gui_target) = native_gui_target {
+                if mode == html_convert::ConvertHtmlMode::Snippet {
+                    eprintln!(
+                        "warning: --mode snippet is only supported for web targets; emitting full {} module",
+                        target_lower.as_deref().unwrap_or("native")
+                    );
+                }
+                if interactive {
+                    eprintln!(
+                        "warning: --interactive is only supported for web targets; native {} emitter handles callbacks natively",
+                        target_lower.as_deref().unwrap_or("native")
+                    );
+                }
                 let doc = rustport::gui_ir::lower_html(
                     &html_src,
                     "input.html",

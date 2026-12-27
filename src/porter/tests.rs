@@ -1536,5 +1536,27 @@ fn slint_appwindow_callback_forwarding_status_verify_and_resume_drift() {
         resume_report.warnings
     );
 
+    // 4. --resume --force with a newly added 0-callback component overwrites entrypoints
+    //    and must clear the stale slint_callbacks_fingerprint in PORTING_MANIFEST.json.
+    fs::write(
+        src.join("src/Banner.tsx"),
+        "export function Banner() { return <div><p>Static</p></div>; }\n",
+    )
+    .unwrap();
+    let force_opts = PortOptions {
+        limits: SafetyLimits {
+            allow_overwrite: true,
+            ..resume_opts.limits
+        },
+        ..resume_opts
+    };
+    let force_report = run_port(&force_opts, fw).unwrap();
+    assert!(!force_report.dry_run);
+    let manifest_after_force = fs::read_to_string(out.join("PORTING_MANIFEST.json")).unwrap();
+    assert!(
+        !manifest_after_force.contains("\"slint_callbacks_fingerprint\""),
+        "forced overwrite with 0-callback batch must not preserve stale slint_callbacks_fingerprint:\n{manifest_after_force}"
+    );
+
     let _ = fs::remove_dir_all(&base);
 }
