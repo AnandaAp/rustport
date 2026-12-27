@@ -1427,3 +1427,114 @@ CardShell = "section"
     );
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn slint_appwindow_callback_forwarding_status_verify_and_resume_drift() {
+    let base = std::env::temp_dir().join(format!(
+        "rustport_slint_callbacks_{}",
+        std::process::id()
+    ));
+    let src = base.join("src_app");
+    let out = base.join("out_slint");
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::write(
+        src.join("package.json"),
+        r#"{"name":"slint-cb-demo","dependencies":{"react":"18.3.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("src/Toolbar.tsx"),
+        r#"export function Toolbar() {
+  const [open, setOpen] = useState(false);
+  const [count, setCount] = useState(0);
+  return (
+    <div>
+      <button onClick={() => setOpen(!open)}>Toggle</button>
+      <button onClick={() => setCount(7)}>Set</button>
+      <button onClick={handleSave}>Save</button>
+      <button onClick={handleExport}>Export</button>
+    </div>
+  );
+}
+"#,
+    )
+    .unwrap();
+
+    let fw = frameworks::find("slint").unwrap();
+    let opts = PortOptions {
+        source: src.clone(),
+        output: out.clone(),
+        limits: SafetyLimits::default(),
+        files_only: false,
+        copy_assets: false,
+        resume: false,
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let report = run_port(&opts, fw).unwrap();
+    assert!(!report.written_files.is_empty());
+
+    let app_slint = fs::read_to_string(out.join("ui/app.slint")).unwrap();
+    let main_rs = fs::read_to_string(out.join("src/main.rs")).unwrap();
+    let manifest = fs::read_to_string(out.join("PORTING_MANIFEST.json")).unwrap();
+
+    assert!(app_slint.contains("callback toolbar_"), "{app_slint}");
+    assert!(app_slint.contains("=> { root.toolbar_"), "{app_slint}");
+    assert_eq!(
+        main_rs.matches("// TODO(rustport): slint-callback").count(),
+        2,
+        "expected 2 non-deterministic callback stubs in main.rs: {main_rs}"
+    );
+    assert!(
+        manifest.contains("\"slint_callbacks_fingerprint\""),
+        "manifest must persist slint_callbacks_fingerprint: {manifest}"
+    );
+
+    // Status and verify must report aligned hook_todo_count and slint_callback_todo_count == 2
+    let status = read_port_status(&out, DEFAULT_STATUS_BATCH_LIMIT).unwrap();
+    let verify = crate::verify::verify_port_output(&out, crate::verify::DEFAULT_VERIFY_LIMIT).unwrap();
+    assert!(verify.passed, "fresh Slint port must pass verify: {verify:?}");
+    assert_eq!(status.hook_todo_count, verify.hook_todo_count);
+    assert_eq!(status.slint_callback_todo_count, 2);
+    assert_eq!(verify.slint_callback_todo_count, 2);
+    assert!(status.to_json().contains("\"slint_callback_todo_count\": 2"));
+    assert!(verify.to_json().contains("\"slint_callback_todo_count\": 2"));
+
+    // Add a second component with a new callback and run --resume without --force.
+    // Existing ui/app.slint and src/main.rs must remain untouched, and a non-fatal drift warning must fire.
+    fs::write(
+        src.join("src/Sidebar.tsx"),
+        r#"export function Sidebar() {
+  return <button onClick={handleArchive}>Archive</button>;
+}
+"#,
+    )
+    .unwrap();
+    let resume_opts = PortOptions {
+        resume: true,
+        ..opts
+    };
+    let resume_report = run_port(&resume_opts, fw).unwrap();
+    assert!(resume_report.resumed);
+    assert_eq!(
+        fs::read_to_string(out.join("ui/app.slint")).unwrap(),
+        app_slint,
+        "existing ui/app.slint must remain untouched on --resume without --force"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("src/main.rs")).unwrap(),
+        main_rs,
+        "existing src/main.rs must remain untouched on --resume without --force"
+    );
+    assert!(
+        resume_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("slint_callbacks_fingerprint") && w.contains("--force")),
+        "expected slint_callbacks_fingerprint drift warning on --resume: {:?}",
+        resume_report.warnings
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}

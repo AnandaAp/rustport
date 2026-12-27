@@ -517,16 +517,132 @@ pub fn index_html(
     ))
 }
 
-pub fn main_rs(framework_id: &str, app_title: &str, converted_mods: &[String]) -> String {
-    main_rs_with_styles(framework_id, app_title, converted_mods, &[])
+/// Hard cap on forwarded callbacks declared on Slint's `AppWindow`.
+pub const MAX_APPWINDOW_CALLBACKS: usize = 256;
+
+/// One 1-to-1 callback forwarding binding between a converted Slint component and `AppWindow`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlintAppCallbackBinding {
+    pub mod_name: String,
+    pub comp_callback: String,
+    pub app_ident: String,
 }
 
-pub fn main_rs_with_styles(
-    framework_id: &str,
-    app_title: &str,
-    converted_mods: &[String],
-    styles: &[WiredStylesheet],
-) -> String {
+/// Deterministic `AppWindow` callback forwarding plan shared by `ui/app.slint` and `src/main.rs`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SlintAppCallbackPlan {
+    pub bindings: Vec<SlintAppCallbackBinding>,
+    pub overflow_count: usize,
+}
+
+impl SlintAppCallbackPlan {
+    pub fn is_empty(&self) -> bool {
+        self.bindings.is_empty() && self.overflow_count == 0
+    }
+
+    /// Pure-`std` FNV-1a 64-bit hex digest of planned bindings and overflow count (`None` when empty).
+    pub fn fingerprint(&self) -> Option<String> {
+        if self.is_empty() {
+            return None;
+        }
+        let mut h: u64 = 0xcbf29ce484222325;
+        let mix = |hash: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *hash ^= u64::from(b);
+                *hash = hash.wrapping_mul(0x100000001b3);
+            }
+        };
+        for b in &self.bindings {
+            mix(&mut h, b"B\x1f");
+            mix(&mut h, b.mod_name.as_bytes());
+            mix(&mut h, b"\x1e");
+            mix(&mut h, b.comp_callback.as_bytes());
+            mix(&mut h, b"\x1e");
+            mix(&mut h, b.app_ident.as_bytes());
+            mix(&mut h, b"\n");
+        }
+        if self.overflow_count > 0 {
+            mix(&mut h, b"O\x1f");
+            mix(&mut h, self.overflow_count.to_string().as_bytes());
+            mix(&mut h, b"\n");
+        }
+        Some(format!("{h:016x}"))
+    }
+}
+
+/// Plan deterministic, collision-free `AppWindow` callback identifiers from converted Slint interfaces.
+pub fn plan_slint_app_callbacks(
+    interfaces: &[crate::gui_emit::SlintComponentInterface],
+) -> SlintAppCallbackPlan {
+    let mut sorted: Vec<&crate::gui_emit::SlintComponentInterface> = interfaces.iter().collect();
+    sorted.sort_by(|a, b| a.mod_name.cmp(&b.mod_name));
+
+    let mut used_canonical: std::collections::HashSet<String> = [
+        "title",
+        "icon",
+        "default_font_size",
+        "no_frame",
+        "always_on_top",
+        "close_requested",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+
+    let mut bindings = Vec::new();
+    let mut overflow_count = 0usize;
+
+    for iface in sorted {
+        for cb_ident in &iface.callbacks {
+            if bindings.len() >= MAX_APPWINDOW_CALLBACKS {
+                overflow_count += 1;
+                continue;
+            }
+            let raw = format!("{}_{}", iface.mod_name, cb_ident);
+            let mut app_ident = crate::gui_emit::sanitize_slint_ident(&raw, &mut used_canonical);
+            if crate::safety::is_rust_reserved_ident(&app_ident) {
+                let fallback = format!("{app_ident}_cb");
+                app_ident = crate::gui_emit::sanitize_slint_ident(&fallback, &mut used_canonical);
+            }
+            bindings.push(SlintAppCallbackBinding {
+                mod_name: iface.mod_name.clone(),
+                comp_callback: cb_ident.clone(),
+                app_ident,
+            });
+        }
+    }
+
+    SlintAppCallbackPlan {
+        bindings,
+        overflow_count,
+    }
+}
+
+/// Options for rendering `src/main.rs` via [`main_rs_with_options`].
+#[derive(Debug, Clone, Copy)]
+pub struct MainRsOptions<'a> {
+    pub framework_id: &'a str,
+    pub app_title: &'a str,
+    pub converted_mods: &'a [String],
+    pub styles: &'a [WiredStylesheet],
+    pub slint_callbacks: Option<&'a SlintAppCallbackPlan>,
+}
+
+pub fn main_rs(framework_id: &str, app_title: &str, converted_mods: &[String]) -> String {
+    main_rs_with_options(&MainRsOptions {
+        framework_id,
+        app_title,
+        converted_mods,
+        styles: &[],
+        slint_callbacks: None,
+    })
+}
+
+pub fn main_rs_with_options(opts: &MainRsOptions<'_>) -> String {
+    let framework_id = opts.framework_id;
+    let app_title = opts.app_title;
+    let converted_mods = opts.converted_mods;
+    let styles = opts.styles;
     let mod_decls = converted_mods
         .iter()
         .filter(|m| is_safe_mod_ident(m))
@@ -713,12 +829,27 @@ pub fn main() -> iced::Result {{
             } else {
                 ""
             };
+            let mut callback_stubs = String::new();
+            if let Some(plan) = opts.slint_callbacks {
+                for binding in &plan.bindings {
+                    callback_stubs.push_str(&format!(
+                        "    app.on_{}(|| {{\n        // TODO(rustport): slint-callback\n    }});\n",
+                        binding.app_ident
+                    ));
+                }
+                if plan.overflow_count > 0 {
+                    callback_stubs.push_str(&format!(
+                        "    // TODO(rustport): {} additional callbacks omitted (cap {MAX_APPWINDOW_CALLBACKS})\n",
+                        plan.overflow_count
+                    ));
+                }
+            }
             format!(
                 r#"{ui_hints_mod}slint::include_modules!();
 
 fn main() -> Result<(), slint::PlatformError> {{
     let app = AppWindow::new()?;
-    app.run()
+{callback_stubs}    app.run()
 }}
 "#
             )
@@ -844,7 +975,11 @@ pub fn slint_build_rs() -> &'static str {
 
 /// Standard `ui/app.slint` entrypoint importing converted components with sorted POSIX `/` paths.
 /// Rejects unsafe module names and aliases colliding PascalCase component identifiers.
-pub fn slint_app_file(app_title: &str, converted_mods: &[String]) -> String {
+pub fn slint_app_file(
+    app_title: &str,
+    converted_mods: &[String],
+    slint_callbacks: Option<&SlintAppCallbackPlan>,
+) -> String {
     let safe_title = crate::gui_emit::escape_slint_string(app_title);
     let mut sorted_mods: Vec<&str> = converted_mods
         .iter()
@@ -897,8 +1032,21 @@ pub fn slint_app_file(app_title: &str, converted_mods: &[String]) -> String {
         "export component AppWindow inherits Window {{\n\
          \x20\x20\x20\x20title: \"{safe_title}\";\n\
          \x20\x20\x20\x20width: 800px;\n\
-         \x20\x20\x20\x20height: 600px;\n\
-         \x20\x20\x20\x20VerticalLayout {{\n\
+         \x20\x20\x20\x20height: 600px;\n"
+    ));
+    if let Some(plan) = slint_callbacks {
+        for binding in &plan.bindings {
+            out.push_str(&format!("    callback {}();\n", binding.app_ident));
+        }
+        if plan.overflow_count > 0 {
+            out.push_str(&format!(
+                "    // TODO(rustport): {} additional callbacks omitted (cap {MAX_APPWINDOW_CALLBACKS})\n",
+                plan.overflow_count
+            ));
+        }
+    }
+    out.push_str(&format!(
+        "    VerticalLayout {{\n\
          \x20\x20\x20\x20\x20\x20\x20\x20padding: 24px;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20spacing: 12px;\n\
          \x20\x20\x20\x20\x20\x20\x20\x20Text {{ text: \"{safe_title}\"; font-size: 24px; }}\n"
@@ -906,8 +1054,22 @@ pub fn slint_app_file(app_title: &str, converted_mods: &[String]) -> String {
     if resolved.is_empty() {
         out.push_str("        Text { text: \"Ported scaffold generated by rustport (Slint).\"; }\n");
     } else {
-        for (_, _, local_name) in &resolved {
-            out.push_str(&format!("        {local_name} {{ }}\n"));
+        for (m, _, local_name) in &resolved {
+            let comp_bindings: Vec<&SlintAppCallbackBinding> = slint_callbacks
+                .map(|plan| plan.bindings.iter().filter(|b| b.mod_name == *m).collect())
+                .unwrap_or_default();
+            if comp_bindings.is_empty() {
+                out.push_str(&format!("        {local_name} {{ }}\n"));
+            } else {
+                out.push_str(&format!("        {local_name} {{\n"));
+                for b in comp_bindings {
+                    out.push_str(&format!(
+                        "            {} => {{ root.{}(); }}\n",
+                        b.comp_callback, b.app_ident
+                    ));
+                }
+                out.push_str("        }\n");
+            }
         }
     }
     out.push_str("    }\n}\n");
@@ -951,6 +1113,7 @@ mod tests {
         let app_slint = slint_app_file(
             "Demo \\{x}",
             &["z_card".to_string(), "a_header".to_string(), "app_window".to_string()],
+            None,
         );
         let a_pos = app_slint.find("import { AHeader } from \"./converted/a_header.slint\";").expect("a");
         let z_pos = app_slint.find("import { ZCard } from \"./converted/z_card.slint\";").expect("z");
@@ -988,7 +1151,7 @@ mod tests {
             },
         ];
 
-        let dioxus = main_rs_with_styles("dioxus", "Shop", &[], &styles);
+        let dioxus = main_rs_with_options(&MainRsOptions { framework_id: "dioxus", app_title: "Shop", converted_mods: &[], styles: &styles, slint_callbacks: None });
         assert!(dioxus.contains("const STYLE_0: Asset = asset!(\"/assets/src/globals.css\");"), "{dioxus}");
         assert!(dioxus.contains("document::Stylesheet { href: STYLE_0 }"), "{dioxus}");
         assert!(dioxus.contains("document::Stylesheet { href: STYLE_1 }"), "{dioxus}");
@@ -1001,7 +1164,7 @@ mod tests {
             assert!(html.contains("<link data-trunk rel=\"css\" href=\"assets/src/globals.css\" />"), "{html}");
             assert!(html.contains("<link data-trunk rel=\"css\" href=\"assets/src/theme.css\" />"), "{html}");
             assert!(html.contains("Tailwind entry detected"), "{html}");
-            let main = main_rs_with_styles(fw, "Shop", &[], &styles);
+            let main = main_rs_with_options(&MainRsOptions { framework_id: fw, app_title: "Shop", converted_mods: &[], styles: &styles, slint_callbacks: None });
             assert!(main.contains("Stylesheets wired in index.html"), "{main}");
             assert!(main.contains("(Tailwind)"), "{main}");
         }
@@ -1052,7 +1215,7 @@ mod tests {
         assert!(!html.contains('\u{202E}'), "{html}");
         assert!(html.contains("assets/safe.css"), "{html}");
 
-        let dioxus = main_rs_with_styles("dioxus", "App", &[], &styles);
+        let dioxus = main_rs_with_options(&MainRsOptions { framework_id: "dioxus", app_title: "App", converted_mods: &[], styles: &styles, slint_callbacks: None });
         assert!(!dioxus.contains("etc/passwd"), "{dioxus}");
         assert!(!dioxus.contains("evil.example"), "{dioxus}");
         assert!(dioxus.contains("assets/safe.css"), "{dioxus}");
@@ -1078,15 +1241,17 @@ mod tests {
         assert!(!is_safe_style_path("assets/%2e%2e/secret.css"));
         assert!(!is_safe_style_path("assets/%2Fsecret.css"));
         assert!(!is_safe_style_path("assets/%5c../secret.css"));
-        let bidi_dioxus = main_rs_with_styles(
-            "dioxus",
-            "App",
-            &[],
-            &[WiredStylesheet {
-                path: "assets/a\u{202E}b.css".to_string(),
-                is_tailwind: false,
-            }],
-        );
+        let bidi_styles = [WiredStylesheet {
+            path: "assets/a\u{202E}b.css".to_string(),
+            is_tailwind: false,
+        }];
+        let bidi_dioxus = main_rs_with_options(&MainRsOptions {
+            framework_id: "dioxus",
+            app_title: "App",
+            converted_mods: &[],
+            styles: &bidi_styles,
+            slint_callbacks: None,
+        });
         assert!(!bidi_dioxus.contains('\u{202E}'), "{bidi_dioxus}");
         assert!(bidi_dioxus.contains("asset!(\"/assets/ab.css\")"), "{bidi_dioxus}");
     }
@@ -1134,6 +1299,7 @@ mod tests {
                 "a_b".to_string(),
                 "ab".to_string(),
             ],
+            None,
         );
         assert!(!slint.contains("evil"), "unsafe module leaked: {slint}");
         assert!(!slint.contains("con.slint"), "Windows reserved mod leaked: {slint}");
@@ -1142,6 +1308,94 @@ mod tests {
             || slint.contains("import { AB as AB2 } from \"./converted/ab.slint\";")
             || slint.contains("as Ab2")
             || slint.contains("as AB2"), "{slint}");
+    }
+
+    #[test]
+    fn plan_slint_app_callbacks_deduplicates_collisions_keywords_and_caps_at_256() {
+        use crate::gui_emit::SlintComponentInterface;
+
+        let interfaces = vec![
+            SlintComponentInterface {
+                mod_name: "a_b".to_string(),
+                comp_ident: "AB".to_string(),
+                callbacks: vec!["c".to_string(), "foo-bar".to_string()],
+            },
+            SlintComponentInterface {
+                mod_name: "a".to_string(),
+                comp_ident: "A".to_string(),
+                callbacks: vec!["b_c".to_string(), "b_foo_bar".to_string()],
+            },
+            SlintComponentInterface {
+                mod_name: "".to_string(),
+                comp_ident: "Component".to_string(),
+                callbacks: vec!["title".to_string(), "match".to_string(), "close_requested".to_string()],
+            },
+        ];
+
+        let plan = plan_slint_app_callbacks(&interfaces);
+        assert_eq!(plan.overflow_count, 0);
+        assert_eq!(plan.bindings.len(), 7);
+
+        let app_idents: std::collections::HashSet<&str> =
+            plan.bindings.iter().map(|b| b.app_ident.as_str()).collect();
+        assert_eq!(app_idents.len(), 7, "all AppWindow callback idents must be distinct: {:?}", plan.bindings);
+        assert!(!app_idents.contains("title"), "Window built-in must not collide: {:?}", plan.bindings);
+        assert!(!app_idents.contains("close_requested"), "Window built-in must not collide: {:?}", plan.bindings);
+        assert!(!app_idents.contains("match"), "Rust keyword must not collide: {:?}", plan.bindings);
+
+        // Verify deterministic sorting by mod_name ("", "a", "a_b") -> a.b_c gets a_b_c, a_b.c gets a_b_c_2
+        let a_binding = plan.bindings.iter().find(|b| b.mod_name == "a" && b.comp_callback == "b_c").unwrap();
+        let ab_binding = plan.bindings.iter().find(|b| b.mod_name == "a_b" && b.comp_callback == "c").unwrap();
+        assert_eq!(a_binding.app_ident, "a_b_c");
+        assert_eq!(ab_binding.app_ident, "a_b_c_2");
+
+        // Verify 1-to-1 matching between ui/app.slint and src/main.rs
+        let mods = vec!["a".to_string(), "a_b".to_string()];
+        let app_slint = slint_app_file("Demo", &mods, Some(&plan));
+        let main = main_rs_with_options(&MainRsOptions {
+            framework_id: "slint",
+            app_title: "Demo",
+            converted_mods: &mods,
+            styles: &[],
+            slint_callbacks: Some(&plan),
+        });
+        assert!(app_slint.contains("callback a_b_c();"), "{app_slint}");
+        assert!(app_slint.contains("callback a_b_c_2();"), "{app_slint}");
+        assert!(app_slint.contains("b_c => { root.a_b_c(); }"), "{app_slint}");
+        assert!(app_slint.contains("c => { root.a_b_c_2(); }"), "{app_slint}");
+        assert!(main.contains("app.on_a_b_c(|| {"), "{main}");
+        assert!(main.contains("app.on_a_b_c_2(|| {"), "{main}");
+        assert!(main.contains("// TODO(rustport): slint-callback"), "{main}");
+
+        // Verify > 256 cap truncation
+        let many_cbs: Vec<String> = (0..260).map(|i| format!("act_{i}")).collect();
+        let big_plan = plan_slint_app_callbacks(&[SlintComponentInterface {
+            mod_name: "panel".to_string(),
+            comp_ident: "Panel".to_string(),
+            callbacks: many_cbs,
+        }]);
+        assert_eq!(big_plan.bindings.len(), MAX_APPWINDOW_CALLBACKS);
+        assert_eq!(big_plan.overflow_count, 4);
+        assert!(big_plan.fingerprint().is_some());
+
+        let big_slint = slint_app_file("Big", &["panel".to_string()], Some(&big_plan));
+        let big_main = main_rs_with_options(&MainRsOptions {
+            framework_id: "slint",
+            app_title: "Big",
+            converted_mods: &["panel".to_string()],
+            styles: &[],
+            slint_callbacks: Some(&big_plan),
+        });
+        assert_eq!(
+            big_slint.matches("additional callbacks omitted (cap 256)").count(),
+            1,
+            "{big_slint}"
+        );
+        assert_eq!(
+            big_main.matches("additional callbacks omitted (cap 256)").count(),
+            1,
+            "{big_main}"
+        );
     }
 
 }

@@ -31,12 +31,31 @@ impl NativeGuiTarget {
     }
 }
 
+/// Interface metadata extracted from a lowered Slint component during emission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlintComponentInterface {
+    /// Unique sanitized module stem (e.g. `"header_bar"`).
+    pub mod_name: String,
+    /// PascalCase Slint component identifier inside `ui/converted/<mod_name>.slint`.
+    pub comp_ident: String,
+    /// Sanitized non-deterministic callback identifiers declared on the component
+    /// (excludes inline `SetLiteral`/`ToggleBool` deterministic handlers).
+    pub callbacks: Vec<String>,
+}
+
+/// Combined `.slint` source and component interface returned by [`emit_slint_with_interface`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlintEmitOutput {
+    pub slint_source: String,
+    pub interface: SlintComponentInterface,
+}
+
 /// Emit a complete module for `doc` targeting `egui` (`eframe 0.31`), `iced` (`0.13`), or `slint` (`1.9`).
 pub fn emit_gui_module(doc: &GuiDocument, target: NativeGuiTarget) -> String {
     match target {
         NativeGuiTarget::Egui => emit_egui(doc),
         NativeGuiTarget::Iced => emit_iced(doc),
-        NativeGuiTarget::Slint => emit_slint(doc),
+        NativeGuiTarget::Slint => emit_slint_with_interface(doc).slint_source,
     }
 }
 
@@ -1325,7 +1344,8 @@ fn slint_initial_value(value_type: crate::gui_ir::StateValueType, rust_lit: &str
     }
 }
 
-fn emit_slint(doc: &GuiDocument) -> String {
+/// Emit a Slint 1.9 component module together with its sanitized callback interface.
+pub fn emit_slint_with_interface(doc: &GuiDocument) -> SlintEmitOutput {
     let mut out = String::with_capacity(2048);
     emit_header_comments(&mut out, doc, "slint 1.9");
     let _ = writeln!(
@@ -1337,6 +1357,7 @@ fn emit_slint(doc: &GuiDocument) -> String {
     let mut used_idents: HashSet<String> = HashSet::new();
     let mut state_idents: HashMap<String, String> = HashMap::new();
     let mut action_idents: HashMap<String, String> = HashMap::new();
+    let mut callbacks: Vec<String> = Vec::new();
 
     let _ = writeln!(out, "export component {comp_name} inherits Rectangle {{");
 
@@ -1357,6 +1378,7 @@ fn emit_slint(doc: &GuiDocument) -> String {
         if action.deterministic_effect.is_none() {
             let ident = sanitize_slint_ident(&action.ident, &mut used_idents);
             action_idents.insert(action.ident.clone(), ident.clone());
+            callbacks.push(ident.clone());
             let _ = writeln!(out, "    callback {ident}();");
         }
     }
@@ -1377,7 +1399,14 @@ fn emit_slint(doc: &GuiDocument) -> String {
     emit_slint_node(&mut out, &doc.root, &state_idents, &action_idents, &action_effects, 2, 0);
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "}}");
-    out
+    SlintEmitOutput {
+        slint_source: out,
+        interface: SlintComponentInterface {
+            mod_name: doc.component_name.clone(),
+            comp_ident: comp_name,
+            callbacks,
+        },
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1885,9 +1914,36 @@ export function Dis() {
     }
 
 
-#[test]
+    #[test]
     fn slint_initial_value_unescapes_single_quotes_without_extra_backslash() {
         let rendered = slint_initial_value(crate::gui_ir::StateValueType::String, r#""it\'s fine""#);
         assert_eq!(rendered, r#""it's fine""#);
+    }
+
+    #[test]
+    fn emit_slint_with_interface_reports_only_non_deterministic_callbacks() {
+        let jsx = r#"
+export function Toolbar() {
+    const [open, setOpen] = useState(false);
+    const [count, setCount] = useState(0);
+    return (
+        <div>
+            <button onClick={() => setOpen(!open)}>Toggle</button>
+            <button onClick={() => setCount(42)}>Set</button>
+            <button onClick={handleSave}>Save</button>
+            <button onClick={handleExport}>Export</button>
+        </div>
+    );
+}
+"#;
+        let doc = gui_ir::lower_jsx(jsx, "src/Toolbar.tsx", "toolbar", &CustomTokenMap::default());
+        let out = emit_slint_with_interface(&doc);
+        assert_eq!(out.interface.mod_name, "toolbar");
+        assert_eq!(out.interface.comp_ident, "Toolbar");
+        assert_eq!(out.interface.callbacks.len(), 2, "only non-deterministic callbacks should be exposed: {:?}", out.interface.callbacks);
+        for cb in &out.interface.callbacks {
+            assert!(out.slint_source.contains(&format!("callback {cb}();")), "{}", out.slint_source);
+        }
+        assert_eq!(out.slint_source, emit_gui_module(&doc, NativeGuiTarget::Slint));
     }
 }

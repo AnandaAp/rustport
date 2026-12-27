@@ -398,6 +398,7 @@ pub struct PortStatus {
     pub styles_count: usize,
     pub assets_count: usize,
     pub hook_todo_count: usize,
+    pub slint_callback_todo_count: usize,
     pub warnings: Vec<String>,
     pub next_batch: Vec<String>,
 }
@@ -460,6 +461,9 @@ pub fn read_port_status(output_dir: &Path, batch_limit: usize) -> Result<PortSta
     let mut status = parse_port_status(&text, &crate::paths::normalize_display(&canon.to_string_lossy()), batch_limit)?;
     let (hook_todos, capped) = count_status_hook_todos(&canon, &status);
     status.hook_todo_count = hook_todos;
+    if status.framework == "slint" {
+        status.slint_callback_todo_count = crate::verify::count_slint_callback_todos(&canon);
+    }
     if capped {
         status.warnings.push(
             "hook_todo_count scan reached 16 MiB cumulative byte cap; count may be partial"
@@ -653,6 +657,7 @@ fn parse_port_status(
         styles_count,
         assets_count,
         hook_todo_count: 0,
+        slint_callback_todo_count: 0,
         warnings,
         next_batch,
     })
@@ -660,7 +665,7 @@ fn parse_port_status(
 
 
 fn count_status_hook_todos(out_root: &Path, status: &PortStatus) -> (usize, bool) {
-    const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+    let max_file_bytes = crate::verify::MAX_SOURCE_FILE_BYTES;
     const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
     let mut total_bytes = 0u64;
     let mut count = 0usize;
@@ -689,10 +694,10 @@ fn count_status_hook_todos(out_root: &Path, status: &PortStatus) -> (usize, bool
         let Ok(opened_meta) = file.metadata() else {
             continue;
         };
-        if !opened_meta.is_file() || opened_meta.len() > MAX_FILE_BYTES {
+        if !opened_meta.is_file() || opened_meta.len() > max_file_bytes {
             continue;
         }
-        let read_limit = remaining.min(MAX_FILE_BYTES);
+        let read_limit = remaining.min(max_file_bytes);
         let mut bytes = Vec::new();
         if std::io::Read::read_to_end(
             &mut std::io::Read::take(&mut file, read_limit + 1),
@@ -774,6 +779,7 @@ impl PortStatus {
                 "  \"unclassified\": {},\n",
                 "  \"skipped_with_reason\": [{}],\n",
                 "  \"hook_todo_count\": {},\n",
+                "{}",
                 "  \"warnings\": {},\n",
                 "  \"next_batch\": {}\n",
                 "}}\n"
@@ -796,6 +802,11 @@ impl PortStatus {
             json::string_array(&self.unclassified_files),
             skipped_json,
             self.hook_todo_count,
+            if self.slint_callback_todo_count > 0 {
+                format!("  \"slint_callback_todo_count\": {},\n", self.slint_callback_todo_count)
+            } else {
+                String::new()
+            },
             json::string_array(&self.warnings),
             json::string_array(&self.next_batch),
         )
@@ -820,9 +831,14 @@ impl PortStatus {
             self.skipped_with_reason.len(),
             self.unclassified_files.len(),
         ));
+        let slint_cb_note = if self.slint_callback_todo_count > 0 {
+            format!(" | slint_callback_todos: {}", self.slint_callback_todo_count)
+        } else {
+            String::new()
+        };
         out.push_str(&format!(
-            "  styles: {} | assets: {} | hook_todos: {}\n",
-            self.styles_count, self.assets_count, self.hook_todo_count
+            "  styles: {} | assets: {} | hook_todos: {}{}\n",
+            self.styles_count, self.assets_count, self.hook_todo_count, slint_cb_note
         ));
         if !self.warnings.is_empty() {
             out.push_str(&format!("  warnings ({}):\n", self.warnings.len()));

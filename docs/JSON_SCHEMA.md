@@ -137,7 +137,7 @@ Safely reads `<output>/PORTING_STATE.json` (read-only, symlink-safe, 16 MiB cap)
 }
 ```
 
-`hook_todo_count` (number) counts `TODO(rustport): hook` and `TODO(rustport): cleanup` lines across deduplicated `converted_modules` and `preexisting_modules` (bounded by a 16 MiB cumulative read cap; a warning is appended to `warnings` if the cap is reached).
+`hook_todo_count` (number) counts `TODO(rustport): hook` and `TODO(rustport): cleanup` lines across deduplicated `converted_modules` and `preexisting_modules` (bounded by a 16 MiB cumulative read cap; a warning is appended to `warnings` if the cap is reached). For `slint` projects, an optional additive `slint_callback_todo_count` (number, omitted when `0`) reports `TODO(rustport): slint-callback` stubs in `src/main.rs` (bounded by a 2 MiB nofollow read cap).
 
 ## `verify --json`
 
@@ -160,6 +160,7 @@ Read-only, symlink-safe output auditor (`rustport verify --output <DIR> [--limit
 | `symlink_violations_count` | number | Deduplicated symlink/reparse or non-regular-file violations. |
 | `placeholder_total` | number | Total `{{rustport:` occurrences scanned across `src/` (plus unresolved `TODO(rustport)` placeholders in present `src/routes.rs`, `src/commands.rs`, and `src/ui_hints.rs`). |
 | `hook_todo_count` | number | Count of emitted `TODO(rustport): hook` and `TODO(rustport): cleanup` stubs across `src/`. |
+| `slint_callback_todo_count` | number (optional) | Present only when `> 0` on `slint` targets; count of `TODO(rustport): slint-callback` stubs in `src/main.rs` (bounded 2 MiB nofollow read). |
 | `lowering_loss_count` | number | Total non-mappable or overridden styling tokens recorded in `PORTING_MANIFEST.json`. |
 | `missing_modules` | string[] | Up to `limit` missing module paths. |
 | `missing_assets` | string[] | Up to `limit` missing asset paths. |

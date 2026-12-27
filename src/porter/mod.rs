@@ -583,6 +583,7 @@ pub fn run_port_with_config(
 
     let native_gui_target = crate::gui_emit::NativeGuiTarget::from_framework_id(fw.id);
     let is_slint = native_gui_target == Some(crate::gui_emit::NativeGuiTarget::Slint);
+    let mut slint_interfaces: Vec<crate::gui_emit::SlintComponentInterface> = Vec::new();
     let mut lowering_losses = crate::tailwind::LoweringLossCollector::new();
     let custom_tokens = if native_gui_target.is_some() {
         let mut config_candidates: Vec<String> = Vec::new();
@@ -747,7 +748,14 @@ pub fn run_port_with_config(
                     ),
                 };
                 lowering_losses.merge(&doc.losses);
-                crate::gui_emit::emit_gui_module(&doc, gui_target)
+                if gui_target == crate::gui_emit::NativeGuiTarget::Slint {
+                    let mut slint_out = crate::gui_emit::emit_slint_with_interface(&doc);
+                    slint_out.interface.mod_name = mod_name.clone();
+                    slint_interfaces.push(slint_out.interface);
+                    slint_out.slint_source
+                } else {
+                    crate::gui_emit::emit_gui_module(&doc, gui_target)
+                }
             } else {
                 match kind {
                     ConvertKind::Html => html_convert::convert_html_with_context(
@@ -1155,16 +1163,26 @@ pub fn run_port_with_config(
         &mut report,
     )?;
     let cargo_skipped = report.skipped_files.len() > before_cargo_skip;
+    let slint_callback_plan = if is_slint {
+        Some(crate::templates::plan_slint_app_callbacks(&slint_interfaces))
+    } else {
+        None
+    };
+    let planned_slint_fp = slint_callback_plan
+        .as_ref()
+        .and_then(|plan| plan.fingerprint());
+
     let before_main_skip = report.skipped_files.len();
     write_guarded(
         &out_root,
         Path::new("src/main.rs"),
-        crate::templates::main_rs_with_styles(
-            fw.id,
-            &scan.project_name,
-            &main_mod_list,
-            &wired_styles,
-        )
+        crate::templates::main_rs_with_options(&crate::templates::MainRsOptions {
+            framework_id: fw.id,
+            app_title: &scan.project_name,
+            converted_mods: &main_mod_list,
+            styles: &wired_styles,
+            slint_callbacks: slint_callback_plan.as_ref(),
+        })
         .as_bytes(),
         &opts.limits,
         &mut report,
@@ -1210,7 +1228,12 @@ pub fn run_port_with_config(
         write_guarded(
             &out_root,
             Path::new("ui/app.slint"),
-            crate::templates::slint_app_file(&scan.project_name, &slint_mods).as_bytes(),
+            crate::templates::slint_app_file(
+                &scan.project_name,
+                &slint_mods,
+                slint_callback_plan.as_ref(),
+            )
+            .as_bytes(),
             &opts.limits,
             &mut report,
         )?;
@@ -1220,6 +1243,21 @@ pub fn run_port_with_config(
                 "New ui/converted/*.slint modules were generated during --resume while existing ui/app.slint was preserved; re-run with --force or import the new components in ui/app.slint manually."
                     .to_string(),
             );
+        }
+        if opts.resume
+            && !opts.limits.allow_overwrite
+            && !slint_interfaces.is_empty()
+            && (app_slint_skipped || main_skipped)
+            && planned_slint_fp != persisted_manifest_meta.slint_callbacks_fingerprint
+        {
+            let old_fp = persisted_manifest_meta
+                .slint_callbacks_fingerprint
+                .as_deref()
+                .unwrap_or("none");
+            let new_fp = planned_slint_fp.as_deref().unwrap_or("none");
+            report.warnings.push(format!(
+                "PORTING_MANIFEST.json recorded slint_callbacks_fingerprint '{old_fp}', which differs from newly planned Slint callbacks '{new_fp}' while existing ui/app.slint or src/main.rs was preserved; re-run with --force or wire the updated callbacks manually."
+            ));
         }
     }
     if let Some(html) = crate::templates::index_html(fw.id, &scan.project_name, &wired_styles) {
@@ -1314,6 +1352,11 @@ pub fn run_port_with_config(
     }
 
     // 5. Write agent-friendly manifest and human migration guide.
+    let manifest_slint_fp = if is_slint && slint_interfaces.is_empty() && report.resumed {
+        persisted_manifest_meta.slint_callbacks_fingerprint.as_deref()
+    } else {
+        planned_slint_fp.as_deref()
+    };
     let manifest_json = build_porting_manifest(
         &scan,
         fw,
@@ -1321,7 +1364,7 @@ pub fn run_port_with_config(
         &lowering_losses,
         Some(&mapping_stats),
         cfg.mappings.fingerprint().as_deref(),
-        None,
+        manifest_slint_fp,
     );
     write_guarded(
         &out_root,
@@ -1894,7 +1937,7 @@ fn run_port_workspace(
                 )?;
             }
             Some(mfw) => {
-                let main_rs = crate::templates::main_rs_with_styles(mfw.id, slug, &[], &[]);
+                let main_rs = crate::templates::main_rs_with_options(&crate::templates::MainRsOptions { framework_id: mfw.id, app_title: slug, converted_mods: &[], styles: &[], slint_callbacks: None });
                 write_guarded(
                     out_root,
                     &PathBuf::from(&crate_dir).join("src/main.rs"),
@@ -1913,7 +1956,7 @@ fn run_port_workspace(
                     write_guarded(
                         out_root,
                         &PathBuf::from(&crate_dir).join("ui/app.slint"),
-                        crate::templates::slint_app_file(slug, &[]).as_bytes(),
+                        crate::templates::slint_app_file(slug, &[], None).as_bytes(),
                         &opts.limits,
                         &mut report,
                     )?;
