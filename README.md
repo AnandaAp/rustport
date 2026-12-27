@@ -326,7 +326,22 @@ shared_crate = "shared"
 [workspace.members."apps/web"]
 framework = "leptos"
 crate_name = "web_app"
+
+[mappings.components]
+UiButton = "button"
+UiLink = "a"
+
+[mappings.attributes]
+"UiButton.variant" = ""       # drop prop on UiButton only
+"UiLink.goTo" = "href"        # rename before URL sanitization
+"xlink:href" = "href"         # global attribute rename
+
+[mappings.gui_tags]
+UiButton = "button"           # map to closed 26-tag GUI allowlist
+CardShell = "section"
 ```
+
+Custom mapping tables (`[mappings.components]`, `[mappings.attributes]`, and `[mappings.gui_tags]`) are capped at `256` combined entries (`<= 128` chars per key/value), require `config_version = 2` (using them under `v1` emits a non-fatal warning), and apply strictly before URL/raw-HTML security filters during `rustport port`. If you downgrade a config containing quoted special-character keys (such as `"xlink:href"` or `"UiButton.variant"`) to `v0.3.3`, pass `--no-config`.
 
 Unknown keys warn in scan/port output, malformed config exits `2`, and excluded files are reported (`excluded_files`), never silently dropped. With `--copy-assets`, images/fonts/media referenced from converted files (and from copied CSS `url(...)`) are copied under `assets/` with relative structure preserved, references in generated code are rewritten where they are simple string matches, and every mapping is recorded in `PORTING_STATE.json` under `assets` with `referenced_by`. Unreferenced public assets are copied as before. See the committed example: [examples/ported-react-app](./examples/ported-react-app/README.md) (hand-written React source plus the generated Dioxus scaffold; excluded from the crates.io package).
 

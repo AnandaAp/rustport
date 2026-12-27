@@ -26,6 +26,19 @@ const MAX_EXCLUDE_ENTRIES: usize = 256;
 const MAX_WORKSPACE_MEMBER_CONFIGS: usize = 128;
 const MAX_PATTERN_CHARS: usize = 512;
 pub const MAX_MAX_FILES: usize = 1_000_000;
+pub const MAX_MAPPING_ENTRIES: usize = 256;
+pub const MAX_MAPPING_KEY_CHARS: usize = 128;
+pub const MAX_MAPPING_VALUE_CHARS: usize = 128;
+
+/// Closed 26-tag ASCII-lowercase allowlist for `[mappings.gui_tags]` targets:
+/// 15 leaf tags + 11 container/landmark tags.
+pub const GUI_TAG_ALLOWLIST: &[&str] = &[
+    "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "label", "a", "button", "input",
+    "textarea", "img", "svg", "div", "section", "main", "header", "footer", "nav",
+    "article", "aside", "ul", "ol", "li",
+];
+
+const FORBIDDEN_MAPPING_TAGS: &[&str] = &["html", "body", "head", "script", "style"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceMode {
@@ -54,6 +67,85 @@ pub struct MemberConfig {
     pub crate_name: Option<String>,
 }
 
+/// Custom mapping rules declared in `rustport.toml` v2 (`[mappings.*]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MappingRules {
+    /// Exact-case source component tag -> target web tag.
+    pub components: BTreeMap<String, String>,
+    /// `(exact Component, ascii-lowercase attr)` -> target attr name or `""` (drop).
+    pub attributes_scoped: BTreeMap<(String, String), String>,
+    /// `ascii-lowercase attr` -> target attr name or `""` (drop).
+    pub attributes_global: BTreeMap<String, String>,
+    /// `ascii-lowercase source tag` -> closed 26-tag GUI allowlist target.
+    pub gui_tags: BTreeMap<String, String>,
+}
+
+impl MappingRules {
+    pub fn is_empty(&self) -> bool {
+        self.components.is_empty()
+            && self.attributes_scoped.is_empty()
+            && self.attributes_global.is_empty()
+            && self.gui_tags.is_empty()
+    }
+
+    pub fn total_entries(&self) -> usize {
+        self.components.len()
+            + self.attributes_scoped.len()
+            + self.attributes_global.len()
+            + self.gui_tags.len()
+    }
+
+    /// Deterministic pure-`std` FNV-1a 64-bit hex digest of sorted mapping rules,
+    /// or `None` when no mapping rules are configured.
+    pub fn fingerprint(&self) -> Option<String> {
+        if self.is_empty() {
+            return None;
+        }
+        let mut h: u64 = 0xcbf29ce484222325;
+        let mix = |hash: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *hash ^= u64::from(b);
+                *hash = hash.wrapping_mul(0x100000001b3);
+            }
+        };
+        for (k, v) in &self.components {
+            mix(&mut h, b"C");
+            mix(&mut h, k.as_bytes());
+            mix(&mut h, b"");
+            mix(&mut h, v.as_bytes());
+            mix(&mut h, b"
+");
+        }
+        for ((comp, attr), v) in &self.attributes_scoped {
+            mix(&mut h, b"AS");
+            mix(&mut h, comp.as_bytes());
+            mix(&mut h, b".");
+            mix(&mut h, attr.as_bytes());
+            mix(&mut h, b"");
+            mix(&mut h, v.as_bytes());
+            mix(&mut h, b"
+");
+        }
+        for (k, v) in &self.attributes_global {
+            mix(&mut h, b"AG");
+            mix(&mut h, k.as_bytes());
+            mix(&mut h, b"");
+            mix(&mut h, v.as_bytes());
+            mix(&mut h, b"
+");
+        }
+        for (k, v) in &self.gui_tags {
+            mix(&mut h, b"G");
+            mix(&mut h, k.as_bytes());
+            mix(&mut h, b"");
+            mix(&mut h, v.as_bytes());
+            mix(&mut h, b"
+");
+        }
+        Some(format!("{h:016x}"))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub config_version: u8,
@@ -66,6 +158,7 @@ pub struct Config {
     pub exclude: Vec<String>,
     pub workspace: Option<WorkspaceConfig>,
     pub workspace_members: BTreeMap<String, MemberConfig>,
+    pub mappings: MappingRules,
     pub warnings: Vec<String>,
     /// File the config was loaded from, if any.
     pub path: Option<PathBuf>,
@@ -82,6 +175,7 @@ impl Default for Config {
             exclude: Vec::new(),
             workspace: None,
             workspace_members: BTreeMap::new(),
+            mappings: MappingRules::default(),
             warnings: Vec::new(),
             path: None,
         }
@@ -249,6 +343,9 @@ enum ActiveSection {
     Root,
     Workspace,
     WorkspaceMember(String),
+    MappingsComponents,
+    MappingsAttributes,
+    MappingsGuiTags,
     Unknown(String),
 }
 
@@ -258,8 +355,18 @@ impl ActiveSection {
             Self::Root => String::new(),
             Self::Workspace => "workspace".to_string(),
             Self::WorkspaceMember(rel) => format!("workspace.members.{rel}"),
+            Self::MappingsComponents => "mappings.components".to_string(),
+            Self::MappingsAttributes => "mappings.attributes".to_string(),
+            Self::MappingsGuiTags => "mappings.gui_tags".to_string(),
             Self::Unknown(raw) => raw.clone(),
         }
+    }
+
+    fn is_mappings(&self) -> bool {
+        matches!(
+            self,
+            Self::MappingsComponents | Self::MappingsAttributes | Self::MappingsGuiTags
+        )
     }
 }
 
@@ -421,6 +528,15 @@ fn parse_section_header(inner: &str) -> Result<ActiveSection, String> {
                 .to_string(),
         );
     }
+    if trimmed == "mappings.components" {
+        return Ok(ActiveSection::MappingsComponents);
+    }
+    if trimmed == "mappings.attributes" {
+        return Ok(ActiveSection::MappingsAttributes);
+    }
+    if trimmed == "mappings.gui_tags" {
+        return Ok(ActiveSection::MappingsGuiTags);
+    }
     Ok(ActiveSection::Unknown(trimmed.to_string()))
 }
 
@@ -489,6 +605,9 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
                 ActiveSection::WorkspaceMember(rel) => {
                     format!("workspace.members:{}", rel.to_ascii_lowercase())
                 }
+                ActiveSection::MappingsComponents => "mappings.components".to_string(),
+                ActiveSection::MappingsAttributes => "mappings.attributes".to_string(),
+                ActiveSection::MappingsGuiTags => "mappings.gui_tags".to_string(),
                 ActiveSection::Unknown(raw) => format!("unknown:{raw}"),
             };
             if !seen_headers.insert(canon_hdr) {
@@ -516,11 +635,110 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
                         .warnings
                         .push(format!("unknown config section [{raw}] ignored"));
                 }
-                ActiveSection::Root => {}
+                ActiveSection::Root
+                | ActiveSection::MappingsComponents
+                | ActiveSection::MappingsAttributes
+                | ActiveSection::MappingsGuiTags => {}
             }
             section = parsed;
             continue;
         }
+        if section.is_mappings() {
+            let Some(eq) = find_unquoted_eq(&line) else {
+                return Err(format!("line {lineno}: expected key = value"));
+            };
+            let raw_lhs = line[..eq].trim();
+            let raw_rhs = line[eq + 1..].trim();
+            let key = parse_mapping_key(raw_lhs)
+                .map_err(|msg| format!("line {lineno}: {msg}"))?;
+            let val = parse_string(raw_rhs)
+                .ok_or_else(|| format!("line {lineno}: mapping value must be a quoted string"))?;
+            validate_mapping_entry_bounds(&key, &val)
+                .map_err(|msg| format!("line {lineno}: {msg}"))?;
+            if config.mappings.total_entries() >= MAX_MAPPING_ENTRIES {
+                return Err(format!(
+                    "line {lineno}: mappings exceed maximum of {MAX_MAPPING_ENTRIES} entries across [mappings.*]"
+                ));
+            }
+            match &section {
+                ActiveSection::MappingsComponents => {
+                    validate_component_source_tag(&key)
+                        .map_err(|msg| format!("line {lineno}: {msg}"))?;
+                    validate_web_target_tag(&val)
+                        .map_err(|msg| format!("line {lineno}: {msg}"))?;
+                    if config.mappings.components.contains_key(&key) {
+                        return Err(format!(
+                            "line {lineno}: duplicate [mappings.components] key '{key}'"
+                        ));
+                    }
+                    config.mappings.components.insert(key, val);
+                }
+                ActiveSection::MappingsAttributes => {
+                    if !val.is_empty() {
+                        validate_attr_segment(&val)
+                            .map_err(|msg| format!("line {lineno}: invalid target attribute: {msg}"))?;
+                    }
+                    let dot_count = key.chars().filter(|&c| c == '.').count();
+                    match dot_count {
+                        0 => {
+                            validate_attr_segment(&key)
+                                .map_err(|msg| format!("line {lineno}: {msg}"))?;
+                            let canon = key.to_ascii_lowercase();
+                            if config.mappings.attributes_global.contains_key(&canon) {
+                                return Err(format!(
+                                    "line {lineno}: duplicate [mappings.attributes] key '{key}' (canonicalizes to '{canon}')"
+                                ));
+                            }
+                            config.mappings.attributes_global.insert(canon, val);
+                        }
+                        1 => {
+                            let (comp, attr) = key.split_once('.').unwrap();
+                            validate_scoped_component_prefix(comp)
+                                .map_err(|msg| format!("line {lineno}: {msg}"))?;
+                            validate_attr_segment(attr)
+                                .map_err(|msg| format!("line {lineno}: {msg}"))?;
+                            let attr_lower = attr.to_ascii_lowercase();
+                            let canon = (comp.to_string(), attr_lower.clone());
+                            if config.mappings.attributes_scoped.contains_key(&canon) {
+                                return Err(format!(
+                                    "line {lineno}: duplicate [mappings.attributes] key '{key}' (canonicalizes to '{comp}.{attr_lower}')"
+                                ));
+                            }
+                            config.mappings.attributes_scoped.insert(canon, val);
+                        }
+                        _ => {
+                            return Err(format!(
+                                "line {lineno}: invalid [mappings.attributes] key '{key}': expected exact 'Component.attr' with a single '.' or global 'attr'"
+                            ));
+                        }
+                    }
+                }
+                ActiveSection::MappingsGuiTags => {
+                    validate_component_source_tag(&key)
+                        .map_err(|msg| format!("line {lineno}: {msg}"))?;
+                    if is_forbidden_mapping_tag(&key) {
+                        return Err(format!(
+                            "line {lineno}: forbidden [mappings.gui_tags] source tag '{key}'"
+                        ));
+                    }
+                    if !GUI_TAG_ALLOWLIST.contains(&val.as_str()) {
+                        return Err(format!(
+                            "line {lineno}: invalid [mappings.gui_tags] target '{val}' (must be one of the 26 allowed ASCII-lowercase semantic tags)"
+                        ));
+                    }
+                    let canon = key.to_ascii_lowercase();
+                    if config.mappings.gui_tags.contains_key(&canon) {
+                        return Err(format!(
+                            "line {lineno}: duplicate [mappings.gui_tags] key '{key}' (canonicalizes to '{canon}')"
+                        ));
+                    }
+                    config.mappings.gui_tags.insert(canon, val);
+                }
+                _ => unreachable!(),
+            }
+            continue;
+        }
+
         let Some(eq) = line.find('=') else {
             return Err(format!("line {lineno}: expected key = value"));
         };
@@ -548,6 +766,9 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
             ),
             ActiveSection::Workspace => matches!(key.as_str(), "mode" | "shared_crate"),
             ActiveSection::WorkspaceMember(_) => matches!(key.as_str(), "framework" | "crate_name"),
+            ActiveSection::MappingsComponents
+            | ActiveSection::MappingsAttributes
+            | ActiveSection::MappingsGuiTags => unreachable!(),
             ActiveSection::Unknown(_) => false,
         };
         if !known {
@@ -685,10 +906,182 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
                     _ => unreachable!(),
                 }
             }
-            ActiveSection::Unknown(_) => unreachable!(),
+            ActiveSection::MappingsComponents
+            | ActiveSection::MappingsAttributes
+            | ActiveSection::MappingsGuiTags
+            | ActiveSection::Unknown(_) => unreachable!(),
         }
     }
+    if !config.mappings.is_empty() && config.config_version < 2 {
+        config.warnings.push(
+            "custom [mappings.*] tables require config_version = 2; set config_version = 2 in rustport.toml"
+                .to_string(),
+        );
+    }
     Ok(config)
+}
+
+fn find_unquoted_eq(s: &str) -> Option<usize> {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (idx, ch) in s.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_double = true;
+        } else if ch == '\'' {
+            in_single = true;
+        } else if ch == '=' {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn contains_disallowed_mapping_char(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+    })
+}
+
+fn parse_mapping_key(raw_lhs: &str) -> Result<String, String> {
+    if raw_lhs.is_empty() {
+        return Err("empty mapping key".to_string());
+    }
+    if raw_lhs.starts_with('"') || raw_lhs.starts_with('\'') {
+        parse_string(raw_lhs).ok_or_else(|| format!("malformed quoted mapping key '{raw_lhs}'"))
+    } else if raw_lhs
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        Ok(raw_lhs.to_string())
+    } else {
+        Err(format!(
+            "unquoted mapping key '{raw_lhs}' may only contain ASCII letters, digits, '_' or '-' (quote keys containing '.', ':', or '=')"
+        ))
+    }
+}
+
+fn validate_mapping_entry_bounds(key: &str, val: &str) -> Result<(), String> {
+    if key.is_empty() || key.chars().count() > MAX_MAPPING_KEY_CHARS {
+        return Err(format!(
+            "mapping key length must be between 1 and {MAX_MAPPING_KEY_CHARS} characters"
+        ));
+    }
+    if val.chars().count() > MAX_MAPPING_VALUE_CHARS {
+        return Err(format!(
+            "mapping value length must be at most {MAX_MAPPING_VALUE_CHARS} characters"
+        ));
+    }
+    if contains_disallowed_mapping_char(key) || contains_disallowed_mapping_char(val) {
+        return Err(
+            "mapping key or value contains disallowed control, BiDi, or zero-width characters"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn is_forbidden_mapping_tag(tag: &str) -> bool {
+    FORBIDDEN_MAPPING_TAGS.contains(&tag.to_ascii_lowercase().as_str())
+}
+
+fn validate_component_source_tag(tag: &str) -> Result<(), String> {
+    let mut chars = tag.chars();
+    let Some(first) = chars.next() else {
+        return Err("empty component tag".to_string());
+    };
+    if !first.is_ascii_alphabetic() {
+        return Err(format!("component tag must start with an ASCII letter: '{tag}'"));
+    }
+    if !tag
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
+    {
+        return Err(format!("invalid component tag '{tag}'"));
+    }
+    Ok(())
+}
+
+fn validate_scoped_component_prefix(comp: &str) -> Result<(), String> {
+    let mut chars = comp.chars();
+    let Some(first) = chars.next() else {
+        return Err("empty scoped component prefix in [mappings.attributes]".to_string());
+    };
+    if !first.is_ascii_alphabetic() {
+        return Err(format!(
+            "scoped component prefix must start with an ASCII letter: '{comp}'"
+        ));
+    }
+    if !comp
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'))
+    {
+        return Err(format!("invalid scoped component prefix '{comp}'"));
+    }
+    Ok(())
+}
+
+fn validate_web_target_tag(tag: &str) -> Result<(), String> {
+    let mut chars = tag.chars();
+    let Some(first) = chars.next() else {
+        return Err("target web tag cannot be empty".to_string());
+    };
+    if !first.is_ascii_alphabetic() {
+        return Err(format!("target web tag must start with an ASCII letter: '{tag}'"));
+    }
+    if !tag
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(format!("invalid target web tag '{tag}'"));
+    }
+    if is_forbidden_mapping_tag(tag) {
+        return Err(format!("forbidden target web tag '{tag}'"));
+    }
+    Ok(())
+}
+
+fn validate_attr_segment(attr: &str) -> Result<(), String> {
+    let mut chars = attr.chars();
+    let Some(first) = chars.next() else {
+        return Err("attribute name cannot be empty".to_string());
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return Err(format!(
+            "attribute name must start with an ASCII letter or '_': '{attr}'"
+        ));
+    }
+    if !attr
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_'))
+    {
+        return Err(format!("invalid attribute name '{attr}'"));
+    }
+    Ok(())
 }
 
 fn parse_string(value: &str) -> Option<String> {
@@ -1197,5 +1590,197 @@ exclude = [
         assert!(cfg.warnings.iter().any(|w| w.contains("exclude_foo")));
         let cfg2 = parse_config("exclude_foo = [\n").unwrap();
         assert!(cfg2.warnings.iter().any(|w| w.contains("exclude_foo")));
+    }
+
+    #[test]
+    fn mappings_parse_quoted_keys_scoped_attrs_gui_tags_and_fingerprint() {
+        let cfg = parse_config(
+            r#"
+config_version = 2
+framework = "leptos"
+
+[mappings.components]
+UiButton = "button"
+"UiLink" = "a"
+'Custom.Card' = "section"
+
+[mappings.attributes]
+"UiButton.variant" = ""
+"UiLink.goTo" = "href"
+"xlink:href" = "href"
+'v-bind:class' = "class"
+
+[mappings.gui_tags]
+UiButton = "button"
+CardShell = "section"
+"#,
+        )
+        .unwrap();
+        assert!(cfg.warnings.is_empty(), "unexpected warnings: {:?}", cfg.warnings);
+        assert_eq!(cfg.mappings.components.get("UiButton").map(String::as_str), Some("button"));
+        assert_eq!(cfg.mappings.components.get("UiLink").map(String::as_str), Some("a"));
+        assert_eq!(cfg.mappings.components.get("Custom.Card").map(String::as_str), Some("section"));
+        assert_eq!(
+            cfg.mappings
+                .attributes_scoped
+                .get(&("UiButton".to_string(), "variant".to_string()))
+                .map(String::as_str),
+            Some("")
+        );
+        assert_eq!(
+            cfg.mappings
+                .attributes_scoped
+                .get(&("UiLink".to_string(), "goto".to_string()))
+                .map(String::as_str),
+            Some("href")
+        );
+        assert_eq!(
+            cfg.mappings.attributes_global.get("xlink:href").map(String::as_str),
+            Some("href")
+        );
+        assert_eq!(
+            cfg.mappings.attributes_global.get("v-bind:class").map(String::as_str),
+            Some("class")
+        );
+        assert_eq!(cfg.mappings.gui_tags.get("uibutton").map(String::as_str), Some("button"));
+        assert_eq!(cfg.mappings.gui_tags.get("cardshell").map(String::as_str), Some("section"));
+        assert_eq!(cfg.mappings.total_entries(), 9);
+        assert!(cfg.mappings.fingerprint().is_some());
+    }
+
+    #[test]
+    fn mappings_quote_aware_eq_split_handles_equals_inside_quoted_lhs() {
+        // Quoted LHS containing '=' splits at the unquoted '=' rather than prematurely,
+        // then fails cleanly at tag validation (confirming quote-aware split ran first).
+        let err = parse_config(
+            r#"
+config_version = 2
+[mappings.components]
+"Bad=Key" = "div"
+"#,
+        )
+        .unwrap_err();
+        assert!(err.contains("invalid component tag 'Bad=Key'"), "got: {err}");
+        assert_eq!(find_unquoted_eq("\"a=b\" = \"c\""), Some(6));
+        assert_eq!(find_unquoted_eq("'a=b' = 'c'"), Some(6));
+        assert_eq!(find_unquoted_eq("\"a=b\""), None);
+    }
+
+    #[test]
+    fn mappings_reject_caps_forbidden_tags_bidi_and_canonical_duplicates() {
+        // Global 256-entry cap across tables.
+        let mut lines = vec!["config_version = 2".to_string(), "[mappings.components]".to_string()];
+        for i in 0..=MAX_MAPPING_ENTRIES {
+            lines.push(format!("Comp{i} = \"div\""));
+        }
+        let err = parse_config(&lines.join("\n")).unwrap_err();
+        assert!(err.contains("256") && err.contains("line 259"), "got: {err}");
+
+        // 128-char key/value limits.
+        let long_key = format!("A{}", "x".repeat(MAX_MAPPING_KEY_CHARS));
+        let err = parse_config(&format!(
+            "config_version = 2\n[mappings.components]\n{long_key} = \"div\"\n"
+        ))
+        .unwrap_err();
+        assert!(err.contains("128"), "got: {err}");
+        let long_val = format!("a{}", "x".repeat(MAX_MAPPING_VALUE_CHARS));
+        let err = parse_config(&format!(
+            "config_version = 2\n[mappings.components]\nBtn = \"{long_val}\"\n"
+        ))
+        .unwrap_err();
+        assert!(err.contains("128"), "got: {err}");
+
+        // Canonicalized duplicates with line numbers.
+        let dup_scoped = "config_version = 2\n[mappings.attributes]\n\"UiButton.rawBody\" = \"data-a\"\n\"UiButton.rawbody\" = \"data-b\"\n";
+        let err = parse_config(dup_scoped).unwrap_err();
+        assert!(err.contains("line 4") && err.contains("duplicate"), "got: {err}");
+
+        let dup_gui = "config_version = 2\n[mappings.gui_tags]\nUiButton = \"button\"\nuibutton = \"span\"\n";
+        let err = parse_config(dup_gui).unwrap_err();
+        assert!(err.contains("line 4") && err.contains("duplicate"), "got: {err}");
+
+        // Forbidden tags, invalid allowlist, multi-dot attrs, BiDi/zero-width/control chars.
+        for bad in [
+            "config_version = 2\n[mappings.components]\nBad = \"script\"\n",
+            "config_version = 2\n[mappings.components]\nBad = \"style\"\n",
+            "config_version = 2\n[mappings.components]\nBad = \"html\"\n",
+            "config_version = 2\n[mappings.gui_tags]\nscript = \"div\"\n",
+            "config_version = 2\n[mappings.gui_tags]\nBtn = \"custom-widget\"\n",
+            "config_version = 2\n[mappings.attributes]\n\"A.B.c\" = \"d\"\n",
+            "config_version = 2\n[mappings.attributes]\n\"*.variant\" = \"\"\n",
+            "config_version = 2\n[mappings.components]\n\"Btn\\u202E\" = \"button\"\n",
+            "config_version = 2\n[mappings.components]\nBtn = \"but\\u200Bton\"\n",
+            "config_version = 2\n[mappings.components]\nBtn = \"button\\n\"\n",
+            "config_version = 2\n[mappings.components]\n[mappings.components]\n",
+        ] {
+            assert!(parse_config(bad).is_err(), "expected error for:\n{bad}");
+        }
+    }
+
+    #[test]
+    fn mappings_warn_when_config_version_below_2_but_empty_tables_stay_silent() {
+        let cfg_v1_with_rules = parse_config(
+            r#"
+framework = "dioxus"
+[mappings.components]
+UiButton = "button"
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg_v1_with_rules.config_version, 1);
+        assert!(
+            cfg_v1_with_rules
+                .warnings
+                .iter()
+                .any(|w| w.contains("config_version = 2")),
+            "expected config_version warning, got: {:?}",
+            cfg_v1_with_rules.warnings
+        );
+
+        let cfg_v1_empty = parse_config(
+            r#"
+framework = "dioxus"
+[mappings.components]
+[mappings.attributes]
+[mappings.gui_tags]
+"#,
+        )
+        .unwrap();
+        assert!(
+            cfg_v1_empty.warnings.is_empty(),
+            "empty [mappings.*] headers must not warn: {:?}",
+            cfg_v1_empty.warnings
+        );
+    }
+
+    #[test]
+    fn readme_mapping_starter_snippets_parse_cleanly() {
+        let readme = include_str!("../README.md");
+        let mut checked = 0usize;
+        let mut rest = readme;
+        while let Some(start) = rest.find("```toml") {
+            let after_fence = &rest[start + "```toml".len()..];
+            let Some(nl) = after_fence.find('\n') else {
+                break;
+            };
+            let body_start = &after_fence[nl + 1..];
+            let Some(end) = body_start.find("```") else {
+                break;
+            };
+            let snippet = &body_start[..end];
+            if snippet.contains("[mappings.") {
+                let cfg = parse_config(snippet).unwrap_or_else(|e| {
+                    panic!("README.md [mappings.*] snippet failed to parse: {e}\n---\n{snippet}")
+                });
+                assert!(
+                    cfg.warnings.is_empty(),
+                    "README.md [mappings.*] snippet emitted warnings: {:?}\n---\n{snippet}",
+                    cfg.warnings
+                );
+                checked += 1;
+            }
+            rest = &body_start[end + 3..];
+        }
+        assert!(checked >= 1, "expected at least one [mappings.*] TOML snippet in README.md");
     }
 }
