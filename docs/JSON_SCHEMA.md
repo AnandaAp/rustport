@@ -333,10 +333,7 @@ MCP `convert_html` returns a structured JSON object (automatically populated int
   "schema_version": 1,
   "framework": "leptos",
   "mode": "snippet",
-  "code": "view! {
-    <button class="sb-item" type="button">"Home"</button>
-}
-",
+  "code": "view! {\n    <button class=\"sb-item\" type=\"button\">\"Home\"</button>\n}\n",
   "warnings": [
     "interactive: 1 unwired interactive element(s) (1 <button>) lack event handlers"
   ]

@@ -792,7 +792,7 @@ pub fn run_port_with_config(
         }
     }
 
-    if !cfg.mappings.is_empty() {
+    if !cfg.mappings.is_empty() && (!report.resumed || !planned_modules.is_empty()) {
         for warn in mapping_stats.zero_hit_warnings(&cfg.mappings) {
             report.warnings.push(warn);
         }
@@ -1215,6 +1215,7 @@ pub fn run_port_with_config(
             );
         }
     }
+    let mut app_slint_skipped = false;
     if is_slint {
         write_guarded(
             &out_root,
@@ -1237,7 +1238,7 @@ pub fn run_port_with_config(
             &opts.limits,
             &mut report,
         )?;
-        let app_slint_skipped = report.skipped_files.len() > before_app_slint_skip;
+        app_slint_skipped = report.skipped_files.len() > before_app_slint_skip;
         if opts.resume && !opts.limits.allow_overwrite && slint_modules_written && app_slint_skipped {
             report.warnings.push(
                 "New ui/converted/*.slint modules were generated during --resume while existing ui/app.slint was preserved; re-run with --force or import the new components in ui/app.slint manually."
@@ -1352,7 +1353,11 @@ pub fn run_port_with_config(
     }
 
     // 5. Write agent-friendly manifest and human migration guide.
-    let manifest_slint_fp = if is_slint && slint_interfaces.is_empty() && report.resumed {
+    let manifest_slint_fp = if is_slint
+        && report.resumed
+        && (slint_interfaces.is_empty() || app_slint_skipped || main_skipped)
+        && persisted_manifest_meta.slint_callbacks_fingerprint.is_some()
+    {
         persisted_manifest_meta.slint_callbacks_fingerprint.as_deref()
     } else {
         planned_slint_fp.as_deref()

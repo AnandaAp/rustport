@@ -918,6 +918,11 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
                 ActiveSection::MappingsComponents => {
                     validate_component_source_tag(&key)
                         .map_err(|msg| format!("line {lineno}: {msg}"))?;
+                    if is_forbidden_mapping_tag(&key) {
+                        return Err(format!(
+                            "line {lineno}: forbidden source tag '{key}' in [mappings.components]"
+                        ));
+                    }
                     validate_web_target_tag(&val)
                         .map_err(|msg| format!("line {lineno}: {msg}"))?;
                     if config.mappings.components.contains_key(&key) {
@@ -1208,17 +1213,8 @@ fn find_unquoted_eq(s: &str) -> Option<usize> {
 }
 
 fn contains_disallowed_mapping_char(s: &str) -> bool {
-    s.chars().any(|c| {
-        c.is_control()
-            || matches!(
-                c,
-                '\u{200B}'..='\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2060}'
-                    | '\u{2066}'..='\u{2069}'
-                    | '\u{FEFF}'
-            )
-    })
+    s.chars()
+        .any(|c| crate::safety::is_control_or_bidi(c) || c == '\u{2060}')
 }
 
 fn parse_mapping_key(raw_lhs: &str) -> Result<String, String> {
@@ -1966,6 +1962,8 @@ config_version = 2
             "config_version = 2\n[mappings.components]\nBtn = \"but\\u200Bton\"\n",
             "config_version = 2\n[mappings.components]\nBtn = \"button\\n\"\n",
             "config_version = 2\n[mappings.components]\n[mappings.components]\n",
+            "config_version = 2\n[mappings.components]\nscript = \"div\"\n",
+            "config_version = 2\n[mappings.components]\n\"Btn\u{061C}\" = \"button\"\n",
         ] {
             assert!(parse_config(bad).is_err(), "expected error for:\n{bad}");
         }

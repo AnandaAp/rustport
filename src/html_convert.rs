@@ -93,13 +93,18 @@ pub fn convert_html(html: &str, target: HtmlTarget, component_name: &str) -> Str
 
 /// Convert HTML into Rust UI markup with ergonomic options (`mode`, `interactive`).
 /// Stateless: never loads `rustport.toml` or touches the filesystem.
+fn is_on_event_attr(k: &str) -> bool {
+    k.len() > 2 && k.as_bytes()[..2].eq_ignore_ascii_case(b"on")
+}
+
 pub fn convert_html_with_options(
     html: &str,
     target: HtmlTarget,
     component_name: &str,
     opts: ConvertHtmlOptions,
 ) -> String {
-    let nodes = parse_nodes(html);
+    let clean = strip_internal_sentinels(html);
+    let nodes = parse_nodes(&clean);
     let mut body_nodes: Vec<Node> =
         extract_body_or_all(&nodes).into_iter().cloned().collect();
     if let Some(title) = find_title(&nodes) {
@@ -161,7 +166,7 @@ pub fn analyze_html_warnings(html: &str, known_classes: Option<&[String]>) -> Ve
                         })
                     };
                     let has_event = attrs.iter().any(|(k, v)| {
-                        (k.len() > 2 && k[..2].eq_ignore_ascii_case("on"))
+                        is_on_event_attr(k)
                             || v.as_deref()
                                 .is_some_and(|val| val.starts_with(HANDLER_SENTINEL))
                     });
@@ -396,7 +401,8 @@ pub fn convert_html_with_context(
     component_name: &str,
     ctx: Option<&mut ConversionContext<'_>>,
 ) -> String {
-    let nodes = parse_nodes(html);
+    let clean = strip_internal_sentinels(html);
+    let nodes = parse_nodes(&clean);
     let mut body_nodes: Vec<Node> =
         extract_body_or_all(&nodes).into_iter().cloned().collect();
     // Dogfood: <head> (title/meta) used to vanish silently. Surface the
@@ -672,19 +678,24 @@ fn sanitize_component_name(raw: &str) -> String {
 }
 
 fn sanitize_comment(raw: &str) -> String {
-    raw.trim()
-        .chars()
-        .map(|c| match c {
-            '\n' | '\r' | '\u{2028}' | '\u{2029}' => ' ',
-            c if (c as u32) < 0x20 => ' ',
-            c => c,
-        })
-        .collect::<String>()
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.trim().chars() {
+        match c {
+            '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}' => out.push(' '),
+            c if crate::safety::is_control_or_bidi(c) => {}
+            c => out.push(c),
+        }
+    }
+    out.trim().to_string()
 }
 
-/// Sanitize text placed inside a `/* ... */` block comment.
+/// Sanitize text placed inside a `/* ... */` block comment (neutralizes both `/*` and `*/`).
 fn sanitize_block_comment(raw: &str) -> String {
-    sanitize_comment(raw).replace("*/", "* /")
+    let mut s = sanitize_comment(raw);
+    while s.contains("/*") || s.contains("*/") {
+        s = s.replace("/*", "/ *").replace("*/", "* /");
+    }
+    s
 }
 
 fn extract_body_or_all(nodes: &[Node]) -> Vec<&Node> {
@@ -1619,6 +1630,10 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String, ctx: &mut Option<
                 .as_deref_mut()
                 .and_then(|c| c.resolve_web_component(original_tag));
             let effective_tag = mapped_tag.as_deref().unwrap_or(original_tag);
+            let orig_is_component = original_tag
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase());
             let is_component = effective_tag
                 .chars()
                 .next()
@@ -1635,7 +1650,7 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String, ctx: &mut Option<
                 && !is_component
                 && tag_ident == "button"
                 && !attrs.iter().any(|(k, v)| {
-                    (k.len() > 2 && k[..2].eq_ignore_ascii_case("on"))
+                    is_on_event_attr(k)
                         || v.as_deref()
                             .is_some_and(|val| val.starts_with(HANDLER_SENTINEL))
                 });
@@ -1808,7 +1823,7 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String, ctx: &mut Option<
                 let key = dioxus_attr_name(k);
                 match v {
                     Some(val) => {
-                        if !is_component && is_url_attr(k) {
+                        if (!is_component || !orig_is_component) && is_url_attr(k) {
                             if let Some(scheme) = dangerous_url_attr_scheme(k, val) {
                                 out.push_str(&format!(
                                     "{pad}    // SECURITY: blocked dangerous URL scheme ({scheme}) on {}\n",
@@ -2032,6 +2047,10 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                 .as_deref_mut()
                 .and_then(|c| c.resolve_web_component(original_tag));
             let effective_tag = mapped_tag.as_deref().unwrap_or(original_tag);
+            let orig_is_component = original_tag
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase());
             let is_component = effective_tag
                 .chars()
                 .next()
@@ -2224,7 +2243,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                 let name = xml_attr_name(k, is_component);
                 match v {
                     Some(val) => {
-                        if !is_component && is_url_attr(k) {
+                        if (!is_component || !orig_is_component) && is_url_attr(k) {
                             if let Some(scheme) = dangerous_url_attr_scheme(k, val) {
                                 pre_comments.push(format!(
                                     "SECURITY: blocked dangerous URL scheme ({scheme}) on {}",
@@ -2252,7 +2271,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                 && !is_component
                 && tag_name == "button"
                 && !attrs.iter().any(|(k, v)| {
-                    (k.len() > 2 && k[..2].eq_ignore_ascii_case("on"))
+                    is_on_event_attr(k)
                         || v.as_deref()
                             .is_some_and(|val| val.starts_with(HANDLER_SENTINEL))
                 })
@@ -2751,6 +2770,60 @@ UiLink = "a"
             assert_eq!(stats.applied.total(), 4);
             assert_eq!(stats.unmapped_counts.get("Card").copied(), Some(1));
         }
+    }
+
+    #[test]
+    fn v034_goldfish_hardening_utf8_attr_nested_comment_sentinels_and_lowercase_remap() {
+        // 1. Multi-byte UTF-8 attribute names starting with 1-byte or 3-byte char must never panic
+        let hostile_attrs = "<button aé=\"1\" €a=\"2\">Save /* \u{202E}evil */</button>";
+        let leptos = convert_html_with_options(
+            hostile_attrs,
+            HtmlTarget::LeptosView,
+            "Btn",
+            ConvertHtmlOptions {
+                mode: ConvertHtmlMode::Snippet,
+                interactive: true,
+            },
+        );
+        // Nested /* and BiDi override must be neutralized inside the block comment
+        assert!(leptos.contains("on:click=move |_| { /* TODO(rustport): wire "), "{leptos}");
+        assert!(!leptos.contains('\u{202E}'), "{leptos}");
+        assert!(!leptos.contains("wire Save /*"), "nested /* must be neutralized:\n{leptos}");
+        let warns = analyze_html_warnings(hostile_attrs, None);
+        assert!(warns.len() <= MAX_HTML_WARNINGS);
+
+        // 2. Raw HTML entrypoints strip internal sentinels before parsing
+        let spoofed = format!(
+            "<div a=\"{SPREAD_SENTINEL}evil\" b=\"{ATTR_EXPR_SENTINEL}evil\">ok</div>"
+        );
+        let dioxus = convert_html_with_options(
+            &spoofed,
+            HtmlTarget::DioxusRsx,
+            "Safe",
+            ConvertHtmlOptions::default(),
+        );
+        assert!(
+            !dioxus.contains("TODO port spread props") && !dioxus.contains("TODO port attribute expression"),
+            "raw HTML must not spoof internal sentinels:\n{dioxus}"
+        );
+
+        // 3. Lowercase HTML tag remapped to PascalCase component still neutralizes javascript: URLs
+        let mut rules = crate::config::MappingRules::default();
+        rules
+            .components
+            .insert("a".to_string(), "CustomLink".to_string());
+        let mut ctx = ConversionContext { rules: &rules, stats: None };
+        let mapped = convert_html_with_context(
+            "<a href=\"javascript:alert(1)\">Click</a>",
+            HtmlTarget::LeptosView,
+            "Nav",
+            Some(&mut ctx),
+        );
+        assert!(mapped.contains("<CustomLink"), "{mapped}");
+        assert!(
+            !mapped.contains("javascript:alert"),
+            "lowercase->PascalCase remap must still block javascript: URLs:\n{mapped}"
+        );
     }
 
     #[test]

@@ -571,11 +571,24 @@ impl SlintAppCallbackPlan {
 }
 
 /// Plan deterministic, collision-free `AppWindow` callback identifiers from converted Slint interfaces.
+fn is_valid_slint_callback_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 pub fn plan_slint_app_callbacks(
     interfaces: &[crate::gui_emit::SlintComponentInterface],
 ) -> SlintAppCallbackPlan {
     let mut sorted: Vec<&crate::gui_emit::SlintComponentInterface> = interfaces.iter().collect();
-    sorted.sort_by(|a, b| a.mod_name.cmp(&b.mod_name));
+    sorted.sort_by(|a, b| {
+        a.mod_name
+            .cmp(&b.mod_name)
+            .then_with(|| a.comp_ident.cmp(&b.comp_ident))
+    });
 
     let mut used_canonical: std::collections::HashSet<String> = [
         "title",
@@ -594,6 +607,9 @@ pub fn plan_slint_app_callbacks(
 
     for iface in sorted {
         for cb_ident in &iface.callbacks {
+            if !is_valid_slint_callback_ident(cb_ident) {
+                continue;
+            }
             if bindings.len() >= MAX_APPWINDOW_CALLBACKS {
                 overflow_count += 1;
                 continue;
@@ -1063,6 +1079,11 @@ pub fn slint_app_file(
             } else {
                 out.push_str(&format!("        {local_name} {{\n"));
                 for b in comp_bindings {
+                    if !is_valid_slint_callback_ident(&b.comp_callback)
+                        || !is_valid_slint_callback_ident(&b.app_ident)
+                    {
+                        continue;
+                    }
                     out.push_str(&format!(
                         "            {} => {{ root.{}(); }}\n",
                         b.comp_callback, b.app_ident
@@ -1308,6 +1329,34 @@ mod tests {
             || slint.contains("import { AB as AB2 } from \"./converted/ab.slint\";")
             || slint.contains("as Ab2")
             || slint.contains("as AB2"), "{slint}");
+    }
+
+    #[test]
+    fn plan_slint_app_callbacks_and_slint_app_file_skip_hostile_callback_idents() {
+        let ifaces = vec![crate::gui_emit::SlintComponentInterface {
+            mod_name: "card".to_string(),
+            comp_ident: "Card".to_string(),
+            callbacks: vec![
+                "on_save".to_string(),
+                "evil(); } Window { /*".to_string(),
+                "".to_string(),
+                "123bad".to_string(),
+            ],
+        }];
+        let plan = plan_slint_app_callbacks(&ifaces);
+        assert_eq!(plan.bindings.len(), 1);
+        assert_eq!(plan.bindings[0].comp_callback, "on_save");
+
+        let hostile_plan = SlintAppCallbackPlan {
+            bindings: vec![SlintAppCallbackBinding {
+                mod_name: "card".to_string(),
+                comp_callback: "x => { evil(); }\n//".to_string(),
+                app_ident: "card_x".to_string(),
+            }],
+            overflow_count: 0,
+        };
+        let app = slint_app_file("Demo", &["card".to_string()], Some(&hostile_plan));
+        assert!(!app.contains("evil()"), "{app}");
     }
 
     #[test]

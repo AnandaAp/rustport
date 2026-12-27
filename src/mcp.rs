@@ -1045,10 +1045,10 @@ fn call_tool(params: &Value) -> Value {
                             let trimmed = s.trim();
                             if trimmed.is_empty()
                                 || trimmed.len() > html_convert::MAX_KNOWN_CLASS_CHARS
-                                || trimmed.chars().any(|c| c.is_control())
+                                || trimmed.chars().any(crate::safety::is_control_or_bidi)
                             {
                                 return Err(format!(
-                                    "known_classes entries must be non-empty, <={} chars, and free of control characters",
+                                    "known_classes entries must be non-empty, <={} chars, and free of control or BiDi characters",
                                     html_convert::MAX_KNOWN_CLASS_CHARS
                                 ));
                             }
@@ -1059,17 +1059,14 @@ fn call_tool(params: &Value) -> Value {
                     Some(_) => return Err("argument 'known_classes' must be an array of strings".into()),
                 };
 
-                let mut warnings =
-                    html_convert::analyze_html_warnings(input, known_classes.as_deref());
+                let mut warnings: Vec<String> = Vec::new();
                 let code = if let Some(gui_target) = native_gui {
-                    if mode == html_convert::ConvertHtmlMode::Snippet
-                        && warnings.len() < html_convert::MAX_HTML_WARNINGS
-                    {
+                    if mode == html_convert::ConvertHtmlMode::Snippet {
                         warnings.push(format!(
                             "mode 'snippet' is a no-op for desktop GUI target '{fw_lower}'; emitted full module"
                         ));
                     }
-                    if interactive && warnings.len() < html_convert::MAX_HTML_WARNINGS {
+                    if interactive {
                         warnings.push(format!(
                             "interactive=true is a no-op for desktop GUI target '{fw_lower}'; native GUI emitter lowers interactions automatically"
                         ));
@@ -1093,8 +1090,15 @@ fn call_tool(params: &Value) -> Value {
                             warnings.push(format!("lowering_loss: {cleaned}"));
                         }
                     }
+                    for w in html_convert::analyze_html_warnings(input, known_classes.as_deref()) {
+                        if warnings.len() >= html_convert::MAX_HTML_WARNINGS {
+                            break;
+                        }
+                        warnings.push(w);
+                    }
                     crate::gui_emit::emit_gui_module(&doc, gui_target)
                 } else {
+                    warnings = html_convert::analyze_html_warnings(input, known_classes.as_deref());
                     html_convert::convert_html_with_options(
                         input,
                         web_target.expect("web target resolved above"),
@@ -1809,6 +1813,9 @@ mod tests {
         let over_resp = handle_message(&over_req).expect("response");
         assert!(over_resp.contains("1024"), "must name 1024 cap: {over_resp}");
         assert!(over_resp.contains("\"isError\":true"), "{over_resp}");
+        let req_bidi = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"convert_html","arguments":{"input":"<div class=\"a\"></div>","framework":"leptos","known_classes":["ok\u202Ebad"]}}}"#;
+        let resp_bidi = handle_message(req_bidi).expect("response");
+        assert!(resp_bidi.contains("\"isError\":true"), "{resp_bidi}");
 
         // 3. convert_jsx must reject convert_html-only arguments (split in allowed_args_for_tool)
         let jsx_req = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"convert_jsx","arguments":{"input":"<div>hi</div>","mode":"snippet"}}}"#;
