@@ -154,7 +154,7 @@ fn json_schema_key_sets_are_stable() {
             "converted_sfc_count", "copied_assets_count", "truncated", "resumed",
             "already_done", "retried", "newly_converted", "written_files",
             "skipped_files", "skipped_with_reason", "excluded_files",
-            "warnings", "assets",
+            "warnings", "assets", "unmapped_components",
         ]
     );
     assert_eq!(port.get("schema_version"), Some(&rustport::json::Value::Number(1.0)));

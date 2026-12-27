@@ -1328,3 +1328,102 @@ fn derive_workspace_crate_slugs_dedupes_hyphen_vs_underscore_collisions() {
         slugs
     );
 }
+
+#[test]
+fn custom_mappings_dry_run_discovery_zero_hit_levenshtein_and_resume_drift() {
+    let base = test_dir("mappings_e2e");
+    let src = base.join("src_app");
+    let out = base.join("out_app");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(
+        src.join("App.jsx"),
+        r#"export default function App() {
+  return <CardShell><UiButton variant="solid">Save</UiButton><UnmappedTag /></CardShell>;
+}"#,
+    )
+    .unwrap();
+    let fw = crate::frameworks::find("dioxus").unwrap();
+
+    // 1. Dry-run without mappings discovers unrecognized PascalCase tags without writing files.
+    let dry_cfg = crate::config::Config::default();
+    let dry_opts = PortOptions {
+        source: src.clone(),
+        output: out.clone(),
+        copy_assets: false,
+        files_only: false,
+        resume: false,
+        limits: SafetyLimits {
+            dry_run: true,
+            ..SafetyLimits::default()
+        },
+        exclude: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let dry_report = run_port_with_config(&dry_opts, fw, &[], &dry_cfg, None, false).unwrap();
+    assert!(!out.exists());
+    assert!(
+        dry_report.unmapped_components.iter().any(|u| u.tag == "CardShell"),
+        "expected CardShell in dry-run unmapped_components: {:?}",
+        dry_report.unmapped_components
+    );
+
+    // 2. Real port with live mapping + near-miss typo rule -> emits manifest stats & Levenshtein hint.
+    let cfg_v1 = crate::config::parse_config(
+        r#"
+config_version = 2
+[mappings.components]
+UiButton = "button"
+CardShll = "section"
+[mappings.attributes]
+"UiButton.variant" = ""
+"#,
+    )
+    .unwrap();
+    let live_opts = PortOptions {
+        limits: SafetyLimits::default(),
+        ..dry_opts.clone()
+    };
+    let live_report = run_port_with_config(&live_opts, fw, &[], &cfg_v1, None, false).unwrap();
+    assert_eq!(live_report.custom_mappings_applied.components, 1);
+    assert_eq!(live_report.custom_mappings_applied.attributes, 1);
+    assert_eq!(live_report.custom_mappings_applied.total(), 2);
+    assert!(
+        live_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("unused mapping in this port run: mappings.components.CardShll")
+                && w.contains("did you mean 'CardShell'?")),
+        "expected Levenshtein typo hint, got: {:?}",
+        live_report.warnings
+    );
+    let manifest_text = fs::read_to_string(out.join("PORTING_MANIFEST.json")).unwrap();
+    assert!(manifest_text.contains("\"custom_mappings_applied\""));
+    assert!(manifest_text.contains("\"mappings_fingerprint\""));
+    assert!(manifest_text.contains("\"unmapped_components\""));
+
+    // 3. --resume after editing [mappings.*] emits non-fatal drift warning and preserves converted module.
+    let cfg_v2 = crate::config::parse_config(
+        r#"
+config_version = 2
+[mappings.components]
+UiButton = "button"
+CardShell = "section"
+"#,
+    )
+    .unwrap();
+    let resume_opts = PortOptions {
+        resume: true,
+        ..live_opts
+    };
+    let resume_report = run_port_with_config(&resume_opts, fw, &[], &cfg_v2, None, false).unwrap();
+    assert!(resume_report.resumed);
+    assert!(
+        resume_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("mappings_fingerprint")),
+        "expected mappings_fingerprint drift warning on --resume: {:?}",
+        resume_report.warnings
+    );
+    let _ = fs::remove_dir_all(&base);
+}

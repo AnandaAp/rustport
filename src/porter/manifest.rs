@@ -4,6 +4,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
+use crate::config::MappingStats;
 use crate::frameworks::FrameworkInfo;
 use crate::json;
 use crate::safety::{self, SafetyError};
@@ -18,6 +19,9 @@ pub(super) fn build_porting_manifest(
     fw: &FrameworkInfo,
     report: &PortReport,
     losses: &crate::tailwind::LoweringLossCollector,
+    mapping_stats: Option<&MappingStats>,
+    mappings_fingerprint: Option<&str>,
+    slint_callbacks_fingerprint: Option<&str>,
 ) -> String {
     let target_ver_json = match fw.target_crate_version() {
         Some(v) => json::escape(v),
@@ -27,6 +31,35 @@ pub(super) fn build_porting_manifest(
         Some(v) => json::escape(v),
         None => "null".to_string(),
     };
+    let mut extras = String::new();
+    if let Some(stats) = mapping_stats {
+        if !stats.applied.is_empty() {
+            extras.push_str(&format!(
+                ",\n  \"custom_mappings_applied\": {{\"components\": {}, \"attributes\": {}, \"gui_tags\": {}, \"total\": {}}}",
+                stats.applied.components,
+                stats.applied.attributes,
+                stats.applied.gui_tags,
+                stats.applied.total(),
+            ));
+        }
+        let top_unmapped = stats.top_unmapped();
+        if !top_unmapped.is_empty() {
+            let items: Vec<String> = top_unmapped
+                .iter()
+                .map(|u| format!("{{\"tag\": {}, \"count\": {}}}", json::escape(&u.tag), u.count))
+                .collect();
+            extras.push_str(&format!(",\n  \"unmapped_components\": [{}]", items.join(", ")));
+        }
+    }
+    if let Some(fp) = mappings_fingerprint {
+        extras.push_str(&format!(",\n  \"mappings_fingerprint\": {}", json::escape(fp)));
+    }
+    if let Some(fp) = slint_callbacks_fingerprint {
+        extras.push_str(&format!(
+            ",\n  \"slint_callbacks_fingerprint\": {}",
+            json::escape(fp)
+        ));
+    }
     format!(
         concat!(
             "{{\n",
@@ -46,7 +79,7 @@ pub(super) fn build_porting_manifest(
             "  \"excluded_files\": {},\n",
             "  \"lowering_loss_totals\": {},\n",
             "  \"lowering_losses\": {},\n",
-            "  \"warnings\": {}\n",
+            "  \"warnings\": {}{}\n",
             "}}\n"
         ),
         json::escape(&crate::paths::normalize_display(
@@ -66,6 +99,7 @@ pub(super) fn build_porting_manifest(
         losses.to_manifest_totals_json(),
         losses.to_manifest_samples_json(),
         json::string_array(&report.warnings),
+        extras,
     )
 }
 
@@ -84,11 +118,21 @@ fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
 
 /// Safely read the persisted additive `target_crate_version` from `<output>/PORTING_MANIFEST.json`
 /// during `--resume` to detect target crate pin drift without failing on older `v0.3.0` manifests.
-pub(super) fn load_manifest_target_version(out_root: &Path) -> Result<Option<String>, SafetyError> {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct ManifestResumeMeta {
+    pub target_crate_version: Option<String>,
+    pub mappings_fingerprint: Option<String>,
+    pub slint_callbacks_fingerprint: Option<String>,
+}
+
+/// Safely read persisted additive resume metadata (`target_crate_version`,
+/// `mappings_fingerprint`, `slint_callbacks_fingerprint`) from `<output>/PORTING_MANIFEST.json`
+/// without failing on older `v0.3.0`-`v0.3.3` manifests.
+pub(super) fn load_manifest_resume_meta(out_root: &Path) -> Result<ManifestResumeMeta, SafetyError> {
     let manifest_path = out_root.join("PORTING_MANIFEST.json");
     let meta = match fs::symlink_metadata(&manifest_path) {
         Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ManifestResumeMeta::default()),
         Err(e) => {
             return Err(SafetyError::runtime(format!(
                 "cannot inspect PORTING_MANIFEST.json ({}): {e}",
@@ -128,10 +172,10 @@ pub(super) fn load_manifest_target_version(out_root: &Path) -> Result<Option<Str
     let text = String::from_utf8(bytes).map_err(|_| {
         SafetyError::new("safety block: PORTING_MANIFEST.json is not valid UTF-8")
     })?;
-    parse_manifest_target_version(&text)
+    parse_manifest_resume_meta(&text)
 }
 
-pub(super) fn parse_manifest_target_version(text: &str) -> Result<Option<String>, SafetyError> {
+pub(super) fn parse_manifest_resume_meta(text: &str) -> Result<ManifestResumeMeta, SafetyError> {
     let val = json::parse(text).map_err(|e| {
         SafetyError::new(format!(
             "safety block: invalid PORTING_MANIFEST.json ({e})"
@@ -142,10 +186,22 @@ pub(super) fn parse_manifest_target_version(text: &str) -> Result<Option<String>
             "safety block: PORTING_MANIFEST.json top level must be a JSON object",
         ));
     };
-    match obj.iter().find(|(k, _)| k == "target_crate_version").map(|(_, v)| v) {
-        Some(json::Value::String(s)) => Ok(Some(s.clone())),
-        _ => Ok(None),
-    }
+    let get_str = |key: &str| -> Option<String> {
+        match obj.iter().find(|(k, _)| k == key).map(|(_, v)| v) {
+            Some(json::Value::String(s)) => Some(s.clone()),
+            _ => None,
+        }
+    };
+    Ok(ManifestResumeMeta {
+        target_crate_version: get_str("target_crate_version"),
+        mappings_fingerprint: get_str("mappings_fingerprint"),
+        slint_callbacks_fingerprint: get_str("slint_callbacks_fingerprint"),
+    })
+}
+
+#[cfg(test)]
+pub(super) fn parse_manifest_target_version(text: &str) -> Result<Option<String>, SafetyError> {
+    Ok(parse_manifest_resume_meta(text)?.target_crate_version)
 }
 
 #[cfg(test)]

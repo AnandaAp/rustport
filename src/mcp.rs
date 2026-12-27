@@ -368,6 +368,7 @@ fn enforce_mcp_output_cap(text: String) -> (String, Option<Value>) {
                 "converted_modules",
                 "preexisting_modules",
                 "lowering_losses",
+                "unmapped_components",
                 "placeholders",
                 "next_batch",
                 "warnings",
@@ -1620,5 +1621,27 @@ mod tests {
                 "inputSchema.properties drifted from call_tool allowed args for tool '{name}'"
             );
         }
+    }
+
+    #[test]
+    fn enforce_mcp_output_cap_truncates_unmapped_components_preserving_totals() {
+        let mut unmapped = Vec::new();
+        for i in 0..800 {
+            unmapped.push(format!(
+                "{{\"tag\": \"VeryLongCustomDesignSystemComponentName{i:04}\", \"count\": {}}}",
+                1000 - i
+            ));
+        }
+        let payload = format!(
+            "{{\"schema_version\": 1, \"custom_mappings_applied\": {{\"components\": 12, \"attributes\": 5, \"gui_tags\": 3, \"total\": 20}}, \"unmapped_components\": [{}]}}",
+            unmapped.join(", ")
+        );
+        assert!(payload.len() > MAX_MCP_TOOL_OUTPUT_BYTES);
+        let (capped, structured) = enforce_mcp_output_cap(payload);
+        assert!(capped.len() <= MAX_MCP_TOOL_OUTPUT_BYTES);
+        let val = structured.expect("structured JSON");
+        assert_eq!(val.get("output_truncated"), Some(&Value::Bool(true)));
+        let applied = val.get("custom_mappings_applied").expect("totals preserved");
+        assert_eq!(applied.get("total"), Some(&Value::Number(20.0)));
     }
 }

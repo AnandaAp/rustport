@@ -29,6 +29,10 @@ pub const MAX_MAX_FILES: usize = 1_000_000;
 pub const MAX_MAPPING_ENTRIES: usize = 256;
 pub const MAX_MAPPING_KEY_CHARS: usize = 128;
 pub const MAX_MAPPING_VALUE_CHARS: usize = 128;
+pub const MAX_UNMAPPED_TRACKED: usize = 1_024;
+pub const MAX_UNMAPPED_REPORTED: usize = 15;
+const MAX_LEVENSHTEIN_LEN: usize = 64;
+const MAX_LEVENSHTEIN_DIST: usize = 2;
 
 /// Closed 26-tag ASCII-lowercase allowlist for `[mappings.gui_tags]` targets:
 /// 15 leaf tags + 11 container/landmark tags.
@@ -143,6 +147,256 @@ impl MappingRules {
 ");
         }
         Some(format!("{h:016x}"))
+    }
+}
+
+/// Flat aggregate counts of custom mapping rule applications during a `port` run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CustomMappingsApplied {
+    pub components: usize,
+    pub attributes: usize,
+    pub gui_tags: usize,
+}
+
+impl CustomMappingsApplied {
+    pub fn total(&self) -> usize {
+        self.components + self.attributes + self.gui_tags
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.total() == 0
+    }
+}
+
+/// One unrecognized PascalCase component tag observed during a `port` run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmappedComponentCount {
+    pub tag: String,
+    pub count: usize,
+}
+
+/// Local hit-count and unmapped-component summary collected during `rustport port`
+/// (never inside `rustport scan` or stateless `convert-*` commands).
+#[derive(Debug, Clone, Default)]
+pub struct MappingStats {
+    pub applied: CustomMappingsApplied,
+    pub component_hits: BTreeMap<String, usize>,
+    pub attribute_scoped_hits: BTreeMap<(String, String), usize>,
+    pub attribute_global_hits: BTreeMap<String, usize>,
+    pub gui_tag_hits: BTreeMap<String, usize>,
+    pub unmapped_counts: BTreeMap<String, usize>,
+}
+
+impl MappingStats {
+    /// Record an unrecognized PascalCase component tag up to `MAX_UNMAPPED_TRACKED`
+    /// distinct entries (continuing to increment already-tracked tags when full).
+    pub fn record_unmapped_if_pascal_case(&mut self, tag: &str) {
+        if !tag.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            return;
+        }
+        if let Some(count) = self.unmapped_counts.get_mut(tag) {
+            *count = count.saturating_add(1);
+        } else if self.unmapped_counts.len() < MAX_UNMAPPED_TRACKED {
+            self.unmapped_counts.insert(tag.to_string(), 1);
+        }
+    }
+
+    /// Top-15 unrecognized PascalCase tags sorted by `(count desc, tag asc)`.
+    pub fn top_unmapped(&self) -> Vec<UnmappedComponentCount> {
+        let mut items: Vec<UnmappedComponentCount> = self
+            .unmapped_counts
+            .iter()
+            .map(|(tag, &count)| UnmappedComponentCount {
+                tag: tag.clone(),
+                count,
+            })
+            .collect();
+        items.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.tag.cmp(&b.tag)));
+        items.truncate(MAX_UNMAPPED_REPORTED);
+        items
+    }
+
+    /// Emit deterministic non-fatal warnings for any configured rule with zero hits,
+    /// appending a bounded Levenshtein (`<= 2`, `len <= 64`) typo suggestion when applicable.
+    pub fn zero_hit_warnings(&self, rules: &MappingRules) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for key in rules.components.keys() {
+            if self.component_hits.get(key).copied().unwrap_or(0) == 0 {
+                let mut msg = format!("unused mapping in this port run: mappings.components.{key}");
+                if let Some(hint) = nearest_unmapped_tag(key, &self.unmapped_counts, false) {
+                    msg.push_str(&format!(" (did you mean '{hint}'?)"));
+                }
+                warnings.push(msg);
+            }
+        }
+        for (comp, attr) in rules.attributes_scoped.keys() {
+            if self
+                .attribute_scoped_hits
+                .get(&(comp.clone(), attr.clone()))
+                .copied()
+                .unwrap_or(0)
+                == 0
+            {
+                let mut msg = format!(
+                    "unused mapping in this port run: mappings.attributes.{comp}.{attr}"
+                );
+                if let Some(hint) = nearest_unmapped_tag(comp, &self.unmapped_counts, false) {
+                    msg.push_str(&format!(" (did you mean '{hint}'?)"));
+                }
+                warnings.push(msg);
+            }
+        }
+        for key in rules.attributes_global.keys() {
+            if self.attribute_global_hits.get(key).copied().unwrap_or(0) == 0 {
+                warnings.push(format!(
+                    "unused mapping in this port run: mappings.attributes.{key}"
+                ));
+            }
+        }
+        for key in rules.gui_tags.keys() {
+            if self.gui_tag_hits.get(key).copied().unwrap_or(0) == 0 {
+                let mut msg = format!("unused mapping in this port run: mappings.gui_tags.{key}");
+                if let Some(hint) = nearest_unmapped_tag(key, &self.unmapped_counts, true) {
+                    msg.push_str(&format!(" (did you mean '{hint}'?)"));
+                }
+                warnings.push(msg);
+            }
+        }
+        warnings
+    }
+}
+
+/// Pure-`std` bounded Levenshtein distance returning `Some(d)` when `d <= max_dist`.
+pub fn bounded_levenshtein(a: &str, b: &str, max_dist: usize) -> Option<usize> {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    if a_chars.len() > MAX_LEVENSHTEIN_LEN || b_chars.len() > MAX_LEVENSHTEIN_LEN {
+        return None;
+    }
+    if a_chars.len().abs_diff(b_chars.len()) > max_dist {
+        return None;
+    }
+    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
+    let mut curr = vec![0usize; b_chars.len() + 1];
+    for (i, &ac) in a_chars.iter().enumerate() {
+        curr[0] = i + 1;
+        let mut row_min = curr[0];
+        for (j, &bc) in b_chars.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            curr[j + 1] = (prev[j + 1] + 1)
+                .min(curr[j] + 1)
+                .min(prev[j] + cost);
+            if curr[j + 1] < row_min {
+                row_min = curr[j + 1];
+            }
+        }
+        if row_min > max_dist {
+            return None;
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    let dist = prev[b_chars.len()];
+    if dist <= max_dist {
+        Some(dist)
+    } else {
+        None
+    }
+}
+
+fn nearest_unmapped_tag(
+    needle: &str,
+    unmapped: &BTreeMap<String, usize>,
+    case_insensitive: bool,
+) -> Option<String> {
+    let needle_cmp = if case_insensitive {
+        needle.to_ascii_lowercase()
+    } else {
+        needle.to_string()
+    };
+    let mut best: Option<(usize, String)> = None;
+    for cand in unmapped.keys() {
+        let cand_cmp = if case_insensitive {
+            cand.to_ascii_lowercase()
+        } else {
+            cand.clone()
+        };
+        if let Some(d) = bounded_levenshtein(&needle_cmp, &cand_cmp, MAX_LEVENSHTEIN_DIST) {
+            if d == 0 {
+                continue;
+            }
+            let replace = match &best {
+                None => true,
+                Some((best_d, best_tag)) => d < *best_d || (d == *best_d && cand < best_tag),
+            };
+            if replace {
+                best = Some((d, cand.clone()));
+            }
+        }
+    }
+    best.map(|(_, tag)| tag)
+}
+
+/// Shared conversion seam passed into web and native GUI converters during `rustport port`.
+pub struct ConversionContext<'a> {
+    pub rules: &'a MappingRules,
+    pub stats: Option<&'a mut MappingStats>,
+}
+
+impl<'a> ConversionContext<'a> {
+    pub fn resolve_web_component(&mut self, original_tag: &str) -> Option<String> {
+        if let Some(target) = self.rules.components.get(original_tag) {
+            if let Some(stats) = self.stats.as_deref_mut() {
+                stats.applied.components = stats.applied.components.saturating_add(1);
+                *stats
+                    .component_hits
+                    .entry(original_tag.to_string())
+                    .or_insert(0) += 1;
+            }
+            return Some(target.clone());
+        }
+        if let Some(stats) = self.stats.as_deref_mut() {
+            stats.record_unmapped_if_pascal_case(original_tag);
+        }
+        None
+    }
+
+    /// Two-tier `[mappings.attributes]` lookup: scoped `(original_tag, attr_lower)` first,
+    /// then global `attr_lower`. Returns `Some("")` to drop, `Some(new_name)` to rename,
+    /// or `None` to keep unchanged.
+    pub fn resolve_web_attr(&mut self, original_tag: &str, raw_attr: &str) -> Option<String> {
+        let attr_lower = raw_attr.to_ascii_lowercase();
+        let scoped_key = (original_tag.to_string(), attr_lower.clone());
+        if let Some(target) = self.rules.attributes_scoped.get(&scoped_key) {
+            if let Some(stats) = self.stats.as_deref_mut() {
+                stats.applied.attributes = stats.applied.attributes.saturating_add(1);
+                *stats.attribute_scoped_hits.entry(scoped_key).or_insert(0) += 1;
+            }
+            return Some(target.clone());
+        }
+        if let Some(target) = self.rules.attributes_global.get(&attr_lower) {
+            if let Some(stats) = self.stats.as_deref_mut() {
+                stats.applied.attributes = stats.applied.attributes.saturating_add(1);
+                *stats.attribute_global_hits.entry(attr_lower).or_insert(0) += 1;
+            }
+            return Some(target.clone());
+        }
+        None
+    }
+
+    /// Single-hop ASCII-case-insensitive `[mappings.gui_tags]` lookup.
+    pub fn resolve_gui_tag(&mut self, original_tag: &str) -> Option<String> {
+        let tag_lower = original_tag.to_ascii_lowercase();
+        if let Some(target) = self.rules.gui_tags.get(&tag_lower) {
+            if let Some(stats) = self.stats.as_deref_mut() {
+                stats.applied.gui_tags = stats.applied.gui_tags.saturating_add(1);
+                *stats.gui_tag_hits.entry(tag_lower).or_insert(0) += 1;
+            }
+            return Some(target.clone());
+        }
+        if let Some(stats) = self.stats.as_deref_mut() {
+            stats.record_unmapped_if_pascal_case(original_tag);
+        }
+        None
     }
 }
 

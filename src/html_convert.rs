@@ -5,6 +5,7 @@
 //! each target's idiom. Anything not trivially mappable stays a visible
 //! TODO placeholder; nothing is silently dropped.
 
+use crate::config::ConversionContext;
 use crate::frameworks::HtmlTarget;
 use crate::html_parser::{is_void_tag, parse_nodes, Node};
 use crate::safety;
@@ -46,6 +47,17 @@ pub struct ComponentProp {
 }
 
 pub fn convert_html(html: &str, target: HtmlTarget, component_name: &str) -> String {
+    convert_html_with_context(html, target, component_name, None)
+}
+
+/// Convert HTML into a Rust UI component using an optional `ConversionContext`
+/// (used by `rustport port`; stateless `convert-html` passes `None`).
+pub fn convert_html_with_context(
+    html: &str,
+    target: HtmlTarget,
+    component_name: &str,
+    ctx: Option<&mut ConversionContext<'_>>,
+) -> String {
     let nodes = parse_nodes(html);
     let mut body_nodes: Vec<Node> =
         extract_body_or_all(&nodes).into_iter().cloned().collect();
@@ -59,7 +71,7 @@ pub fn convert_html(html: &str, target: HtmlTarget, component_name: &str) -> Str
             )),
         );
     }
-    convert_nodes(&body_nodes, target, component_name)
+    convert_nodes_with_context(&body_nodes, target, component_name, &[], &[], ctx)
 }
 
 fn find_title(nodes: &[Node]) -> Option<String> {
@@ -111,6 +123,19 @@ pub fn convert_nodes_with_props_and_prelude(
     props: &[ComponentProp],
     prelude: &[String],
 ) -> String {
+    convert_nodes_with_context(nodes, target, component_name, props, prelude, None)
+}
+
+/// Like `convert_nodes_with_props_and_prelude`, with an optional `ConversionContext`
+/// applying `[mappings.components]` and `[mappings.attributes]` before security filters.
+pub fn convert_nodes_with_context(
+    nodes: &[Node],
+    target: HtmlTarget,
+    component_name: &str,
+    props: &[ComponentProp],
+    prelude: &[String],
+    mut ctx: Option<&mut ConversionContext<'_>>,
+) -> String {
     let component_name = sanitize_component_name(component_name);
     let has_children = nodes.iter().any(node_has_children);
     let mut seen_props: Vec<String> = Vec::new();
@@ -153,7 +178,7 @@ pub fn convert_nodes_with_props_and_prelude(
         HtmlTarget::DioxusRsx => {
             let mut inner = String::new();
             for node in nodes {
-                render_dioxus(node, 2, &mut inner);
+                render_dioxus(node, 2, &mut inner, &mut ctx);
             }
             if inner.is_empty() {
                 inner.push_str("        // empty HTML input\n");
@@ -174,7 +199,7 @@ pub fn convert_nodes_with_props_and_prelude(
             let leptos_signals = extract_leptos_signals(prelude);
             let mut inner = String::new();
             for node in nodes {
-                render_xml_macro(node, 2, &mut inner, XmlTarget::Leptos, &leptos_signals);
+                render_xml_macro(node, 2, &mut inner, XmlTarget::Leptos, &leptos_signals, &mut ctx);
             }
             if inner.is_empty() {
                 inner.push_str("        // empty HTML input\n");
@@ -200,7 +225,7 @@ pub fn convert_nodes_with_props_and_prelude(
         HtmlTarget::YewHtml => {
             let mut inner = String::new();
             for node in nodes {
-                render_xml_macro(node, 2, &mut inner, XmlTarget::Yew, &[]);
+                render_xml_macro(node, 2, &mut inner, XmlTarget::Yew, &[], &mut ctx);
             }
             if inner.is_empty() {
                 inner.push_str("        // empty HTML input\n");
@@ -1128,7 +1153,7 @@ fn list_body_with_key(body: &[Node], key: &Option<String>, inject: bool) -> Vec<
     body
 }
 
-fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
+fn render_dioxus(node: &Node, indent: usize, out: &mut String, ctx: &mut Option<&mut ConversionContext<'_>>) {
     let pad = "    ".repeat(indent);
     match node {
         Node::Text(t) => {
@@ -1145,7 +1170,7 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
         }
         Node::Fragment(children) => {
             for ch in children {
-                render_dioxus(ch, indent, out);
+                render_dioxus(ch, indent, out, ctx);
             }
         }
         Node::Expr(expr) => {
@@ -1171,14 +1196,14 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
             }
             out.push_str(&format!("{pad}if {rust_cond} {{\n"));
             for ch in then {
-                render_dioxus(ch, indent + 1, out);
+                render_dioxus(ch, indent + 1, out, ctx);
             }
             if else_.is_empty() {
                 out.push_str(&format!("{pad}}}\n"));
             } else {
                 out.push_str(&format!("{pad}}} else {{\n"));
                 for ch in else_ {
-                    render_dioxus(ch, indent + 1, out);
+                    render_dioxus(ch, indent + 1, out, ctx);
                 }
                 out.push_str(&format!("{pad}}}\n"));
             }
@@ -1209,7 +1234,7 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
                 None => out.push_str(&format!("{pad}for {item_name} in {coll} {{\n")),
             }
             for ch in list_body_with_key(body, key, true) {
-                render_dioxus(&ch, indent + 1, out);
+                render_dioxus(&ch, indent + 1, out, ctx);
             }
             out.push_str(&format!("{pad}}}\n"));
         }
@@ -1219,17 +1244,25 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
             children,
             self_closing,
         } => {
-            let is_component = tag.chars().next().is_some_and(|c| c.is_ascii_uppercase());
-            let tag_ident = if tag.contains('-') {
-                format!("\"{}\"", tag.to_ascii_lowercase())
+            let original_tag = tag.as_str();
+            let mapped_tag = ctx
+                .as_deref_mut()
+                .and_then(|c| c.resolve_web_component(original_tag));
+            let effective_tag = mapped_tag.as_deref().unwrap_or(original_tag);
+            let is_component = effective_tag
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase());
+            let tag_ident = if effective_tag.contains('-') {
+                format!("\"{}\"", effective_tag.to_ascii_lowercase())
             } else if is_component {
                 // JSX component tag: keep case (member expressions collapse to last segment).
-                tag.rsplit('.').next().unwrap_or(tag).to_string()
+                effective_tag.rsplit('.').next().unwrap_or(effective_tag).to_string()
             } else {
-                tag.to_ascii_lowercase()
+                effective_tag.to_ascii_lowercase()
             };
             out.push_str(&format!("{pad}{tag_ident} {{\n"));
-            for (k, v) in attrs {
+            for (raw_k, v) in attrs {
                 if let Some(spread) = v.as_deref().and_then(|val| val.strip_prefix(SPREAD_SENTINEL))
                 {
                     out.push_str(&format!(
@@ -1247,6 +1280,13 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
                     ));
                     continue;
                 }
+                let mapped_attr = ctx
+                    .as_deref_mut()
+                    .and_then(|c| c.resolve_web_attr(original_tag, raw_k));
+                if mapped_attr.as_deref() == Some("") {
+                    continue;
+                }
+                let k: &str = mapped_attr.as_deref().unwrap_or(raw_k.as_str());
                 if k == "ref" {
                     // Dioxus rsx has no ref attribute; surface it as a TODO.
                     let raw = v.clone().unwrap_or_default();
@@ -1397,7 +1437,7 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
             }
             if !*self_closing {
                 for ch in children {
-                    render_dioxus(ch, indent + 1, out);
+                    render_dioxus(ch, indent + 1, out, ctx);
                 }
             }
             out.push_str(&format!("{pad}}}\n"));
@@ -1405,7 +1445,7 @@ fn render_dioxus(node: &Node, indent: usize, out: &mut String) {
     }
 }
 
-fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTarget, leptos_signals: &[String]) {
+fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTarget, leptos_signals: &[String], ctx: &mut Option<&mut ConversionContext<'_>>) {
     let pad = "    ".repeat(indent);
     match node {
         Node::Text(t) => {
@@ -1428,7 +1468,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
         Node::Fragment(children) => {
             out.push_str(&format!("{pad}<>\n"));
             for ch in children {
-                render_xml_macro(ch, indent + 1, out, target, leptos_signals);
+                render_xml_macro(ch, indent + 1, out, target, leptos_signals, ctx);
             }
             out.push_str(&format!("{pad}</>\n"));
         }
@@ -1468,12 +1508,12 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                             "{pad}<Show when=move || {leptos_cond} fallback=|| view! {{\n"
                         ));
                         for ch in else_ {
-                            render_xml_macro(ch, indent + 2, out, target, leptos_signals);
+                            render_xml_macro(ch, indent + 2, out, target, leptos_signals, ctx);
                         }
                         out.push_str(&format!("{pad}    }}>\n"));
                     }
                     for ch in then {
-                        render_xml_macro(ch, indent + 1, out, target, leptos_signals);
+                        render_xml_macro(ch, indent + 1, out, target, leptos_signals, ctx);
                     }
                     out.push_str(&format!("{pad}</Show>\n"));
                 }
@@ -1482,7 +1522,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                     out.push_str(&format!("{pad}    html! {{\n"));
                     out.push_str(&format!("{pad}        <>\n"));
                     for ch in then {
-                        render_xml_macro(ch, indent + 3, out, target, leptos_signals);
+                        render_xml_macro(ch, indent + 3, out, target, leptos_signals, ctx);
                     }
                     out.push_str(&format!("{pad}        </>\n"));
                     out.push_str(&format!("{pad}    }}\n"));
@@ -1494,7 +1534,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                         out.push_str(&format!("{pad}    html! {{\n"));
                         out.push_str(&format!("{pad}        <>\n"));
                         for ch in else_ {
-                            render_xml_macro(ch, indent + 3, out, target, leptos_signals);
+                            render_xml_macro(ch, indent + 3, out, target, leptos_signals, ctx);
                         }
                         out.push_str(&format!("{pad}        </>\n"));
                         out.push_str(&format!("{pad}    }}\n"));
@@ -1554,7 +1594,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                         "{pad}    children=move |{item_name}| view! {{\n"
                     ));
                     for ch in list_body_with_key(body, key, false) {
-                        render_xml_macro(&ch, indent + 2, out, target, leptos_signals);
+                        render_xml_macro(&ch, indent + 2, out, target, leptos_signals, ctx);
                     }
                     out.push_str(&format!("{pad}    }}\n"));
                     out.push_str(&format!("{pad}/>\n"));
@@ -1569,7 +1609,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                     };
                     out.push_str(&format!("{pad}{{ for {iter_expr}\n"));
                     for ch in list_body_with_key(body, key, true) {
-                        render_xml_macro(&ch, indent + 1, out, target, leptos_signals);
+                        render_xml_macro(&ch, indent + 1, out, target, leptos_signals, ctx);
                     }
                     out.push_str(&format!("{pad}}}) }}\n"));
                 }
@@ -1581,16 +1621,24 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
             children,
             self_closing,
         } => {
-            let is_component = tag.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+            let original_tag = tag.as_str();
+            let mapped_tag = ctx
+                .as_deref_mut()
+                .and_then(|c| c.resolve_web_component(original_tag));
+            let effective_tag = mapped_tag.as_deref().unwrap_or(original_tag);
+            let is_component = effective_tag
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase());
             let tag_name = if is_component {
-                tag.rsplit('.').next().unwrap_or(tag).to_string()
+                effective_tag.rsplit('.').next().unwrap_or(effective_tag).to_string()
             } else {
-                tag.to_ascii_lowercase()
+                effective_tag.to_ascii_lowercase()
             };
             let is_void = !is_component && is_void_tag(&tag_name);
             let mut pre_comments: Vec<String> = Vec::new();
             let mut attr_str = String::new();
-            for (k, v) in attrs {
+            for (raw_k, v) in attrs {
                 if let Some(spread) = v.as_deref().and_then(|val| val.strip_prefix(SPREAD_SENTINEL))
                 {
                     pre_comments.push(format!("TODO port spread props: {{...{spread}}}"));
@@ -1602,6 +1650,13 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
                     pre_comments.push(format!("TODO port attribute expression: {{{expr}}}"));
                     continue;
                 }
+                let mapped_attr = ctx
+                    .as_deref_mut()
+                    .and_then(|c| c.resolve_web_attr(original_tag, raw_k));
+                if mapped_attr.as_deref() == Some("") {
+                    continue;
+                }
+                let k: &str = mapped_attr.as_deref().unwrap_or(raw_k.as_str());
                 if k == "ref" {
                     let raw = v.clone().unwrap_or_default();
                     let val = raw.strip_prefix(REF_SENTINEL).unwrap_or(&raw);
@@ -1799,7 +1854,7 @@ fn render_xml_macro(node: &Node, indent: usize, out: &mut String, target: XmlTar
             } else {
                 out.push_str(&format!("{pad}<{tag_name}{attr_str}>\n"));
                 for ch in children {
-                    render_xml_macro(ch, indent + 1, out, target, leptos_signals);
+                    render_xml_macro(ch, indent + 1, out, target, leptos_signals, ctx);
                 }
                 out.push_str(&format!("{pad}</{tag_name}>\n"));
             }
@@ -2203,5 +2258,50 @@ mod tests {
         assert!(out.contains("<Show when=move || is_admin>"), "{out}");
         assert!(out.contains("each=move || releases.get()"), "{out}");
         assert!(out.contains("each=move || prop_items.clone()"), "{out}");
+    }
+
+    #[test]
+    fn custom_mappings_rewrite_before_url_and_raw_html_sanitization_and_stateless_ignores_rules() {
+        let cfg = crate::config::parse_config(
+            r#"
+config_version = 2
+[mappings.components]
+UiLink = "a"
+[mappings.attributes]
+"UiLink.goTo" = "href"
+"UiLink.variant" = ""
+"Card.rawBody" = "dangerouslySetInnerHTML"
+"#,
+        )
+        .unwrap();
+
+        let html = r#"<UiLink goTo="javascript:alert(1)" variant="ghost">Go</UiLink><Card rawBody="<img onerror=alert(1)>">Hi</Card>"#;
+        // Stateless convert_html does not load or apply mappings.
+        let stateless = convert_html(html, HtmlTarget::DioxusRsx, "Page");
+        assert!(stateless.contains("UiLink {"));
+
+        // With ConversionContext, tag rewrites recompute is_component and attribute rewrites run before sanitization.
+        for target in [HtmlTarget::DioxusRsx, HtmlTarget::LeptosView, HtmlTarget::YewHtml] {
+            let mut stats = crate::config::MappingStats::default();
+            let mut ctx = crate::config::ConversionContext {
+                rules: &cfg.mappings,
+                stats: Some(&mut stats),
+            };
+            let out = convert_html_with_context(html, target, "Page", Some(&mut ctx));
+            assert!(!out.contains("UiLink"), "UiLink should be rewritten to a: {out}");
+            assert!(!out.contains("variant"), "dropped attribute should not appear: {out}");
+            assert!(
+                out.contains("SECURITY: blocked dangerous URL scheme (javascript:) on href"),
+                "expected blocked javascript URL for {target:?}: {out}"
+            );
+            assert!(
+                out.contains("SECURITY: raw HTML sink (dangerouslySetInnerHTML)"),
+                "expected blocked raw HTML sink for {target:?}: {out}"
+            );
+            assert_eq!(stats.applied.components, 1);
+            assert_eq!(stats.applied.attributes, 3);
+            assert_eq!(stats.applied.total(), 4);
+            assert_eq!(stats.unmapped_counts.get("Card").copied(), Some(1));
+        }
     }
 }
