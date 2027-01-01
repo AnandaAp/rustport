@@ -1,4 +1,4 @@
-﻿//! Real-world production scenario tests spanning React/TSX, Vue 3, SvelteKit,
+//! Real-world production scenario tests spanning React/TSX, Vue 3, SvelteKit,
 //! Astro, hostile untrusted markup, and full-cycle `port` -> `resume` pipelines
 //! across Dioxus, Leptos, and Yew.
 
@@ -1494,6 +1494,8 @@ fn v030_beta01_e2e_regression_and_adversarial_suite() {
     let bin = || env!("CARGO_BIN_EXE_rustport");
     let base = temp_dir("v030_beta01_e2e");
     let xdg = base.join("xdg_cfg");
+    let fake_home = base.join("fake_home");
+    fs::create_dir_all(&fake_home).unwrap();
 
     // =========================================================================
     // 1. Pillar 1: `setup --refresh` E2E + adversarial checks
@@ -1505,6 +1507,9 @@ fn v030_beta01_e2e_regression_and_adversarial_suite() {
     let init_setup = Command::new(bin())
         .current_dir(&proj_dir)
         .args(["setup", "--agent", "claude", "--mcp", "--plugin", "--json"])
+        .env("HOME", &fake_home)
+        .env("USERPROFILE", &fake_home)
+        .env("APPDATA", &xdg)
         .env("XDG_CONFIG_HOME", &xdg)
         .env("RUSTPORT_NO_ONBOARD", "1")
         .output()
@@ -1520,6 +1525,9 @@ fn v030_beta01_e2e_regression_and_adversarial_suite() {
     let refresh_noop = Command::new(bin())
         .current_dir(&proj_dir)
         .args(["setup", "--refresh", "--dry-run", "--json"])
+        .env("HOME", &fake_home)
+        .env("USERPROFILE", &fake_home)
+        .env("APPDATA", &xdg)
         .env("XDG_CONFIG_HOME", &xdg)
         .env("RUSTPORT_NO_ONBOARD", "1")
         .output()
@@ -1550,6 +1558,9 @@ fn v030_beta01_e2e_regression_and_adversarial_suite() {
     let refresh_live = Command::new(bin())
         .current_dir(&proj_dir)
         .args(["setup", "--refresh", "--json"])
+        .env("HOME", &fake_home)
+        .env("USERPROFILE", &fake_home)
+        .env("APPDATA", &xdg)
         .env("XDG_CONFIG_HOME", &xdg)
         .env("RUSTPORT_NO_ONBOARD", "1")
         .output()
@@ -1582,6 +1593,9 @@ fn v030_beta01_e2e_regression_and_adversarial_suite() {
     let hostile_agent = Command::new(bin())
         .current_dir(&proj_dir)
         .args(["setup", "--agent", "bad\x1b[31mAGENT"])
+        .env("HOME", &fake_home)
+        .env("USERPROFILE", &fake_home)
+        .env("APPDATA", &xdg)
         .env("XDG_CONFIG_HOME", &xdg)
         .env("RUSTPORT_NO_ONBOARD", "1")
         .output()
